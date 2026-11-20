@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { IconTile, TONE_OF } from "../../components/Icon";
 import { useT } from "../../i18n";
 
 /**
@@ -46,6 +47,7 @@ export function ImSettingsPane() {
   const [enabled, setEnabled] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+
 
   const load = async () => {
     try {
@@ -191,262 +193,333 @@ export function ImSettingsPane() {
 
   const f = status?.feishu;
 
+  /** 当前选中的渠道 tab。feishu 有富表单；其余四个共用同一套简单表单。 */
+  const [activeChannel, setActiveChannel] = useState<"feishu" | "dingtalk" | "qq" | "wecom" | "weixin">("feishu");
+
+  /** 渠道 tab 数据：key / 名字 / 是否已配置（用来在 tab 上打点） */
+  const channelTabs = [
+    { key: "feishu" as const, label: t("im.feishuTitle"), on: Boolean(f?.enabled) },
+    ...(["dingtalk", "qq", "wecom", "weixin"] as const).map((c) => {
+      const s = simple.find((x) => x.channel === c);
+      return { key: c, label: CHANNEL_LABEL[c], on: Boolean(s?.enabled) };
+    }),
+  ];
+
+  const activeSimple = simple.find((s) => s.channel === activeChannel);
+
   return (
     <div className="sf-pane">
       <h3>{t("im.title")}</h3>
-      <p className="sf-lede">{t("im.lede")}</p>
 
-      {/* 端点状态：用户要知道现在到底开没开 */}
-      <div className="sf-group">
-        <div className="sf-group-head">
-          <b>{t("im.bridgeTitle")}</b>
-          <small>{t("im.bridgeHint")}</small>
-        </div>
-        <div className="sf-row">
-          <span className="sf-label" style={{ flex: 1 }}>
-            {t("im.bridgeState")}
-          </span>
-          <span className={`sf-badge ${status?.bridgeEnabled ? "ok" : ""}`}>
-            {status?.bridgeEnabled ? t("im.bridgeOn") : t("im.bridgeOff")}
-          </span>
-        </div>
-        {!status?.bridgeEnabled && <p className="sf-empty">{t("im.bridgeEnvHint")}</p>}
+      {/* 渠道 tab：一个渠道一屏，不再一铺到底（2026-11-19 用户要求） */}
+      <div className="im-tabs" role="tablist" aria-label={t("im.title")}>
+        {channelTabs.map((c) => (
+          <button
+            key={c.key}
+            type="button"
+            role="tab"
+            aria-selected={activeChannel === c.key}
+            className={`im-tab${activeChannel === c.key ? " on" : ""}`}
+            onClick={() => setActiveChannel(c.key)}
+          >
+            {c.label}
+            <i className={`im-tab-dot${c.on ? " on" : ""}`} aria-hidden="true" />
+          </button>
+        ))}
       </div>
 
-      <div className="sf-group">
-        <div className="sf-group-head">
-          <b>{t("im.feishuTitle")}</b>
-          <small>{t("im.feishuHint")}</small>
-        </div>
+      {activeChannel === "feishu" ? (
+        <div className="sf-group">
+          <div className="sf-group-head">
+            <IconTile name="plug" tone={TONE_OF.plug} size={24} />
+            <b>{t("im.feishuTitle")}</b>
+            <small>{t("im.feishuHint")}</small>
+          </div>
 
-        <label className="sf-field">
-          <span className="sf-label">{t("im.appId")}</span>
-          <input
-            className="sf-input"
-            value={appId}
-            onChange={(e) => setAppId(e.target.value)}
-            placeholder="cli_xxxxxxxxxxxxxxxx"
-            spellCheck={false}
-          />
-        </label>
+          {/* Notion 的 property list：左标签列固定 168，右控件对齐同一条竖线 */}
+          <div className="sf-props">
+            <label className="sf-prop">
+              <span className="sf-prop-k">{t("im.appId")}</span>
+              <input
+                className="sf-input"
+                value={appId}
+                onChange={(e) => setAppId(e.target.value)}
+                placeholder="cli_xxxxxxxxxxxxxxxx"
+                spellCheck={false}
+              />
+            </label>
 
-        <label className="sf-field">
-          <span className="sf-label">
-            {t("im.appSecret")}
-            {f?.secretSet && <span className="sf-badge ok">{t("im.secretSet")}</span>}
-          </span>
-          <input
-            className="sf-input"
-            type="password"
-            value={appSecret}
-            onChange={(e) => setAppSecret(e.target.value)}
-            placeholder={f?.secretSet ? t("im.secretKeep") : t("im.secretPlaceholder")}
-            spellCheck={false}
-            autoComplete="off"
-          />
-          <small className="sf-hint">{t("im.secretHint")}</small>
-        </label>
+            <label className="sf-prop">
+              <span className="sf-prop-k">
+                {t("im.appSecret")}
+                {f?.secretSet && <span className="badge badge-ok">{t("im.secretSet")}</span>}
+              </span>
+              <span className="sf-prop-v">
+                <input
+                  className="sf-input"
+                  type="password"
+                  value={appSecret}
+                  onChange={(e) => setAppSecret(e.target.value)}
+                  placeholder={f?.secretSet ? t("im.secretKeep") : t("im.secretPlaceholder")}
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                <small className="sf-hint">{t("im.secretHint")}</small>
+              </span>
+            </label>
 
-        <label className="sf-field">
-          <span className="sf-label">{t("im.allowList")}</span>
-          <textarea
-            className="sf-input"
-            rows={4}
-            value={allowOpenIds}
-            onChange={(e) => setAllowOpenIds(e.target.value)}
-            placeholder={"ou_xxxxxxxxxxxxxxxx\nou_yyyyyyyyyyyyyyyy"}
-            spellCheck={false}
-          />
-          {/* 白名单是必填：留空渠道拒绝启动，必须在这里说清 */}
-          <small className="sf-hint">{t("im.allowListHint")}</small>
-        </label>
+            <label className="sf-prop">
+              <span className="sf-prop-k">{t("im.allowList")}</span>
+              <span className="sf-prop-v">
+                <textarea
+                  className="sf-input"
+                  rows={3}
+                  value={allowOpenIds}
+                  onChange={(e) => setAllowOpenIds(e.target.value)}
+                  placeholder={"ou_xxxxxxxxxxxxxxxx\nou_yyyyyyyyyyyyyyyy"}
+                  spellCheck={false}
+                />
+                <small className="sf-hint">{t("im.allowListHint")}</small>
+              </span>
+            </label>
 
-        <label className="sf-field" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <input type="checkbox" checked={allowGroup} onChange={(e) => setAllowGroup(e.target.checked)} />
-          <span className="sf-label">{t("im.allowGroup")}</span>
-        </label>
-
-        <label className="sf-field" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-          <span className="sf-label">{t("im.enable")}</span>
-        </label>
-
-        <div className="sf-actions">
-          <button type="button" className="sf-btn primary" disabled={busy} onClick={() => void save()}>
-            {busy ? t("im.saving") : t("im.save")}
-          </button>
-          {/* 自检：不用开终端就能知道凭据/机器人对不对 */}
-          <button type="button" className="sf-btn" disabled={checking} onClick={() => void runCheck()}>
-            {checking ? t("im.checking") : t("im.check")}
-          </button>
-        </div>
-
-        {msg && <div className={`sf-result ${msg.ok ? "ok" : "bad"}`}>{msg.text}</div>}
-
-        {/* 见过的发送者（P18-2）：被白名单拒掉的也在这里，最有用 */}
-        {(f?.seenSenders ?? []).length > 0 && (
-          <div className="sf-list">
-            <div className="sf-row">
-              <div className="sf-row-main">
-                <b>{t("im.seenTitle")}</b>
-                <small>{t("im.seenHint")}</small>
-              </div>
+            <div className="sf-prop">
+              <span className="sf-prop-k">{t("im.allowGroup")}</span>
+              <span className="sf-prop-v">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={allowGroup}
+                  className={`switch${allowGroup ? " on" : ""}`}
+                  onClick={() => setAllowGroup((v) => !v)}
+                >
+                  <i />
+                </button>
+              </span>
             </div>
-            {(f?.seenSenders ?? []).map((s) => (
-              <div className="sf-row" key={s.openId}>
+
+            <div className="sf-prop">
+              <span className="sf-prop-k">{t("im.enable")}</span>
+              <span className="sf-prop-v">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enabled}
+                  className={`switch${enabled ? " on" : ""}`}
+                  onClick={() => setEnabled((v) => !v)}
+                >
+                  <i />
+                </button>
+              </span>
+            </div>
+          </div>
+
+          <div className="sf-actions">
+            <button type="button" className="sf-btn primary" disabled={busy} onClick={() => void save()}>
+              {busy ? t("im.saving") : t("im.save")}
+            </button>
+            <button type="button" className="sf-btn" disabled={checking} onClick={() => void runCheck()}>
+              {checking ? t("im.checking") : t("im.check")}
+            </button>
+          </div>
+
+          {msg && <div className={`sf-result ${msg.ok ? "ok" : "bad"}`}>{msg.text}</div>}
+
+          {(f?.seenSenders ?? []).length > 0 && (
+            <div className="sf-list">
+              <div className="sf-row">
                 <div className="sf-row-main">
-                  <b>{s.openId}</b>
-                  <small>
-                    {s.chatType || "?"} · {new Date(s.at).toLocaleString()}
-                    {s.inAllowList ? ` · ${t("im.inList")}` : ` · ${t("im.notInList")}`}
-                  </small>
+                  <b>{t("im.seenTitle")}</b>
+                  <small>{t("im.seenHint")}</small>
                 </div>
-                {!s.inAllowList && (
+              </div>
+              {(f?.seenSenders ?? []).map((s) => (
+                <div className="sf-row" key={s.openId}>
+                  <div className="sf-row-main">
+                    <b>{s.openId}</b>
+                    <small>
+                      {s.chatType || "?"} · {new Date(s.at).toLocaleString()}
+                      {s.inAllowList ? ` · ${t("im.inList")}` : ` · ${t("im.notInList")}`}
+                    </small>
+                  </div>
+                  {!s.inAllowList && (
+                    <button
+                      type="button"
+                      className="sf-btn"
+                      onClick={() => {
+                        const cur2 = allowOpenIds.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
+                        if (!cur2.includes(s.openId)) cur2.push(s.openId);
+                        setAllowOpenIds(cur2.join("\n"));
+                      }}
+                    >
+                      {t("im.useThis")}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {candidates.length > 0 && (
+            <div className="sf-list">
+              <div className="sf-row">
+                <div className="sf-row-main">
+                  <b>{t("im.candidatesTitle")}</b>
+                  <small>{t("im.candidatesHint")}</small>
+                </div>
+              </div>
+              {candidates.map((c) => (
+                <div className="sf-row" key={c.openId}>
+                  <div className="sf-row-main">
+                    <b>{c.openId}</b>
+                    <small>
+                      {c.source}
+                      {c.maybeBot ? ` · ${t("im.maybeBot")}` : ""}
+                    </small>
+                  </div>
                   <button
                     type="button"
                     className="sf-btn"
                     onClick={() => {
-                      const cur = allowOpenIds
-                        .split(/[\s,;]+/)
-                        .map((x) => x.trim())
-                        .filter(Boolean);
-                      if (!cur.includes(s.openId)) cur.push(s.openId);
-                      setAllowOpenIds(cur.join("\n"));
+                      const cur2 = allowOpenIds.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
+                      if (!cur2.includes(c.openId)) cur2.push(c.openId);
+                      setAllowOpenIds(cur2.join("\n"));
                     }}
                   >
                     {t("im.useThis")}
                   </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {candidates.length > 0 && (
-          <div className="sf-list">
-            <div className="sf-row">
-              <div className="sf-row-main">
-                <b>{t("im.candidatesTitle")}</b>
-                <small>{t("im.candidatesHint")}</small>
-              </div>
+                </div>
+              ))}
             </div>
-            {candidates.map((c) => (
-              <div className="sf-row" key={c.openId}>
-                <div className="sf-row-main">
-                  <b>{c.openId}</b>
-                  <small>
-                    {c.source}
-                    {c.maybeBot ? ` · ${t("im.maybeBot")}` : ""}
-                  </small>
+          )}
+
+          {probeNotes.length > 0 && (
+            <div className="sf-result">
+              {probeNotes.map((n, i) => (
+                <div key={i}>{n}</div>
+              ))}
+            </div>
+          )}
+
+          {checks.length > 0 && (
+            <div className="sf-list">
+              {checks.map((c, i) => (
+                <div className="sf-row" key={i}>
+                  <div className="sf-row-main">
+                    <b>{c.ok ? "✅" : "✖"} {c.label}</b>
+                    {c.detail && <small>{c.detail}</small>}
+                  </div>
                 </div>
-                {/* 点一下填进白名单：手抄 35 个字符最容易多一个少一个 */}
-                <button
-                  type="button"
-                  className="sf-btn"
-                  onClick={() => {
-                    const cur = allowOpenIds
-                      .split(/[\s,;]+/)
-                      .map((s) => s.trim())
-                      .filter(Boolean);
-                    if (!cur.includes(c.openId)) cur.push(c.openId);
-                    setAllowOpenIds(cur.join("\n"));
-                  }}
-                >
-                  {t("im.useThis")}
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {probeNotes.length > 0 && (
-          <div className="sf-result">
-            {probeNotes.map((n, i) => (
-              <div key={i}>{n}</div>
-            ))}
-          </div>
-        )}
-
-        {checks.length > 0 && (
-          <div className="sf-list">
-            {checks.map((c, i) => (
-              <div className="sf-row" key={i}>
-                <div className="sf-row-main">
-                  <b>{c.ok ? "✅" : "✖"} {c.label}</b>
-                  {c.detail && <small>{c.detail}</small>}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* 其余国内渠道（P19-2） */}
-      <div className="sf-group">
-        <div className="sf-group-head">
-          <b>{t("im.otherTitle")}</b>
-          <small>{t("im.otherHint")}</small>
+              ))}
+            </div>
+          )}
         </div>
-        {simple.map((s, idx) => (
-          <div key={s.channel} className="sf-field">
-            <span className="sf-label">{CHANNEL_LABEL[s.channel]}</span>
-            <input
-              className="sf-input"
-              value={s.primary}
-              onChange={(e) => setSimple((prev) => prev.map((x, i) => (i === idx ? { ...x, primary: e.target.value } : x)))}
-              placeholder={t("im.primaryPlaceholder")}
-              spellCheck={false}
-            />
-            <input
-              className="sf-input"
-              type="password"
-              value={s.secret}
-              onChange={(e) => setSimple((prev) => prev.map((x, i) => (i === idx ? { ...x, secret: e.target.value } : x)))}
-              placeholder={t("im.secretPlaceholder")}
-              spellCheck={false}
-              autoComplete="off"
-            />
-            {s.channel === "weixin" && (
+      ) : activeSimple ? (
+        <div className="sf-group">
+          <div className="sf-group-head">
+            <IconTile name="plug" tone={TONE_OF.plug} size={24} />
+            <b>{CHANNEL_LABEL[activeSimple.channel]}</b>
+            <small>{t("im.simpleHint")}</small>
+          </div>
+          <div className="sf-props">
+            <label className="sf-prop">
+              <span className="sf-prop-k">{t("im.primaryLabel")}</span>
               <input
                 className="sf-input"
-                value={s.ownerUserId}
-                onChange={(e) =>
-                  setSimple((prev) => prev.map((x, i) => (i === idx ? { ...x, ownerUserId: e.target.value } : x)))
-                }
-                placeholder={t("im.ownerPlaceholder")}
+                value={activeSimple.primary}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setSimple((prev) => prev.map((x) => (x.channel === activeSimple.channel ? { ...x, primary: v } : x)));
+                }}
+                placeholder={t("im.primaryPlaceholder")}
                 spellCheck={false}
               />
-            )}
-            <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <input
-                type="checkbox"
-                checked={s.enabled}
-                onChange={(e) => setSimple((prev) => prev.map((x, i) => (i === idx ? { ...x, enabled: e.target.checked } : x)))}
-              />
-              <span className="sf-label">{t("im.enable")}</span>
             </label>
-            <div className="sf-actions">
-              <button type="button" className="sf-btn" disabled={s.busy} onClick={() => void saveSimple(idx)}>
-                {s.busy ? t("im.saving") : t("im.save")}
-              </button>
-              {s.msg && <small className="sf-hint">{s.msg}</small>}
+            <label className="sf-prop">
+              <span className="sf-prop-k">{t("im.appSecret")}</span>
+              <input
+                className="sf-input"
+                type="password"
+                value={activeSimple.secret}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setSimple((prev) => prev.map((x) => (x.channel === activeSimple.channel ? { ...x, secret: v } : x)));
+                }}
+                placeholder={t("im.secretPlaceholder")}
+                spellCheck={false}
+                autoComplete="off"
+              />
+            </label>
+            {activeSimple.channel === "weixin" && (
+              <label className="sf-prop">
+                <span className="sf-prop-k">{t("im.ownerLabel")}</span>
+                <input
+                  className="sf-input"
+                  value={activeSimple.ownerUserId}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setSimple((prev) => prev.map((x) => (x.channel === activeSimple.channel ? { ...x, ownerUserId: v } : x)));
+                  }}
+                  placeholder={t("im.ownerPlaceholder")}
+                  spellCheck={false}
+                />
+              </label>
+            )}
+            <div className="sf-prop">
+              <span className="sf-prop-k">{t("im.enable")}</span>
+              <span className="sf-prop-v">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={activeSimple.enabled}
+                  className={`switch${activeSimple.enabled ? " on" : ""}`}
+                  onClick={() => {
+                    setSimple((prev) => prev.map((x) => (x.channel === activeSimple.channel ? { ...x, enabled: !x.enabled } : x)));
+                  }}
+                >
+                  <i />
+                </button>
+              </span>
             </div>
           </div>
-        ))}
-      </div>
+          <div className="sf-actions">
+            <button
+              type="button"
+              className="sf-btn primary"
+              disabled={activeSimple.busy}
+              onClick={() => void saveSimple(simple.indexOf(activeSimple))}
+            >
+              {activeSimple.busy ? t("im.saving") : t("im.save")}
+            </button>
+            {activeSimple.msg && <small className="sf-hint">{activeSimple.msg}</small>}
+          </div>
+        </div>
+      ) : null}
+
+      {/* 本地端点：不是渠道，是"基础设施"。折叠成一行状态，附一句人话。 */}
+      <details className="im-bridge">
+        <summary>
+          <span className="im-bridge-k">{t("im.bridgeTitle")}</span>
+          <span className={`chip${status?.bridgeEnabled ? " ok" : " fact"}`}>
+            {status?.bridgeEnabled ? t("im.bridgeOn") : t("im.bridgeOff")}
+          </span>
+        </summary>
+        <p className="sf-hint">{t("im.bridgeExplain")}</p>
+        {!status?.bridgeEnabled && <p className="sf-hint">{t("im.bridgeEnvHint")}</p>}
+      </details>
 
       {/* 怎么拿到 open_id：不写这一步用户会卡住 */}
-      <div className="sf-group">
-        <div className="sf-group-head">
-          <b>{t("im.howToTitle")}</b>
-        </div>
+      <details className="im-bridge">
+        <summary>
+          <span className="im-bridge-k">{t("im.howToTitle")}</span>
+        </summary>
         <ol className="sf-about-lines">
           <li>{t("im.howTo1")}</li>
           <li>{t("im.howTo2")}</li>
           <li>{t("im.howTo3")}</li>
           <li>{t("im.howTo4")}</li>
         </ol>
-      </div>
+      </details>
     </div>
   );
 }

@@ -90,6 +90,18 @@ test("U 档 slots 必须在卡槽白名单内", () => {
   assert.equal(good.ok, true, JSON.stringify(good.issues));
 });
 
+test("独立工作台只允许 U 档、安全路径和受限元数据", () => {
+  const workbench = { title: "清理工作台", icon: "broom", entry: "panel/index.html", sidebar: true };
+  assert.equal(checkManifest(valid({ tier: "U", contributes: { workbench } })).ok, true);
+  for (const entry of ["../escape.html", "/absolute.html", "C:/outside.html", "https://a/x.html", "a\\b.html", "x/../y.html", "x//y.html"]) {
+    const r = checkManifest(valid({ tier: "U", contributes: { workbench: { ...workbench, entry } } }));
+    assert.ok(r.issues.some((i) => i.field === "contributes.workbench.entry"), entry);
+  }
+  assert.equal(checkManifest(valid({ contributes: { workbench } })).ok, false);
+  assert.equal(checkManifest(valid({ tier: "U", contributes: { workbench: { ...workbench, title: "x".repeat(81) } } })).ok, false);
+  assert.equal(checkManifest(valid({ tier: "U", contributes: { workbench: { ...workbench, sidebar: false } } })).ok, false);
+});
+
 test("工具短名不合法即拒绝（命名空间在运行时统一添加）", () => {
   const r = checkManifest(
     valid({ contributes: { tools: ["office_write", "Bad-Name"] } }),

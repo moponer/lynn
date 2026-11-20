@@ -8,13 +8,14 @@
  *  - 外部应用的凭据只显示"填了没有"，值永不出内核；测连接是真请求，失败如实带原因。
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { CSSProperties } from "react";
 import type { RpcContracts } from "../../shared/contract";
 import { useUiPlugins } from "../desk/ui-host";
 import { PluginImportPanel } from "./PluginImportPanel";
 import { fmtTime } from "../desk/model";
 import { useT } from "../i18n";
 import { askConfirm } from "./ConfirmCard";
+import { applyPluginIcons, IconTile, TONE_OF } from "./Icon";
+import { Cloud, Database, FileText, Globe, Mail, Server, Workflow } from "lucide-react";
 
 type Section = "plugins" | "mcp" | "skills" | "auto" | "apps";
 
@@ -72,35 +73,28 @@ function Switch({ on, onToggle, title, disabled }: { on: boolean; onToggle: () =
 }
 
 /** 外部应用图标：自绘几何字形，不用商标 */
-function CapGlyph({ icon, size = 30 }: { icon: string; size?: number }) {
-  const box: CSSProperties = { width: size, height: size };
-  const common = { fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
+/**
+ * 能力卡图标：与全站同一套 lucide（2026-11-19）。
+ * 原来这里是第三套手抄 SVG（stroke 1.6），和值台/设置的图标粗细对不上。
+ */
+const CAP_ICON = {
+  mail: Mail,
+  cloud: Cloud,
+  server: Server,
+  webhook: Workflow,
+  browser: Globe,
+  doc: FileText,
+  db: Database,
+  default: Workflow,
+} as const;
+
+type CapIconName = keyof typeof CAP_ICON;
+
+function CapGlyph({ icon, size = 24 }: { icon: string; size?: number }) {
+  const Comp = CAP_ICON[(icon as CapIconName) in CAP_ICON ? (icon as CapIconName) : "default"];
   return (
-    <span className={`cap-glyph${icon ? ` ${icon}` : ""}`} style={box}>
-      {icon === "mail" ? (
-        <svg viewBox="0 0 24 24" {...common}>
-          <rect x="3" y="5" width="18" height="14" rx="2" />
-          <path d="m3.5 7 8.5 6 8.5-6" />
-        </svg>
-      ) : icon === "cloud" ? (
-        <svg viewBox="0 0 24 24" {...common}>
-          <path d="M6.5 19a4.5 4.5 0 0 1-.4-9A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 9.5z" />
-          <path d="M12 12v5M9.8 14.2 12 12l2.2 2.2" />
-        </svg>
-      ) : icon === "server" ? (
-        <svg viewBox="0 0 24 24" {...common}>
-          <rect x="3.5" y="4" width="17" height="6.5" rx="1.6" />
-          <rect x="3.5" y="13.5" width="17" height="6.5" rx="1.6" />
-          <path d="M7 7.2h.01M7 16.7h.01" />
-        </svg>
-      ) : (
-        <svg viewBox="0 0 24 24" {...common}>
-          <circle cx="7" cy="6" r="2.4" />
-          <circle cx="7" cy="18" r="2.4" />
-          <circle cx="17" cy="12" r="2.4" />
-          <path d="M7 8.4v7.2M9.4 7.1 14.6 11M9.4 16.9 14.6 13" />
-        </svg>
-      )}
+    <span className={`cap-glyph${icon ? ` ${icon}` : ""}`} style={{ width: size, height: size }}>
+      <Comp size={Math.round(size * 0.55)} strokeWidth={2} />
     </span>
   );
 }
@@ -283,7 +277,8 @@ export function CapabilityCenter({
     return (
       <div className="sf-group">
         <div className="sf-group-head">
-          <b>{t("cap.presetsTitle")}</b>
+<IconTile name="layers" tone={TONE_OF.layers} size={24} />
+<b>{t("cap.presetsTitle")}</b>
           <small>{t("cap.presetsHint")}</small>
         </div>
         <div className="sf-group-body">
@@ -329,7 +324,8 @@ export function CapabilityCenter({
     <>
       <div className="sf-group">
         <div className="sf-group-head">
-          <b>{t("cap.pluginsTitle")}</b>
+<IconTile name="layers" tone={TONE_OF.layers} size={24} />
+<b>{t("cap.pluginsTitle")}</b>
           <small>
             {t("cap.pluginsHint")}
             {setStatus ? ` · ${t("plugins.fingerprint")} ${setStatus.fingerprint.slice(0, 10)} · ${t("plugins.count", { n: setStatus.count })}` : ""}
@@ -475,7 +471,8 @@ export function CapabilityCenter({
           放在插件列表下方：用户先看到已装的，再决定要不要装新的。 */}
       <div className="sf-group">
         <div className="sf-group-head">
-          <b>{t("pluginImport.title")}</b>
+<IconTile name="list" tone={TONE_OF.list} size={24} />
+<b>{t("pluginImport.title")}</b>
           <small>{t("pluginImport.hint")}</small>
         </div>
         <PluginImportPanel onImported={() => void refreshPlugins()} />
@@ -486,7 +483,8 @@ export function CapabilityCenter({
       {/* 插件工坊：风铃/用户开的草稿在这里过审入库；L1/L2 必须由用户点启用 */}
       <div className="sf-group">
         <div className="sf-group-head">
-          <b>{t("workshop.title")}</b>
+<IconTile name="layers" tone={TONE_OF.layers} size={24} />
+<b>{t("workshop.title")}</b>
           <small>{t("workshop.hint")}</small>
         </div>
         {drafts.length === 0 ? (
@@ -549,8 +547,8 @@ export function CapabilityCenter({
       {/* 界面扩展：主题一键应用 + U 档卡槽 */}
       <div className="sf-group">
         <div className="sf-group-head">
-          <b>{t("plugins.uiExtTitle")}</b>
-          <small>{t("plugins.uiExtHint")}</small>
+<IconTile name="layers" tone={TONE_OF.layers} size={24} />
+<b>{t("plugins.uiExtTitle")}</b>
         </div>
         <div className="sf-group-body">
           {themePlugins.length > 0 && (
@@ -565,6 +563,8 @@ export function CapabilityCenter({
                     onClick={() => {
                       onApplyThemeTokens(p.theme?.[mode] ?? p.theme?.dark ?? p.theme?.light);
                       onApplyPluginStyle?.(p.id, p.style);
+                      // 图标覆盖与 Token / 形态层同一生命周期：应用主题时一起上，恢复时一起清
+                      applyPluginIcons(p.icons);
                     }}
                   >
                     {p.name}
@@ -576,6 +576,7 @@ export function CapabilityCenter({
                   onClick={() => {
                     onApplyThemeTokens(undefined);
                     onApplyPluginStyle?.(null);
+                    applyPluginIcons(null);
                   }}
                 >
                   {t("plugins.restoreTheme")}
@@ -618,7 +619,8 @@ export function CapabilityCenter({
     <>
       <div className="sf-group">
         <div className="sf-group-head">
-          <b>{t("cap.mcpTitle")}</b>
+<IconTile name="layers" tone={TONE_OF.layers} size={24} />
+<b>{t("cap.mcpTitle")}</b>
           <small>
             {t("mcp.hint")} <span className="mono">{mcp?.globalFile ?? "~/.lynn/mcp.json"}</span>
             {" · "}
@@ -700,8 +702,8 @@ export function CapabilityCenter({
     <>
       <div className="sf-group">
         <div className="sf-group-head">
-          <b>{t("cap.skillsTitle")}</b>
-          <small>{t("cap.skillsHint")}</small>
+<IconTile name="layers" tone={TONE_OF.layers} size={24} />
+<b>{t("cap.skillsTitle")}</b>
         </div>
         {skills.length === 0 ? (
           <p className="sf-empty">{t("skills.empty")}</p>
@@ -753,8 +755,8 @@ export function CapabilityCenter({
     <>
       <div className="sf-group">
         <div className="sf-group-head">
-          <b>{t("cap.autoTitle")}</b>
-          <small>{t("cap.autoHint")}</small>
+<IconTile name="layers" tone={TONE_OF.layers} size={24} />
+<b>{t("cap.autoTitle")}</b>
         </div>
         {schedules.length === 0 ? (
           <p className="sf-empty">{t("auto.listHint")}</p>
@@ -966,7 +968,8 @@ export function CapabilityCenter({
     <>
       <div className="sf-group">
         <div className="sf-group-head">
-          <b>{t("cap.appsTitle")}</b>
+<IconTile name="layers" tone={TONE_OF.layers} size={24} />
+<b>{t("cap.appsTitle")}</b>
           <small>{t("cap.appsHint")}</small>
         </div>
         <div className="sf-group-body">
@@ -980,7 +983,8 @@ export function CapabilityCenter({
       </div>
       <div className="sf-group">
         <div className="sf-group-head">
-          <b>{t("cap.appsAvailable")}</b>
+<IconTile name="layers" tone={TONE_OF.layers} size={24} />
+<b>{t("cap.appsAvailable")}</b>
           <small>{t("cap.appsAvailableHint")}</small>
         </div>
         <div className="sf-group-body">
@@ -995,7 +999,6 @@ export function CapabilityCenter({
   return (
     <div className="sf-pane">
       <h3>{t("cap.title")}</h3>
-      <p className="sf-lede">{t("cap.lede")}</p>
 
       {/* 计数并进标签（2026-11-16）：原来标签与计数各占一排、同序同位，
           等于把同一句话说了两遍，而 lede 已经交代过这里有什么。 */}

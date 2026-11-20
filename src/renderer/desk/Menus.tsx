@@ -33,6 +33,7 @@ export function OutputMenu({
   /** 删除交给确认卡片（"只移除记录"和"连文件一起删"是两件事，卡片里说清） */
   onDelete: () => void;
 }) {
+  const t = useT();
   const [copied, setCopied] = useState(false);
   const name = out.abs.split(/[\\/]/).filter(Boolean).pop() ?? out.path;
   return (
@@ -46,13 +47,13 @@ export function OutputMenu({
       <div className="jobmenu-sub mono" title={out.job.title}>
         {out.job.title}
       </div>
-      <MenuCap>打开</MenuCap>
-      <MenuItem icon={<Icon name="file" size="sm" />} label="打开文件" lead onSelect={onOpen} />
-      <MenuItem icon={<Icon name="folder" size="sm" />} label="打开所在目录" onSelect={onReveal} />
-      <MenuCap>文件信息</MenuCap>
+      <MenuCap>{t("menu.sectionOpen")}</MenuCap>
+      <MenuItem icon={<Icon name="file" size="sm" />} label={t("menu.openFile")} lead onSelect={onOpen} />
+      <MenuItem icon={<Icon name="folder" size="sm" />} label={t("menu.openFolder")} onSelect={onReveal} />
+      <MenuCap>{t("menu.sectionInfo")}</MenuCap>
       <MenuItem
         icon={<Icon name="clip" size="sm" />}
-        label={copied ? "已复制" : "复制路径"}
+        label={copied ? t("menu.copied") : t("menu.copyPath")}
         onSelect={() => {
           void navigator.clipboard
             ?.writeText(out.abs)
@@ -63,9 +64,9 @@ export function OutputMenu({
             .catch(() => setCopied(false));
         }}
       />
-      <MenuItem icon={<Icon name="info" size="sm" />} label="查看所属" onSelect={onInfo} />
+      <MenuItem icon={<Icon name="info" size="sm" />} label={t("menu.viewOwner")} onSelect={onInfo} />
       <MenuSep />
-      <MenuItem icon={<Icon name="trash" size="sm" />} label="删除…" danger onSelect={onDelete} />
+      <MenuItem icon={<Icon name="trash" size="sm" />} label={t("menu.deleteEllipsis")} danger onSelect={onDelete} />
     </Menu>
   );
 }
@@ -98,6 +99,7 @@ export function RefMenu({
   onReveal: () => void;
   onCopied?: (msg: string) => void;
 }) {
+  const t = useT();
   const [note, setNote] = useState<string | null>(null);
   const name = fileRef.split(/[\\/]/).filter(Boolean).pop() ?? fileRef;
   return (
@@ -114,34 +116,34 @@ export function RefMenu({
           {label}
         </div>
       )}
-      <MenuCap>打开</MenuCap>
-      <MenuItem icon={<Icon name="file" size="sm" />} label="打开文件" lead onSelect={onOpen} />
-      <MenuItem icon={<Icon name="folder" size="sm" />} label="打开所在目录" onSelect={onReveal} />
+      <MenuCap>{t("menu.sectionOpen")}</MenuCap>
+      <MenuItem icon={<Icon name="file" size="sm" />} label={t("menu.openFile")} lead onSelect={onOpen} />
+      <MenuItem icon={<Icon name="folder" size="sm" />} label={t("menu.openFolder")} onSelect={onReveal} />
       <MenuSep />
       <MenuItem
         icon={<Icon name="clip" size="sm" />}
-        label={note === "已复制" ? "已复制" : "复制路径"}
+        label={note === t("menu.copied") ? t("menu.copied") : t("menu.copyPath")}
         onSelect={() => {
           // 绝对路径要主进程解析（渲染层只有卷宗内相对 ref）
           void window.lynn
             ?.rpc("app.resolveRef", { taskId, ref: fileRef })
             .then((r: { ok: boolean; path?: string; error?: string }) => {
               if (!r?.ok || !r.path) {
-                setNote(r?.error ?? "解析路径失败");
+                setNote(r?.error ?? t("menu.resolveFail"));
                 return;
               }
               void navigator.clipboard
                 ?.writeText(r.path)
                 .then(() => {
-                  onCopied?.("已复制路径");
-                  setNote("已复制");
+                  onCopied?.(t("menu.copiedPath"));
+                  setNote(t("menu.copied"));
                   window.setTimeout(onClose, 460);
                 })
-                .catch(() => setNote("复制失败（剪贴板不可用）"));
+                .catch(() => setNote(t("menu.copyFail")));
             });
         }}
       />
-      {note && note !== "已复制" && <div className="jobmenu-note">{note}</div>}
+      {note && note !== t("menu.copied") && <div className="jobmenu-note">{note}</div>}
     </Menu>
   );
 }
@@ -206,7 +208,7 @@ export function JobMenu({
       </div>
       <MenuItem icon={<Icon name="eye" size="sm" />} label={t("menu.open")} lead onSelect={onOpen} />
       {onThread && <MenuItem icon={<Icon name="send" size="sm" />} label={t("menu.thread")} onSelect={onThread} />}
-      {(onStop || onGrantRead || onRevokeRead) && <MenuCap>成员</MenuCap>}
+      {(onStop || onGrantRead || onRevokeRead) && <MenuCap>{t("menu.sectionMembers")}</MenuCap>}
       {onStop && <MenuItem icon={<Icon name="stop" size="sm" />} label={t("menu.stop")} onSelect={onStop} />}
       {onGrantRead && (
         <MenuItem icon={<Icon name="lock" size="sm" />} label={t("menu.grantRead")} onSelect={onGrantRead} />
@@ -214,15 +216,15 @@ export function JobMenu({
       {onRevokeRead && (
         <MenuItem icon={<Icon name="eye" size="sm" />} label={t("menu.revokeRead")} onSelect={onRevokeRead} />
       )}
-      {(onSnapshotProject || onExport) && <MenuCap>卷宗</MenuCap>}
+      {(onSnapshotProject || onExport) && <MenuCap>{t("menu.sectionCase")}</MenuCap>}
       {onSnapshotProject && (
         <MenuItem
           icon={<Icon name="cube" size="sm" />}
-          label="拷进任务沙箱跑测试…"
+          label={t("menu.snapshot")}
           onSelect={onSnapshotProject}
         />
       )}
-      {onExport && <MenuItem icon={<Icon name="archive" size="sm" />} label="导出卷宗 zip…" onSelect={onExport} />}
+      {onExport && <MenuItem icon={<Icon name="archive" size="sm" />} label={t("menu.exportCase")} onSelect={onExport} />}
       {((!done && onDismiss) || (!running && job.status !== "in_progress" && onRemove)) && <MenuSep />}
       {!done && onDismiss && (
         <MenuItem
@@ -270,6 +272,7 @@ export function MemberMenu({
   onAt: () => void;
   onNudge: () => void;
 }) {
+  const t = useT();
   const items: {
     label: string;
     icon: IconName;
@@ -278,13 +281,13 @@ export function MemberMenu({
     off?: boolean;
     lead?: boolean;
   }[] = [
-    { label: "查看资料", icon: "user", hint: "岗位档案 · 战绩", on: onProfile, lead: true },
-    { label: "任务目标", icon: "target", hint: member.jobId ? "他被要求做什么" : "他手上没单", on: onJob, off: !member.jobId },
-    { label: "进度", icon: "clock", hint: "最近在干什么 · 卷宗时间线", on: onProgress, off: !member.jobId },
+    { label: t("menu.profile"), icon: "user", hint: t("menu.hintProfile"), on: onProfile, lead: true },
+    { label: t("menu.jobGoal"), icon: "target", hint: member.jobId ? t("menu.hintJob") : t("menu.hintNoJob"), on: onJob, off: !member.jobId },
+    { label: t("menu.progress"), icon: "clock", hint: t("menu.hintProgress"), on: onProgress, off: !member.jobId },
   ];
   const talk: typeof items = [
-    { label: "@他说话", icon: "at", hint: "插到输入框里", on: onAt },
-    { label: "催一下", icon: "bell", hint: "话转给他，下一轮生效", on: onNudge, off: !member.jobId || member.status !== "running" },
+    { label: t("menu.atHim"), icon: "at", hint: t("menu.hintAt"), on: onAt },
+    { label: t("menu.nudge"), icon: "bell", hint: t("menu.hintNudge"), on: onNudge, off: !member.jobId || member.status !== "running" },
   ];
   return (
     <Menu x={x} y={y} estW={236} estH={260} label={member.name} onClose={onClose}>
@@ -353,10 +356,10 @@ export function ThreadMenu({
         <Icon name="list" size="sm" />
         <span className="jobmenu-title">{title}</span>
       </div>
-      <MenuCap>这个群</MenuCap>
+      <MenuCap>{t("menu.sectionGroup")}</MenuCap>
       <MenuItem
         icon={<Icon name="pin" size="sm" />}
-        label={pinned ? "取消置顶" : "置顶"}
+        label={pinned ? t("menu.unpin") : t("menu.pin")}
         lead
         onSelect={() => {
           onPin(!pinned);

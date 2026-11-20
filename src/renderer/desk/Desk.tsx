@@ -7,6 +7,7 @@ import type { AmbientMode, AmbientParams } from "../../shared/ambient";
 import { PreviewDrawer } from "../components/PreviewDrawer";
 import { RefMenu } from "./Menus";
 import { Ledger } from "./Ledger";
+import { PluginWorkbench, type UiPluginEntry } from "./ui-host";
 import { Roster } from "./Roster";
 import { Sheet } from "./Sheet";
 import { ComposerZone } from "./Composer";
@@ -62,6 +63,7 @@ export function DeskView({
   onTaskFeed,
   onCreateTeam,
   onManageTeam,
+  onOpenCapability,
   onCancelTask,
   onDismissTask,
   onRemoveTask,
@@ -131,6 +133,8 @@ export function DeskView({
   onCreateTeam?: (name: string) => void;
   /** 打开「我的风铃 → 团队」：手动改岗位 / 移出成员 / 解散团队 */
   onManageTeam?: () => void;
+  /** 打开设置的能力中心（工作台提示配套工具未启用时用） */
+  onOpenCapability?: () => void;
   /** 停一张在跑的单 */
   onCancelTask?: (taskId: string) => void;
   /** 取消一张单（→ 归档带）/ 彻底删除（不可恢复） */
@@ -221,6 +225,12 @@ export function DeskView({
   /** 内置预览抽屉：交付箱 / 证据链 / 验收标准三处共用，不启外部程序 */
   const [preview, setPreview] = useState<{ taskId: string; ref: string } | null>(null);
   const openPreview = useCallback<OpenPreview>((taskId, ref) => setPreview({ taskId, ref }), []);
+  /** 当前打开的插件工作台（右栏优先显示它；关掉后回到编制栏） */
+  const [workbench, setWorkbench] = useState<UiPluginEntry | null>(null);
+  const openWorkbench = useCallback((p: UiPluginEntry) => {
+    setWorkbench(p);
+    setRightOpen(true); // 窄窗下右栏是抽屉，打开工作台要把它拉出来
+  }, []);
   /** 产物右键菜单（2026-11-13）：对话里的产物 chip 也能定位文件 / 复制路径 */
   const [refMenu, setRefMenu] = useState<{ taskId: string; ref: string; label: string; x: number; y: number } | null>(null);
 
@@ -322,6 +332,7 @@ export function DeskView({
           onOpenDeliverable={onOpenDeliverable}
           onRevealDeliverable={onRevealDeliverable}
           onRemoveDeliverable={onRemoveDeliverable}
+          onOpenWorkbench={openWorkbench}
           />
         <main className="center">
           <div className="sheet-wrap">
@@ -360,6 +371,8 @@ export function DeskView({
             // 不会把 A 会话选的附件误发进 B 会话；文字草稿则按会话隔离——
             // 每个会话在草稿匣里各存一份，切回来接着写，不是一刀切清空。
             key={`${desk.thread.id || "none"}#${draftSeq}`}
+            threadId={desk.thread.id}
+            projectLabel={desk.workspaceProjectName ?? (desk.workspacePrimary ? desk.project : undefined)}
             initialDraft={draftByThread.current.get(desk.thread.id) ?? ""}
             onDraftChange={saveDraft}
             configured={configured}
@@ -377,6 +390,13 @@ export function DeskView({
             captureShot={captureShot}
           />
         </main>
+        {workbench ? (
+          <PluginWorkbench
+            plugin={workbench}
+            onClose={() => setWorkbench(null)}
+            onOpenSettings={onOpenCapability}
+          />
+        ) : (
         <Roster
           desk={desk}
           current={current}
@@ -400,6 +420,7 @@ export function DeskView({
           open={rightOpen}
           onClose={() => setRightOpen(false)}
         />
+        )}
       </div>
       {cmdkOpen && (
         <CommandPalette

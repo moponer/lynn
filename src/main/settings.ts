@@ -81,6 +81,18 @@ export interface Prefs {
   defaultWorkspace: string;
   /** 常用只读根：跨会话长期授权（按单授权仍走 TaskRecord.readRoots） */
   knownReadRoots: string[];
+  /**
+   * 桌面壁纸（2026-11-19）：**只存路径**（几 MB 的 base64 不该进 prefs）。
+   * 空 = 不用壁纸。渲染层按路径走 app.readWallpaper 取图。
+   */
+  wallpaper?: string;
+  /**
+   * 壁纸透出强度（30–100，缺省 40）。**下限 30 是硬的**：
+   * 实测把白卡/白侧栏叠在纯黑壁纸上，30% 是"还能保证 4.5:1"的临界点。
+   */
+  wallpaperStrength?: number;
+  /** 壁纸高级配置：侧栏、中栏、卡片不透明度（%）及模糊（px） */
+  wallpaperLayers?: { rail?: number; center?: number; card?: number; blur?: number };
   /** 清理 TTL（天）：只作用于过程文件，交付物与证据永久（2026-11-10 P2-1） */
   retention: { scratchDays: number; checkpointDays: number; logDays: number };
   /** 语音播报（2026-11-13）：默认只念汇报与进度节点，人不在不念；文本会送微软在线语音服务 */

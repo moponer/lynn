@@ -88,9 +88,9 @@ export function CommandPalette({
       { key: "a:new", group: t("cmdk.actions"), label: t("cmdk.newThread"), run: () => onNew?.() },
       { key: "a:settings", group: t("cmdk.actions"), label: t("cmdk.settings"), run: () => onOpenSettings() },
       { key: "a:standby", group: t("cmdk.actions"), label: t("cmdk.standby"), run: () => onStandby() },
-      { key: "a:workdir", group: "工作区", label: "换工作区…", run: () => onPickProject?.() },
-      { key: "a:nowork", group: "工作区", label: "这次不用工作区", run: () => onClearWorkspace?.() },
-      { key: "a:readroot", group: "工作区", label: "加只读目录…", run: () => onAddReadRoots?.() },
+      { key: "a:workdir", group: t("cmdk.workspace"), label: t("cmdk.switchWorkspace"), run: () => onPickProject?.() },
+      { key: "a:nowork", group: t("cmdk.workspace"), label: t("cmdk.noWorkspace"), run: () => onClearWorkspace?.() },
+      { key: "a:readroot", group: t("cmdk.workspace"), label: t("cmdk.addReadRoot"), run: () => onAddReadRoots?.() },
     );
     return list;
     // eslint-disable-next-line react-hooks/exhaustive-deps

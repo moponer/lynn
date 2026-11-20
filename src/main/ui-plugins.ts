@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { checkManifest } from "./plugin-manifest";
+import { checkManifest, isPluginRelativeHtmlPath } from "./plugin-manifest";
 import { PluginSetStore } from "./plugin-set";
 import { checkUiPlugin, type UiPluginManifest, type UiSlot } from "../shared/ui-plugin";
 
@@ -31,6 +31,19 @@ export function scanUiPlugins(dataRoot: string): { plugins: LoadedUiPlugin[]; er
   if (!fs.existsSync(root)) return { plugins, errors };
 
   const setStore = new PluginSetStore(dataRoot);
+  const readHtml = (dir: string, relative: string): string => {
+    if (!isPluginRelativeHtmlPath(relative)) throw new Error("HTML 路径必须是插件内相对 .html 文件（不能跳出插件目录）");
+    const base = fs.realpathSync(dir);
+    const target = path.resolve(dir, relative);
+    if (!target.startsWith(base + path.sep)) throw new Error("HTML 路径不能跳出插件目录");
+    if (!fs.existsSync(target)) throw new Error("HTML 文件不存在：" + relative);
+    // 再过一遍 realpath：挡住指向目录外的符号链接
+    const abs = fs.realpathSync(target);
+    if (!abs.startsWith(base + path.sep)) throw new Error("HTML 路径不能跳出插件目录（符号链接）");
+    const stat = fs.statSync(abs);
+    if (!stat.isFile() || stat.size > MAX_HTML_BYTES) throw new Error("HTML 文件不是普通文件或超过 512KB 上限");
+    return fs.readFileSync(abs, "utf-8");
+  };
 
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.name.startsWith("_") || entry.name.startsWith(".")) continue;
@@ -57,10 +70,19 @@ export function scanUiPlugins(dataRoot: string): { plugins: LoadedUiPlugin[]; er
     // U 走 iframe；L0 声明式也可能占卡槽（内置视图）。L1/L2 归各自加载器。
     if (tier !== "U" && tier !== "L0") continue;
 
-    const contributes = m.contributes as { slots?: UiSlot[]; view?: string } | undefined;
+    const contributes = m.contributes as { slots?: UiSlot[]; view?: string; workbench?: { title: string; icon: string; entry: string; sidebar: true } } | undefined;
     const slots = (contributes?.slots ?? []) as UiSlot[];
     // 纯主题 / 技能 / 语言包的 L0 不占卡槽，不进 UI 列表（免得设置面板里冒出空白条目）
     if (tier === "L0" && !slots.length) continue;
+    let workbench: UiPluginManifest["workbench"];
+    if (contributes?.workbench) {
+      try {
+        workbench = { ...contributes.workbench, html: readHtml(dir, contributes.workbench.entry) };
+      } catch (error) {
+        errors.push(`${entry.name}: workbench.entry ${String(error)}`);
+        continue;
+      }
+    }
 
     const official = m.source === "official";
     const manifest: UiPluginManifest = {
@@ -68,6 +90,7 @@ export function scanUiPlugins(dataRoot: string): { plugins: LoadedUiPlugin[]; er
       name: String(m.name),
       version: String(m.version),
       slots,
+      workbench,
       source: official ? "official" : "third-party",
       // U 第三方强制沙箱；L0 是声明式，组件在宿主内，恒 false
       sandbox: tier === "L0" ? false : official ? m.sandbox === true : true,
@@ -90,26 +113,21 @@ export function scanUiPlugins(dataRoot: string): { plugins: LoadedUiPlugin[]; er
     }
 
     const entryFile = typeof m.entry === "string" ? m.entry : "";
-    if (!entryFile.toLowerCase().endsWith(".html")) {
-      errors.push(`${entry.name}: U 插件 entry 必须指向 .html（iframe 文档）`);
+    if (!entryFile && workbench && slots.length === 0) {
+      plugins.push({ manifest, dir });
       continue;
     }
-    const abs = path.resolve(dir, entryFile);
-    if (!abs.startsWith(path.resolve(dir))) {
-      errors.push(`${entry.name}: entry 不能跳出插件目录`);
+    if (!isPluginRelativeHtmlPath(entryFile)) {
+      errors.push(
+        `${entry.name}: U 插件 entry 必须指向插件目录内的 .html（iframe 文档，不能跳出插件目录）`,
+      );
       continue;
     }
-    if (!fs.existsSync(abs)) {
-      errors.push(`${entry.name}: entry 不存在 ${entryFile}`);
-      continue;
+    try {
+      plugins.push({ manifest, dir, html: readHtml(dir, entryFile) });
+    } catch (error) {
+      errors.push(`${entry.name}: entry ${String(error)}`);
     }
-    const size = fs.statSync(abs).size;
-    if (size > MAX_HTML_BYTES) {
-      errors.push(`${entry.name}: entry 超过 ${Math.round(MAX_HTML_BYTES / 1024)}KB 上限`);
-      continue;
-    }
-
-    plugins.push({ manifest, dir, html: fs.readFileSync(abs, "utf-8") });
   }
 
   return { plugins, errors };

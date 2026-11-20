@@ -1,0 +1,21 @@
+{
+  "id": "lynn.core.junk-cleaner.ui",
+  "name": "风铃清理台",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "tier": "U",
+  "engines": {
+    "kernel": ">=0.0.1"
+  },
+  "source": "official",
+  "description": "资源清理工作台：扫描数据目录占用、预览可清理项、执行清理；从左侧栏「插件」进入。",
+  "contributes": {
+    "workbench": {
+      "title": "资源清理",
+      "icon": "broom",
+      "entry": "workbench.html",
+      "sidebar": true
+    }
+  },
+  "sandbox": true
+}

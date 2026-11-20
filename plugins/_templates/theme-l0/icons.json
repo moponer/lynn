@@ -1,0 +1,5 @@
+{
+  "$comment": "L0 图标覆盖：图标名 -> SVG 内联标记。只允许 path/circle/rect/line/polyline/polygon/g；禁止 script / 事件属性 / 外链。名字与内置 PATHS 相同即覆盖，不同的名字渲染层引用不到（会在主题里保留内置字形）。",
+  "home": "<path d=\"M3 10.5 12 3l9 7.5\"/><path d=\"M5.5 9.5V20h13V9.5\"/><path d=\"M9.5 20v-5.5h5V20\"/>",
+  "gear": "<circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1\"/>"
+}

@@ -99,6 +99,8 @@ export interface ConfigRpcDeps {
 /** 外观插件域（第五批） */
 export interface UiRpcDeps {
   plugins(): RpcContracts["ui.plugins"]["result"];
+  /** 工作台动作：白名单插件 + 白名单动作，主进程再校验一次 */
+  panelAction(params: RpcContracts["ui.panelAction"]["params"]): RpcContracts["ui.panelAction"]["result"] | Promise<RpcContracts["ui.panelAction"]["result"]>;
 }
 
 /** 写作规则状态（第五批）：开关写入口在 config.prefs，这里只读 */
@@ -145,7 +147,7 @@ export interface TaskRpcDeps {
 /** 一个 RPC handler：入参与返回值都由契约推导 */
 export type RpcHandler<M extends RpcMethod> = (
   params: RpcContracts[M]["params"],
-) => RpcContracts[M]["result"];
+) => RpcContracts[M]["result"] | Promise<RpcContracts[M]["result"]>;
 
 /**
  * 类型擦除后的存储形态。
@@ -175,6 +177,13 @@ export class RpcRegistry {
     return [...this.handlers.keys()];
   }
 
+  /**
+   * 同步分派（保持 kernel.handle 的同步契约：绝大多数 handler 是同步的）。
+   *
+   * 少数 handler（如 ui.panelAction 要走 worker 工具）本身返回 Promise——这里**不 await**，
+   * 原样把 Promise 透传给上层：RPC 传输层（main.ts 的 ipcMain.handle）天然会 await，
+   * 而同步 handler 的调用方（含单测）拿到的仍是同步结果。这样同步契约与异步能力两者都成立。
+   */
   handle<M extends RpcMethod>(method: M, params: RpcContracts[M]["params"]): RpcContracts[M]["result"] {
     const handler = this.handlers.get(method);
     if (!handler) {
@@ -254,6 +263,7 @@ export function buildKernelRegistry(deps: RpcDeps): RpcRegistry {
 
   // ---------- 外观插件与写作规则状态 ----------
   registry.register("ui.plugins", () => deps.ui.plugins());
+  registry.register("ui.panelAction", (params) => deps.ui.panelAction(params));
   registry.register("humanizer.status", () => deps.humanizer.status());
 
   return registry;

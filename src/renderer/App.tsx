@@ -124,7 +124,7 @@ export default function App() {
   const [snap, setSnap] = useState<SessionSnapshot | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** 从编制表「管理」直达团队页；undefined = 按默认（概览）打开 */
-  const [settingsTab, setSettingsTab] = useState<"team" | "auto" | undefined>(undefined);
+  const [settingsTab, setSettingsTab] = useState<"team" | "auto" | "plugins" | undefined>(undefined);
   const [theme, setTheme] = useState(() => loadTheme());
   const [wizardOpen, setWizardOpen] = useState(() => !localStorage.getItem("lynn.onboarded"));
   const [standby, setStandby] = useState(false);
@@ -1162,6 +1162,10 @@ export default function App() {
         }}
         onManageTeam={() => {
           setSettingsTab("team");
+          setSettingsOpen(true);
+        }}
+        onOpenCapability={() => {
+          setSettingsTab("plugins");
           setSettingsOpen(true);
         }}
         onPickProject={() => void onPickProject()}

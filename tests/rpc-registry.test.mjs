@@ -47,6 +47,7 @@ const HANDLER_OF = {
   "config.vision.save": ["config", "visionSave"],
   "config.vision.clear": ["config", "visionClear"],
   "ui.plugins": ["ui", "plugins"],
+  "ui.panelAction": ["ui", "panelAction"],
   "humanizer.status": ["humanizer", "status"],
   // 第六批（2026-11-18）：task.* 11 件；nudge / decide / feed 属跨域编排，留在 kernel
   "task.cancel": ["tasks", "cancel"],
@@ -112,7 +113,7 @@ function fakeDeps() {
       kb: make("kb", ["search", "list", "read", "reindex"]),
       data: make("data", ["usage", "cleanup"]),
       config: make("config", ["clearKey", "visionGet", "visionSave", "visionClear"]),
-      ui: make("ui", ["plugins"]),
+      ui: make("ui", ["plugins", "panelAction"]),
       humanizer: make("humanizer", ["status"]),
       tasks: make("tasks", [
         "cancel",
@@ -132,7 +133,7 @@ function fakeDeps() {
 }
 
 // 2026-11-18：第六批加入 task.* 11 件（38 → 49）
-test("六批共 49 个方法都注册了，未迁移的方法不在注册表里", () => {
+test("七批共 50 个方法都注册了，未迁移的方法不在注册表里", () => {
   const { deps } = fakeDeps();
   const registry = buildKernelRegistry(deps);
   assert.deepEqual([...registry.methods()].sort(), [...ALL].sort());

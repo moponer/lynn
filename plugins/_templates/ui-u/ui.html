@@ -5,11 +5,13 @@
   <title>示例界面插件</title>
   <style>
     /* 用宿主下发的主题令牌，不要写死颜色——换主题时它要跟着变 */
-    :root { --ink: #e6ebee; --ink-3: #8c979d; }
-    html, body { margin: 0; padding: 0; background: transparent; }
+    :root { --ink: #e6ebee; --ink-3: #8c979d; --bg: transparent; --pill-bg: rgba(127,127,127,.14); }
+    /* 背景必须跟宿主下发的 --bg，不能用 transparent：
+       iframe 的默认画布是白色，深色主题下会露出一块惨白板。 */
+    html, body { margin: 0; padding: 0; background: var(--bg); }
     body { font: 12px/1.4 system-ui, sans-serif; color: var(--ink); }
-    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 999px; background: rgba(127,127,127,.14); }
-    .dot { width: 6px; height: 6px; border-radius: 50%; background: #6fa892; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 999px; background: var(--pill-bg); }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok, #6fa892); }
   </style>
 </head>
 <body>
@@ -24,6 +26,13 @@
      *   - 不要访问 parent / top（iframe sandbox 没有 allow-same-origin）；
      *   - 不要加载外部脚本（CSP 会拦）；
      *   - 不要试图改宿主 DOM（你碰不到）。
+     *
+     * 主题令牌（2026-11-19 补全）：
+     *   bg       —— **必须**涂到 html/body 上的画布底色（iframe 默认白底，深色下会露白）
+     *   ink / ink3 / ink4 —— 文字三级
+     *   desk / desk2 / sheet —— 表面
+     *   pillBg / pillBgHover —— 中性可点面（别用 rgba(127,127,127)，浅色下看不见）
+     *   ok / warn / danger —— 语义色
      */
     addEventListener("message", (e) => {
       const d = e.data;
@@ -31,7 +40,11 @@
       if (d.type === "init") {
         const label = document.getElementById("label");
         if (label && d.plugin) label.textContent = "示例 · " + d.plugin;
-        if (d.theme && d.theme.ink) document.body.style.color = d.theme.ink;
+        const th = d.theme || {};
+        const root = document.documentElement;
+        if (th.ink) root.style.setProperty("--ink", th.ink);
+        if (th.bg) root.style.setProperty("--bg", th.bg);
+        if (th.pillBg) root.style.setProperty("--pill-bg", th.pillBg);
       }
     });
 

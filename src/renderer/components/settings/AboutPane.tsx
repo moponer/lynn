@@ -1,4 +1,5 @@
 import { useT } from "../../i18n";
+import { IconTile, TONE_OF } from "../../components/Icon";
 import type { I18nKey } from "../../../shared/i18n-strings";
 
 /**
@@ -55,7 +56,8 @@ export function AboutPane({ version }: { version?: string }) {
 
       <div className="sf-group">
         <div className="sf-group-head">
-          <b>{t("about.wayTitle")}</b>
+<IconTile name="book" tone={TONE_OF.book} size={24} />
+<b>{t("about.wayTitle")}</b>
         </div>
         {WAY.map((r) => (
           <div className="sf-row" key={r.k}>
@@ -67,7 +69,8 @@ export function AboutPane({ version }: { version?: string }) {
 
       <div className="sf-group">
         <div className="sf-group-head">
-          <b>{t("about.capTitle")}</b>
+<IconTile name="book" tone={TONE_OF.book} size={24} />
+<b>{t("about.capTitle")}</b>
         </div>
         {CAPS.map((r) => (
           <div className="sf-row" key={r.k}>
@@ -79,7 +82,8 @@ export function AboutPane({ version }: { version?: string }) {
 
       <div className="sf-group">
         <div className="sf-group-head">
-          <b>{t("about.privacyTitle")}</b>
+<IconTile name="book" tone={TONE_OF.book} size={24} />
+<b>{t("about.privacyTitle")}</b>
         </div>
         {PRIVACY.map((r) => (
           <div className="sf-row" key={r.k}>
@@ -91,7 +95,8 @@ export function AboutPane({ version }: { version?: string }) {
 
       <div className="sf-group">
         <div className="sf-group-head">
-          <b>{t("about.limitTitle")}</b>
+<IconTile name="book" tone={TONE_OF.book} size={24} />
+<b>{t("about.limitTitle")}</b>
         </div>
         <div className="sf-about-lines">
           {LIMITS.map((k) => (
@@ -104,7 +109,8 @@ export function AboutPane({ version }: { version?: string }) {
 
       <div className="sf-group">
         <div className="sf-group-head">
-          <b>{t("about.creditTitle")}</b>
+<IconTile name="book" tone={TONE_OF.book} size={24} />
+<b>{t("about.creditTitle")}</b>
         </div>
         <div className="sf-about-lines">
           {CREDITS.map((k) => (

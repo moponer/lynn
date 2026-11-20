@@ -22,6 +22,8 @@ import {
   type Point,
 } from "../../shared/capture-geometry";
 import type { CaptureRect, CaptureSize, CaptureWindow } from "../../shared/contract";
+import { translate, mergeStrings } from "../../shared/i18n";
+import { ZH_STRINGS, type I18nKey } from "../../shared/i18n-strings";
 import {
   COLORS,
   WIDTHS,
@@ -52,19 +54,53 @@ interface TextDraft {
   value: string;
 }
 
-const TOOL_LIST: { id: Tool; label: string }[] = [
-  { id: "select", label: "指针" },
-  { id: "rect", label: "矩形" },
-  { id: "ellipse", label: "椭圆" },
-  { id: "arrow", label: "箭头" },
-  { id: "pen", label: "画笔" },
-  { id: "mosaic", label: "马赛克" },
-  { id: "text", label: "文字" },
-  { id: "number", label: "序号" },
+/**
+ * 工具栏：**只存 key**。这是独立窗口（capture=1），没有 I18nProvider，
+ * 所以文案由下面的 useCaptureT() 现取。
+ */
+const TOOL_LIST: { id: Tool; key: I18nKey }[] = [
+  { id: "select", key: "capture.tool.select" },
+  { id: "rect", key: "capture.tool.rect" },
+  { id: "ellipse", key: "capture.tool.ellipse" },
+  { id: "arrow", key: "capture.tool.arrow" },
+  { id: "pen", key: "capture.tool.pen" },
+  { id: "mosaic", key: "capture.tool.mosaic" },
+  { id: "text", key: "capture.tool.text" },
+  { id: "number", key: "capture.tool.number" },
 ];
+
+/**
+ * 截图窗的翻译。
+ *
+ * 为什么不直接用 useT()：这个窗口是**独立的 BrowserWindow**，只挂 CaptureOverlay，
+ * 没有 App 那层 I18nProvider —— useT() 拿到的会是空字典，渲染出来是裸 key。
+ * 所以自己向主进程要一次字典（i18n.get 返回当前语言的全量字典），
+ * 拿不到就回退内置中文，绝不把内部键名露到界面上。
+ */
+function useCaptureT() {
+  const [dict, setDict] = useState<Record<string, string>>(ZH_STRINGS);
+  useEffect(() => {
+    let alive = true;
+    void window.lynn
+      ?.rpc("i18n.get")
+      .then((r) => {
+        if (alive && r?.strings && Object.keys(r.strings).length > 0) {
+          setDict(mergeStrings(ZH_STRINGS, r.strings));
+        }
+      })
+      .catch(() => {
+        /* 拿不到字典就用内置中文：截图窗不能因为翻译失败而不可用 */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return (key: I18nKey, params?: Record<string, string | number>) => translate(dict, key, params) ?? key;
+}
 const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
 
 export function CaptureOverlay() {
+  const tr = useCaptureT();
   const [view, setView] = useState<CaptureSize>({ width: 0, height: 0 });
   const [frameReady, setFrameReady] = useState(false);
   const [rect, setRect] = useState<CaptureRect | null>(null);
@@ -474,18 +510,18 @@ function PreviewThumb({ data, view, rect }: { data: string; view: CaptureSize; r
           <PreviewThumb data={frameRef.current?.img.src ?? ""} view={view} rect={rect} />
           <span className="cap-sep" />
           <div className="cap-bar-tools">
-            {TOOL_LIST.map((t) => (
+            {TOOL_LIST.map((item) => (
               <button
-                key={t.id}
+                key={item.id}
                 type="button"
-                className={`cap-tool${tool === t.id ? " on" : ""}`}
-                title={t.label}
+                className={`cap-tool${tool === item.id ? " on" : ""}`}
+                title={tr(item.key)}
                 onClick={() => {
-                  setTool(t.id);
+                  setTool(item.id);
                   setMsg(null);
                 }}
               >
-                {t.label}
+                {tr(item.key)}
               </button>
             ))}
           </div>
@@ -497,13 +533,13 @@ function PreviewThumb({ data, view, rect }: { data: string; view: CaptureSize; r
                 type="button"
                 className={`cap-swatch${color === c ? " on" : ""}`}
                 style={{ background: c }}
-                title={`颜色 ${c}`}
-                aria-label={`颜色 ${c}`}
+                title={tr("capture.color", { color: c })}
+                aria-label={tr("capture.color", { color: c })}
                 onClick={() => setColor(c)}
               />
             ))}
             {WIDTHS.map((w) => (
-              <button key={w} type="button" className={`cap-tool${lineWidth === w ? " on" : ""}`} title={`粗细 ${w}`} onClick={() => setLineWidth(w)}>
+              <button key={w} type="button" className={`cap-tool${lineWidth === w ? " on" : ""}`} title={tr("capture.width", { w })} onClick={() => setLineWidth(w)}>
                 {w}
               </button>
             ))}
@@ -535,7 +571,7 @@ function PreviewThumb({ data, view, rect }: { data: string; view: CaptureSize; r
           className="cap-text-input"
           style={{ left: textDraft.x, top: textDraft.y }}
           value={textDraft.value}
-          placeholder="输入文字，回车确认"
+          placeholder={tr("capture.textPlaceholder")}
           onChange={(e) => setTextBoth({ ...textDraft, value: e.target.value })}
           onMouseDown={(e) => e.stopPropagation()}
           onKeyDown={(e) => {
@@ -557,7 +593,7 @@ function PreviewThumb({ data, view, rect }: { data: string; view: CaptureSize; r
           : "移动鼠标自动识别窗口 · 单击截整个窗口 · 拖动自由框选 · Esc 取消"}
       </div>
       {msg && <div className="cap-msg">{msg}</div>}
-      {!frameReady && !msg && <div className="cap-msg">正在冻结画面…</div>}
+      {!frameReady && !msg && <div className="cap-msg">{tr("capture.freezing")}</div>}
     </div>
   );
 }

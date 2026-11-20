@@ -13,11 +13,15 @@ import {
   type DeskOutput,
 } from "../desk/model";
 import { WindowControls } from "../components/WindowControls";
+import { IconTile } from "../components/Icon";
+import { TONE_OF } from "../components/Icon";
 import { PreviewDrawer } from "../components/PreviewDrawer";
 import { Field } from "./Field";
 import { LynnCore } from "./Seal";
 import { Stream } from "./Stream";
 import { useConsoleFeed } from "./useConsoleFeed";
+import { useT } from "../i18n";
+import type { I18nKey } from "../../shared/i18n-strings";
 import type { ConsoleLine } from "./useConsoleFeed";
 import type { ConsoleViewProps } from "./types";
 import "./console.css";
@@ -55,12 +59,12 @@ function clock(): string {
 }
 
 const PERMISSIONS: PermissionMode[] = ["plan", "ask", "auto", "full"];
-/** 底栏印中文档位：`plan/ask/auto/full` 是枚举值，不是给人读的字（与值台一致） */
-const PERMISSION_LABEL: Record<PermissionMode, string> = {
-  plan: "计划",
-  ask: "询问",
-  auto: "自动",
-  full: "全权",
+/** 底栏档位：枚举值不是给人读的字，文案走 i18n（与值台同一套 key） */
+const PERMISSION_KEY: Record<PermissionMode, I18nKey> = {
+  plan: "perm.plan",
+  ask: "perm.ask",
+  auto: "perm.auto",
+  full: "perm.full",
 };
 
 type Drawer = "result" | "decide" | "usage" | "config" | "archive" | null;
@@ -69,6 +73,7 @@ type Drawer = "result" | "decide" | "usage" | "config" | "archive" | null;
 type Act = { key: string; label: string; tone?: "ok" | "bad"; run: () => void };
 
 export function ConsoleDesk(props: ConsoleViewProps) {
+  const t = useT();
   const {
     desk,
     permission,
@@ -270,10 +275,10 @@ export function ConsoleDesk(props: ConsoleViewProps) {
     const out: Act[] = [];
     if (!job) return out;
     if (job.group === "waiting") {
-      out.push({ key: "ok", label: "验收", tone: "ok", run: () => onDecision(job.id, "approve") });
+      out.push({ key: "ok", label: t("console.act.accept"), tone: "ok", run: () => onDecision(job.id, "approve") });
       out.push({
         key: "no",
-        label: "打回",
+        label: t("console.act.reject"),
         run: () =>
           setReject({
             id: job.id,
@@ -285,7 +290,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
     }
     // 卡住由风铃处置（同一单重做 / 换策略 / 关单 / 汇报），不再把「取消归档」摆给用户。
     if (job.group === "running" || job.group === "queued") {
-      out.push({ key: "stop", label: "停下", run: () => onCancelTask(job.id) });
+      out.push({ key: "stop", label: t("console.act.stop"), run: () => onCancelTask(job.id) });
     }
     return out;
   };
@@ -299,7 +304,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
     const j = desk.jobs.find((x) => x.id === resultJob.id);
     const list = actsOf(j);
     if (j && j.group === "archived") {
-      list.push({ key: "reopen", label: "重开这张单", run: () => onReopenTask(j.id) });
+      list.push({ key: "reopen", label: t("console.act.reopen"), run: () => onReopenTask(j.id) });
     }
     return list.filter((a) => a.key !== "no");
   })();
@@ -308,13 +313,15 @@ export function ConsoleDesk(props: ConsoleViewProps) {
    *  时间取 Date.now()，`now` 只是每秒跳一次的触发器（它变了这张卡才会重算）。 */
   const staleOf = (job: DeskJob): { text: string; hot: boolean } | null => {
     if (job.group !== "stuck" || !job.at) return null;
-    const t = new Date(job.at).getTime();
-    if (Number.isNaN(t)) return null;
-    const min = Math.floor((Date.now() - t) / 60000);
-    if (min < 1) return { text: "刚刚", hot: false };
-    const h = Math.floor(min / 60);
+    // 变量名不叫 t：会遮住 useT() 返回的翻译函数
+    const at = new Date(job.at).getTime();
+    if (Number.isNaN(at)) return null;
+    const min = Math.floor((Date.now() - at) / 60000);
+    if (min < 1) return { text: t("console.stale.justNow"), hot: false };
     // 状态标签已经是「卡住」了，这里只补时长，不重复那两个字
-    const text = h >= 1 ? `${h} 时${min % 60 ? ` ${min % 60} 分` : ""}` : `${min} 分`;
+    const text = min >= 60
+      ? t("console.stale.hours", { h: Math.floor(min / 60), m: min % 60 })
+      : t("console.stale.minutes", { m: min });
     return { text, hot: min >= 30 };
   };
 
@@ -398,7 +405,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
             {desk.workspaceProjectName || desk.project || "未选目录"}
           </span>
           {halted ? (
-            <span className="cs-live halted" title="本群已终止：成员、心跳、巡检与验收叫醒都停了。发一条消息即可恢复。">
+            <span className="cs-live halted" title={t("console.halt.title")}>
               <i />
               已终止
             </span>
@@ -429,58 +436,61 @@ export function ConsoleDesk(props: ConsoleViewProps) {
           </button>
         </div>
         <div className="cs-top-r">
-          <span className="cs-readout">
-            任务<b>{active.length}</b>
-          </span>
-          <span className={`cs-readout hot${pending.length + waiting.length ? " on" : ""}`}>
-            待办<b>{pending.length + waiting.length}</b>
-          </span>
-          {/* 卡住的单：不动手，但必须看得见（此前既不计数也不告警） */}
-          {stuck.length > 0 && (
-            <span className="cs-readout bad" title="成员卡住了：点开看是哪张单，风铃会处置">
-              卡住<b>{stuck.length}</b>
+          {/* 读数区：纯数字，不抢操作焦点。有"卡住/待办"才高亮。 */}
+          <div className="cs-readouts">
+            <span className="cs-readout">
+              任务<b>{active.length}</b>
             </span>
-          )}
-          {/* 别群在办的张数：只报个数，不混进待办（语音也只播本群，避免"屏幕上有、耳朵里没有"） */}
-          {others > 0 && (
-            <span className="cs-readout quiet" title={`其他群还有 ${others} 张在办：切到那个群才管得了，也不会播报`}>
-              别群<b>{others}</b>
+            <span className={`cs-readout hot${pending.length + waiting.length ? " on" : ""}`}>
+              待办<b>{pending.length + waiting.length}</b>
             </span>
-          )}
-          <button
-            type="button"
-            className={`cs-tool${desk.orphans > 0 ? " alert" : ""}`}
-            onClick={() => setDrawer("archive")}
-            title={
-              desk.orphans > 0
-                ? `档案里有 ${desk.orphans} 张无主单（所属会话已删），可以一起清掉`
-                : "已完成任务档案"
-            }
-          >
-            档案
-            {desk.orphans > 0 && <i className="cs-tool-dot" />}
-          </button>
-          <button type="button" className="cs-tool" onClick={() => setDrawer("usage")}>
-            用量
-          </button>
-          <button type="button" className="cs-tool" onClick={() => setDrawer("config")}>
-            配置
-          </button>
-          <button
-            type="button"
-            className={`cs-tool${streamOn ? " on" : ""}`}
-            aria-pressed={streamOn}
-            onClick={() => setStreamOn(!streamOn)}
-            title="中列流水栏：显示 / 去掉"
-          >
-            流水
-          </button>
-          <span className="cs-clock mono">{now}</span>
-          <button type="button" className="cs-tool back" onClick={onExit} title="退回值台（Esc）">
-            <span aria-hidden="true">‹</span> 值台
-          </button>
-          {/* 自绘窗口按钮（frame:false）：拖动由 .cs-top 的 -webkit-app-region: drag 提供 */}
-          <WindowControls />
+            {stuck.length > 0 && (
+              <span className="cs-readout bad" title={t("console.stuck.title")}>
+                卡住<b>{stuck.length}</b>
+              </span>
+            )}
+            {others > 0 && (
+              <span className="cs-readout quiet" title={t("console.others.title", { n: others })}>
+                别群<b>{others}</b>
+              </span>
+            )}
+          </div>
+          <span className="cs-div" />
+          {/* 操作区：抽屉入口与视图切换，功能相近的挨在一起 */}
+          <div className="cs-actions">
+            <button
+              type="button"
+              className={`cs-tool${desk.orphans > 0 ? " alert" : ""}`}
+              onClick={() => setDrawer("archive")}
+              title={
+                desk.orphans > 0
+                  ? `档案里有 ${desk.orphans} 张无主单（所属会话已删），可以一起清掉`
+                  : "已完成任务档案"
+              }
+            >
+              档案{desk.orphans > 0 && <i className="cs-tool-dot" />}
+            </button>
+            <button type="button" className="cs-tool" onClick={() => setDrawer("usage")}>{t("console.usage")}</button>
+            <button type="button" className="cs-tool" onClick={() => setDrawer("config")}>{t("console.config")}</button>
+            <button
+              type="button"
+              className={`cs-tool${streamOn ? " on" : ""}`}
+              aria-pressed={streamOn}
+              onClick={() => setStreamOn(!streamOn)}
+              title={t("console.stream.toggle")}
+            >
+              流水
+            </button>
+          </div>
+          <span className="cs-div" />
+          {/* 系统区：时钟 / 回值台 / 窗口键 */}
+          <div className="cs-system">
+            <span className="cs-clock mono">{now}</span>
+            <button type="button" className="cs-tool back" onClick={onExit} title={t("console.back.title")}>
+              <span aria-hidden="true">‹</span> 值台
+            </button>
+            <WindowControls />
+          </div>
         </div>
       </header>
 
@@ -489,7 +499,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
         <section className="cs-col left">
           <div className="cs-panel intel">
             <div className="cs-panel-h">
-              <h2>来令</h2>
+              <div className="cs-panel-title"><IconTile name="bell" tone={TONE_OF.bell} size={20} /><h2>{t("console.orders")}</h2></div>
               <span className="sub mono">{orders.live.length} 条</span>
             </div>
             <div className="cs-panel-b">
@@ -527,7 +537,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
 
           <div className="cs-panel grow">
             <div className="cs-panel-h">
-              <h2>战局</h2>
+              <div className="cs-panel-title"><IconTile name="activity" tone={TONE_OF.activity} size={20} /><h2>{t("console.battle")}</h2></div>
               <span className="sub mono">
                 {active.length} 在办 / {desk.archived.length} 归档
               </span>
@@ -544,7 +554,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
               )}
               {active.length === 0 ? (
                 <div className="cs-idle small">
-                  <div className="cs-idle-t">还没有受理的单</div>
+                  <div className="cs-idle-t">{t("console.st.idle")}</div>
                   <div className="cs-idle-s mono">NO ACTIVE TASK</div>
                 </div>
               ) : (
@@ -626,7 +636,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
             />
 
             <div className="cs-map-head">
-              <h2>态势</h2>
+              <h2>{t("console.situation")}</h2>
               <button
                 type="button"
                 className={`cs-linkbtn${scope === "all" ? " on" : ""}`}
@@ -720,22 +730,22 @@ export function ConsoleDesk(props: ConsoleViewProps) {
               <div className="cs-focus" style={{ left: picked.left, top: picked.top }}>
                 <div className="cs-focus-h">
                   <span className="mono">{shortId(pickedJob.id)}</span>
-                  <span className="cs-focus-tag">锁定</span>
+                  <span className="cs-focus-tag">{t("console.locked")}</span>
                   <button type="button" className="cs-x" onClick={() => setPicked(null)}>
                     解锁
                   </button>
                 </div>
                 <div className="cs-focus-t">{pickedJob.title}</div>
                 <dl className="cs-focus-grid">
-                  <dt>状态</dt>
+                  <dt>{t("console.field.status")}</dt>
                   <dd>{pickedJob.statusLabel}</dd>
-                  <dt>席位</dt>
+                  <dt>{t("console.field.seat")}</dt>
                   <dd>{pickedJob.member ?? "未派"}</dd>
-                  <dt>阶段</dt>
+                  <dt>{t("console.field.stage")}</dt>
                   <dd>{pickedJob.stage}/4</dd>
-                  <dt>证据</dt>
+                  <dt>{t("console.field.evidence")}</dt>
                   <dd>{pickedJob.evidenceCount} 条</dd>
-                  <dt>打回</dt>
+                  <dt>{t("console.field.reject")}</dt>
                   <dd>
                     {pickedJob.rejections}/{pickedJob.rejectLimit}
                   </dd>
@@ -758,7 +768,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
                   <button
                     type="button"
                     className="cs-act"
-                    title="给她授权一个只读目录（目录由你在系统选择框里点）"
+                    title={t("console.grant.title")}
                     onClick={() => onGrantRead(pickedJob.id)}
                   >
                     授权目录
@@ -767,7 +777,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
                   <button
                     type="button"
                     className="cs-act"
-                    title="从台账撤下这张单，卷宗保留"
+                    title={t("console.dismiss.title")}
                     onClick={() => {
                       onDismissTask(pickedJob.id);
                       setPicked(null);
@@ -778,7 +788,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
                   <button
                     type="button"
                     className="cs-act bad"
-                    title="彻底删除这张单（含卷宗）"
+                    title={t("console.remove.title")}
                     onClick={() => {
                       // 不可恢复：第一下只上膛，第二下才删（同一张单之外点别的单会自动复位）
                       if (armedRemove !== pickedJob.id) {
@@ -800,14 +810,14 @@ export function ConsoleDesk(props: ConsoleViewProps) {
           {streamOn && (
             <div className="cs-stream">
               <div className="cs-stream-h">
-                <h3>流水</h3>
+                <h3>{t("console.stream")}</h3>
                 <span className="loc mono">
                   {streamJobId ? shortId(streamJobId) : "—"} / 执行
                 </span>
               </div>
               <div className={`cs-stream-lines${streamLines.length === 0 ? " is-empty" : ""}`}>
                 {streamLines.length === 0 ? (
-                  <div className="cs-line empty">该节点暂无流水 · 点图上节点可调阅其他节点</div>
+                  <div className="cs-line empty">{t("console.st.noStream")}</div>
                 ) : (
                   streamLines.map((l) => (
                     <div className={`cs-line lv-${l.kind === "alert" ? "hot" : l.kind === "done" ? "ok" : ""}`} key={l.id}>
@@ -825,7 +835,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
         <section className="cs-col right">
           <div className="cs-panel lynn-panel">
             <div className="cs-panel-h">
-              <h2>风铃</h2>
+              <div className="cs-panel-title"><IconTile name="sparkles" tone={TONE_OF.sparkles} size={20} /><h2>{t("console.lynn")}</h2></div>
               <span className="sub mono" title={turnBusy ? "本轮已用时" : "上下文占用"}>
                 {since}
               </span>
@@ -861,7 +871,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
 
           <div className="cs-panel grow">
             <div className="cs-panel-h">
-              <h2>产出</h2>
+              <div className="cs-panel-title"><IconTile name="archive" tone={TONE_OF.archive} size={20} /><h2>{t("console.outputs")}</h2></div>
               <button type="button" className="cs-linkbtn" onClick={() => openResult()}>
                 全部 {allOutputs.length} 件
               </button>
@@ -869,7 +879,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
             <div className="cs-panel-b">
               {outputs.length === 0 ? (
                 <div className="cs-idle small">
-                  <div className="cs-idle-t">还没有产物</div>
+                  <div className="cs-idle-t">{t("console.st.noArtifact")}</div>
                   <div className="cs-idle-s mono">NO ARTIFACT YET</div>
                 </div>
               ) : (
@@ -890,7 +900,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
 
       {/* ================= 底栏：权限档 + 下令 ================= */}
       <footer className="cs-bottom">
-        <div className="cs-modes" role="group" aria-label="权限档">
+        <div className="cs-modes" role="group" aria-label={t("console.perm.group")}>
           {PERMISSIONS.map((m) => (
             <button
               type="button"
@@ -898,9 +908,9 @@ export function ConsoleDesk(props: ConsoleViewProps) {
               className={m === "full" ? "danger" : undefined}
               aria-pressed={permission === m}
               onClick={() => onPermission(m)}
-              title={`切到 ${PERMISSION_LABEL[m]}（${m}）`}
+              title={t("console.perm.switch", { label: t(PERMISSION_KEY[m]), mode: m })}
             >
-              {PERMISSION_LABEL[m]}
+              {t(PERMISSION_KEY[m])}
             </button>
           ))}
         </div>
@@ -926,7 +936,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
         </div>
         {/* 整群止损：已终止时只报状态（发一条消息即恢复），没终止才给两段确认的按钮 */}
         {halted ? (
-          <span className="cs-halt-note mono" title="成员、心跳、巡检与验收叫醒都停了；在这个群发一条消息即可恢复。">
+          <span className="cs-halt-note mono" title={t("console.halt.note")}>
             已终止 · 发消息恢复
           </span>
         ) : onHalt ? (
@@ -1007,7 +1017,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
               )}
               {drawer === "decide" &&
                 (pending.length === 0 && waiting.length === 0 && stuck.length === 0 ? (
-                  <div className="cs-note">没有待判的事，她在自己推进。</div>
+                  <div className="cs-note">{t("console.st.noDecision")}</div>
                 ) : (
                   <>
                     {/* 先给能直接拍板的单：验收 / 打回，不用再去值台找。
@@ -1096,7 +1106,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
                           <button
                             type="button"
                             className="cs-act"
-                            title="给卡住的单授权一个只读目录（目录由你在系统选择框里点）"
+                            title={t("console.grant.stuck")}
                             onClick={() => onGrantRead(j.id)}
                           >
                             授权目录
@@ -1154,31 +1164,32 @@ function RejectForm({
   onSubmit: () => void;
   onCancel: () => void;
 }) {
+  const t = useT();
   const ready = Boolean(reject.what.trim() && reject.expect.trim() && reject.deadline.trim());
   return (
     <div className="cs-reject" onClick={(e) => e.stopPropagation()} role="presentation">
       <label className="cs-rj-row">
-        <span>哪里不合格</span>
+        <span>{t("console.reject.what")}</span>
         <input
           value={reject.what}
           onChange={(e) => onChange({ what: e.target.value })}
-          placeholder="例：比价只覆盖两家"
+          placeholder={t("console.reject.whatPh")}
         />
       </label>
       <label className="cs-rj-row">
-        <span>期望是什么</span>
+        <span>{t("console.reject.expect")}</span>
         <input
           value={reject.expect}
           onChange={(e) => onChange({ expect: e.target.value })}
-          placeholder="例：补到五家并标交期"
+          placeholder={t("console.reject.expectPh")}
         />
       </label>
       <label className="cs-rj-row">
-        <span>多久内重交</span>
+        <span>{t("console.reject.deadline")}</span>
         <input
           value={reject.deadline}
           onChange={(e) => onChange({ deadline: e.target.value })}
-          placeholder="例：今天 18:00 前"
+          placeholder={t("console.reject.deadlinePh")}
         />
       </label>
       <div className="cs-rj-acts">
@@ -1219,6 +1230,7 @@ function TaskCard({
   onRejectSubmit: () => void;
   onRejectCancel: () => void;
 }) {
+  const t = useT();
   const progress = Math.max(0, Math.min(1, job.stage / 4));
   const dash = 2 * Math.PI * 12;
   const blocked = job.status === "blocked";
@@ -1262,7 +1274,7 @@ function TaskCard({
           {job.status === "in_review" && job.reviewer === "lynn" ? "风铃验中" : job.statusLabel}
         </span>
         {stale && <span className={`cs-t-stale${stale.hot ? " hot" : ""}`}>{stale.text}</span>}
-        <span className="cs-t-note" title="第几轮 · 承办 · 证据 · 打回（剩下的重交次数）">
+        <span className="cs-t-note" title={t("console.round.title")}>
           {job.member ?? "未派"} · 第 {job.round ?? 1} 轮 · 证据 {job.evidenceCount} ·{" "}
           <span className={`cs-t-rej${job.rejections > 0 ? " hot" : ""}`}>
             打回 {job.rejections}/{job.rejectLimit}
@@ -1280,8 +1292,8 @@ function TaskCard({
                   <i key={i} className={i < job.stage ? "on" : i === job.stage ? "live" : ""} />
                 ))}
               </span>
-              {done && <span className="cs-stamp ok">已完成</span>}
-              {blocked && <span className="cs-stamp bad">需介入</span>}
+              {done && <span className="cs-stamp ok">{t("console.badge.done")}</span>}
+              {blocked && <span className="cs-stamp bad">{t("console.badge.intervene")}</span>}
             </div>
           ))}
         </div>
@@ -1416,6 +1428,7 @@ function useThumb(item: DeskOutput, kind: FileKind) {
 
 /** 产出卡：缩略图在上（真内容），下面是文件名 + 类型/大小；点开就是内置预览 */
 function OutCard({ item, onOpen }: { item: DeskOutput; onOpen: () => void }) {
+  const t = useT();
   const name = baseName(item.abs);
   const kind = fileKindOf(name);
   const ext = extOf(name);
@@ -1429,8 +1442,8 @@ function OutCard({ item, onOpen }: { item: DeskOutput; onOpen: () => void }) {
       onClick={onOpen}
       title={[
         item.abs,
-        `来自：${item.job.title || item.job.id}`,
-        item.jobs > 1 ? `这个文件被更新过 ${item.jobs} 次` : "",
+        t("console.outFrom", { from: item.job.title || item.job.id }),
+        item.jobs > 1 ? t("console.outUpdated", { n: item.jobs }) : "",
         updated ? `最近更新 ${updated}` : "",
       ]
         .filter(Boolean)
@@ -1463,6 +1476,7 @@ function DecisionCard({
   d: DeskDecision;
   onResolve: ConsoleViewProps["onDecisionResolve"];
 }) {
+  const t = useT();
   const [answering, setAnswering] = useState(false);
   const [text, setText] = useState("");
   const submit = () => {
@@ -1516,7 +1530,7 @@ function DecisionCard({
                 className="cs-inline"
                 autoFocus
                 value={text}
-                placeholder="回复她…"
+                placeholder={t("console.reply.placeholder")}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") submit();
@@ -1572,6 +1586,7 @@ function EvRow({
   src?: string;
   onOpen?: () => void;
 }) {
+  const t = useT();
   const name = shortName(baseName(ev.title || ev.ref || ""));
   // 第二行只放"名字之外"的信息：来源单号、原始路径（原始路径和文件名一样时就不重复写一遍）
   const orig = ev.title && /[\\/]/.test(ev.title) ? ev.title : "";
@@ -1580,7 +1595,7 @@ function EvRow({
     <>
       <span className={`cs-ev-d${ev.verified ? " ok" : ""}`} aria-hidden="true" />
       <span className="cs-ev-n">{name}</span>
-      <span className="cs-ev-t mono">{ev.verified ? "已核" : "未核"}</span>
+      <span className="cs-ev-t mono">{ev.verified ? t("console.badge.verified") : t("console.badge.unverified")}</span>
       {sub && <span className="cs-ev-p mono">{sub}</span>}
     </>
   );
@@ -1629,11 +1644,12 @@ function ResultTab({
   /** 点产物行 → 开内置预览（渲染层只递 ref，字节由主进程守门） */
   onOpenFile?: (taskId: string, ref: string) => void;
 }) {
+  const t = useT();
   const job = jobId ? desk.jobs.find((j) => j.id === jobId) : undefined;
 
   /* ---------------- 单张单 ---------------- */
   if (jobId) {
-    if (!job) return <div className="cs-note">这张单已经不在台账里了（可能被删除或合并）。</div>;
+    if (!job) return <div className="cs-note">{t("console.st.gone")}</div>;
     const evs = job.evidence;
     // 产物 = 真文件；command 那类证据的 ref 是一整句话，归到"核对记录"，不混进产物清单
     const fileEvs = evs.filter((e) => isFileRef(e.ref));
@@ -1656,43 +1672,43 @@ function ResultTab({
             {job.id} · {job.statusLabel}
           </div>
           <div className="cs-lead-v">
-            {job.report?.conclusion ?? `${job.member ?? "未派"} 在办，进度 ${job.stage}/4。`}
+            {job.report?.conclusion ?? t("console.st.inProgress", { who: job.member ?? t("console.unassigned"), stage: job.stage })}
           </div>
         </div>
         <div className="cs-cells">
           <div className="cs-cell">
             <b className="mono">{products.length}</b>
-            <span>交付物</span>
+            <span>{t("console.sec.deliverables")}</span>
           </div>
           <div className="cs-cell">
             <b className="mono">{verified}</b>
-            <span>已核</span>
+            <span>{t("console.badge.verified")}</span>
           </div>
           <div className="cs-cell">
             <b className="mono">
               {job.rejections}/{job.rejectLimit}
             </b>
-            <span>打回</span>
+            <span>{t("console.report.reject")}</span>
           </div>
         </div>
 
         {job.report && (
           <div className="cs-doc">
             <p>
-              <b>证据</b>：{job.report.evidence}
+              <b>{t("console.report.evidence")}</b>：{job.report.evidence}
             </p>
             <p>
-              <b>未完成</b>：{job.report.unfinished}
+              <b>{t("console.report.unfinished")}</b>：{job.report.unfinished}
             </p>
             <p>
-              <b>待你决定</b>：{job.report.decision}
+              <b>{t("console.report.decision")}</b>：{job.report.decision}
             </p>
           </div>
         )}
 
         {products.length > 0 && (
           <>
-            <div className="cs-sec mono">交付物</div>
+            <div className="cs-sec mono">{t("console.sec.deliverables")}</div>
             <div className="cs-evs">
               {products.map((e) => (
                 <EvRow
@@ -1709,7 +1725,7 @@ function ResultTab({
         {/* 命令输出、核对结论这些是"她说做过什么"，不是可带走的产物：单独一段，别混进清单 */}
         {otherEvs.length > 0 && (
           <>
-            <div className="cs-sec mono">核对记录</div>
+            <div className="cs-sec mono">{t("console.sec.audit")}</div>
             <div className="cs-doc">
               {otherEvs.map((e) => (
                 <p key={e.ref}>
@@ -1728,11 +1744,11 @@ function ResultTab({
         {/* 既没战报也没产物时，至少给这单的往来记录——否则每张空单点开都长一个样 */}
         {evs.length === 0 && !job.report && (
           <>
-            <div className="cs-sec mono">往来</div>
+            <div className="cs-sec mono">{t("console.sec.threads")}</div>
             {(() => {
               const mine = lines.filter((l) => l.jobId === job.id).slice(-8);
               return mine.length === 0 ? (
-                <div className="cs-note">这单没留战报，也没有落盘的产物和往来记录。</div>
+                <div className="cs-note">{t("console.st.noReport")}</div>
               ) : (
                 <div className="cs-doc">
                   {mine.map((l) => (
@@ -1782,7 +1798,7 @@ function ResultTab({
   return (
     <>
       <div className="cs-lead">
-        <div className="cs-lead-k mono">最近结论</div>
+        <div className="cs-lead-k mono">{t("console.sec.lastConclusion")}</div>
         <div className="cs-lead-v">
           {withReport[0]?.report?.conclusion ??
             (files.length > 0
@@ -1793,21 +1809,21 @@ function ResultTab({
       <div className="cs-cells">
         <div className="cs-cell">
           <b className="mono">{done.length}</b>
-          <span>已归档</span>
+          <span>{t("console.badge.archived")}</span>
         </div>
         <div className="cs-cell">
           <b className="mono">{files.length}</b>
-          <span>交付物</span>
+          <span>{t("console.sec.deliverables")}</span>
         </div>
         <div className="cs-cell">
           <b className="mono">{desk.members.length}</b>
-          <span>在编席位</span>
+          <span>{t("console.sec.seats")}</span>
         </div>
       </div>
 
       {files.length > 0 && (
         <>
-          <div className="cs-sec mono">全部交付物</div>
+          <div className="cs-sec mono">{t("console.sec.allDeliverables")}</div>
           <div className="cs-evs">
             {files.map((o) => (
               <EvRow
@@ -1821,7 +1837,7 @@ function ResultTab({
         </>
       )}
 
-      {withReport.length > 0 && <div className="cs-sec mono">战报</div>}
+      {withReport.length > 0 && <div className="cs-sec mono">{t("console.sec.reports")}</div>}
       {withReport.map((j) => (
         <div key={j.id} className="cs-rep">
           {/* 单号 + 标题用正文色而不是又一条灰 cap：「战报」下面再套一层小标题会看成两段重复 */}
@@ -1830,13 +1846,13 @@ function ResultTab({
           </div>
           <div className="cs-doc">
             <p>
-              <b>证据</b>：{j.report?.evidence}
+              <b>{t("console.report.evidence")}</b>：{j.report?.evidence}
             </p>
             <p>
-              <b>未完成</b>：{j.report?.unfinished}
+              <b>{t("console.report.unfinished")}</b>：{j.report?.unfinished}
             </p>
             <p>
-              <b>待你决定</b>：{j.report?.decision}
+              <b>{t("console.report.decision")}</b>：{j.report?.decision}
             </p>
           </div>
         </div>
@@ -1846,6 +1862,7 @@ function ResultTab({
 }
 
 function UsageTab({ desk }: { desk: Desk }) {
+  const t = useT();
   const u = desk.usage;
   const promptTotal = u.sessionIn + u.cacheRead + u.cacheWrite;
   const hit = promptTotal > 0 ? (u.cacheRead / promptTotal) * 100 : undefined;
@@ -1855,29 +1872,29 @@ function UsageTab({ desk }: { desk: Desk }) {
         <i style={{ width: `${Math.min(100, u.contextPercent ?? 0)}%` }} />
       </div>
       <div className="cs-usage-row">
-        <span>上下文</span>
+        <span>{t("console.field.context")}</span>
         <b className="mono">
           {u.contextTokens} / {u.contextWindow}
         </b>
       </div>
       <div className="cs-usage-row">
-        <span>本轮输入 / 输出</span>
+        <span>{t("console.field.turnIO")}</span>
         <b className="mono">
           {u.turnIn} / {u.turnOut}
         </b>
       </div>
       <div className="cs-usage-row">
-        <span>会话输入 / 输出</span>
+        <span>{t("console.field.sessionIO")}</span>
         <b className="mono">
           {u.sessionIn} / {u.sessionOut}
         </b>
       </div>
       <div className="cs-usage-row">
-        <span>缓存命中率</span>
+        <span>{t("console.field.cacheHit")}</span>
         <b className="mono">{hit === undefined ? "—" : `${hit.toFixed(1)}%`}</b>
       </div>
       <div className="cs-usage-row">
-        <span>累计费用</span>
+        <span>{t("console.field.cost")}</span>
         <b className="mono">{u.cost > 0 ? u.cost.toFixed(4) : "—"}</b>
       </div>
       {hit === undefined && (
@@ -1890,29 +1907,30 @@ function UsageTab({ desk }: { desk: Desk }) {
 }
 
 function ConfigTab({ desk, onOpenSettings }: { desk: Desk; onOpenSettings: () => void }) {
+  const t = useT();
   const gated = desk.projectGated;
   const trustNeed = Boolean(gated?.mcp || gated?.skills);
   return (
     <>
       <div className="cs-kv">
-        <dt>项目</dt>
+        <dt>{t("console.field.project")}</dt>
         <dd>{desk.workspaceProjectName || desk.project || "未选"}</dd>
-        <dt>主根</dt>
+        <dt>{t("console.field.root")}</dt>
         <dd className="mono">{desk.workspacePrimary ?? "本次不用工作区（产出落任务卷宗）"}</dd>
-        <dt>附加根</dt>
+        <dt>{t("console.field.extraRoots")}</dt>
         <dd className="mono">
           {desk.workspaceExtras.length
             ? desk.workspaceExtras.map((x) => `${x.path}（${x.mode === "rw" ? "可写" : "只读"}）`).join("；")
             : "—"}
         </dd>
         {/* 信任：只有目录里真有「被信任才生效」的东西时才说，别对普通目录报警 */}
-        <dt>信任</dt>
+        <dt>{t("console.field.trust")}</dt>
         <dd>{trustNeed ? (desk.projectTrusted ? "已信任（项目级 MCP/技能生效）" : "未信任（项目级 MCP/技能不加载）") : "无需信任"}</dd>
-        <dt>自动开工</dt>
+        <dt>{t("console.field.autoStart")}</dt>
         <dd>{desk.autoStart ? "开" : "关"}</dd>
-        <dt>软预算</dt>
+        <dt>{t("console.field.softBudget")}</dt>
         <dd>{desk.budget ? `${fmtTokens(desk.budget.spent)} / ${fmtTokens(desk.budget.soft)}` : "未设上限"}</dd>
-        <dt>会话</dt>
+        <dt>{t("console.field.thread")}</dt>
         <dd>{desk.thread.title || "没有会话"}</dd>
       </div>
       <button type="button" className="cs-act" onClick={onOpenSettings}>
@@ -1934,6 +1952,7 @@ function ArchiveTab({
   /** 点开一张归档单的战果（风铃代验可能判错，「重开」是唯一回退路） */
   onOpen?: (taskId: string) => void;
 }) {
+  const t = useT();
   /** 批量删除不可恢复：第一次点只换文案，第二次才真删（不弹窗打断沉浸） */
   const [armed, setArmed] = useState(false);
   /** 单项删除同样两段确认：归档清单不该只能看不能收尾 */
@@ -1944,7 +1963,7 @@ function ArchiveTab({
         <div className="cs-orphan-t">
           <b>{desk.orphans}</b> 张单的会话已被删除
         </div>
-        <div className="cs-orphan-s">这些单没有会话可回看往来，留着只会占台账。</div>
+        <div className="cs-orphan-s">{t("console.st.orphans")}</div>
         {onPurgeOrphans && (
           <button
             type="button"
@@ -1960,7 +1979,7 @@ function ArchiveTab({
     return (
       <>
         {orphanNote}
-        <div className="cs-note">还没有归档的工单。</div>
+        <div className="cs-note">{t("console.st.noArchive")}</div>
       </>
     );
   }

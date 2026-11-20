@@ -380,35 +380,20 @@ export function Roster({
             <span className="t">{t("roster.title")}</span>
             <span className="n">{t("roster.count2", { n: rosterMembers.length, m: new Set(rosterMembers.map((m) => m.teamId)).size })}</span>
           </div>
-          {/* 模块标题右侧的动作（2026-11-13）：新建/管理收成图标按钮，
-              不再孤零零吊在筛选条下面——图标按钮没有文字，靠 title 说明是什么。 */}
+          {/* 模块标题右侧只留一个**带文字**的动作（2026-11-20）：
+              原来的三个图标按钮（新建/管理/关闭）没有标签，用户不知道各是什么；
+              新建改到下方空态里做文字入口，管理用文字按钮明说去哪，关闭只在窄屏保留。 */}
           <div className="panel-h-acts">
-            {onCreateTeam && (
-              <button
-                type="button"
-                className="icon-btn icon-btn-quiet"
-                onClick={() => setNaming(true)}
-                title={t("roster.new")}
-                aria-label={t("roster.new")}
-              >
-                <Icon name="users" size="sm" />
-              </button>
-            )}
             {onManageTeam && (
-              <button
-                type="button"
-                className="icon-btn icon-btn-quiet"
-                onClick={onManageTeam}
-                title={t("team.manage")}
-                aria-label={t("team.manage")}
-              >
+              <button type="button" className="roster-manage" onClick={onManageTeam} title={t("roster.manageHint")}>
                 <Icon name="pen" size="sm" />
+                {t("roster.manageBtn")}
               </button>
             )}
             {onClose && (
               <button
                 type="button"
-                className="icon-btn only-narrow"
+                className="icon-btn icon-btn-quiet only-narrow"
                 onClick={onClose}
                 title={t("common.close")}
                 aria-label={t("common.close")}
@@ -436,7 +421,7 @@ export function Roster({
           // 只剩一个状态档（全在跑 / 全空闲）时，筛它等于没筛 → 整行不画
           if (chips.filter(([k]) => k !== "all").length <= 1) return null;
           return (
-            <div className="roster-filter" role="tablist" aria-label="编制筛选">
+            <div className="roster-filter" role="tablist" aria-label={t("roster.filter")}>
               {chips.map(([k, label, n]) => (
                 <button
                   key={k}
@@ -602,6 +587,11 @@ export function Roster({
           <div className="note" style={{ boxShadow: "none" }}>
             <Icon name="users" size="sm" />
             <span>{t("roster.emptyGroup")}</span>
+            {onCreateTeam && (
+              <button type="button" className="strip-link" onClick={() => setNaming(true)}>
+                {t("roster.new")} →
+              </button>
+            )}
           </div>
         )}
         {[...memberGroups.entries()].map(([id, g]) => renderTeamGroup(id, g))}
@@ -705,8 +695,8 @@ export function MemberCard({
         {showRecord && (
           <div className="mcard-stat mono">
             {record
-              ? `参与 ${record.tasks} · 通过 ${record.accepted} · 打回 ${record.rejected} · 升级 ${record.escalations}`
-              : "读取中…"}
+              ? t("roster.recordStat", { t: record.tasks, a: record.accepted, r: record.rejected, e: record.escalations })
+              : t("roster.reading")}
           </div>
         )}
       </div>
@@ -714,13 +704,13 @@ export function MemberCard({
         type="button"
         className="mcard-record-btn"
         aria-expanded={showRecord}
-        title="这个岗位历次验收战绩"
+        title={t("roster.recordHint")}
         onClick={(e) => {
           e.stopPropagation();
           void toggleRecord();
         }}
       >
-        {showRecord ? "收起" : "战绩"}
+        {showRecord ? t("roster.collapse") : t("roster.record")}
       </button>
       {/* 卡底真实进度：有百分比就按比例，刚开工（0%）用来回扫描表示“还没到第一步” */}
       {m.status === "running" && (
@@ -756,52 +746,52 @@ export function MemberDetail({ data, onClose }: { data: MemberDetailState; onClo
   const sections: { title: string; rows: { k: string; v: string }[] }[] = [];
   if (profile) {
     sections.push({
-      title: "他是谁",
+      title: t("roster.secWho"),
       rows: [
-        { k: "目标", v: profile.goal || "（未写）" },
-        { k: "边界", v: profile.boundaries.join("、") || "（未写）" },
-        ...(profile.body ? [{ k: "做事方式", v: profile.body }] : []),
+        { k: t("roster.kGoal"), v: profile.goal || t("roster.unwritten") },
+        { k: t("roster.kBoundaries"), v: profile.boundaries.join("、") || t("roster.unwritten") },
+        ...(profile.body ? [{ k: t("roster.kHow"), v: profile.body }] : []),
       ],
     });
     sections.push({
-      title: "他能干什么",
+      title: t("roster.secCanDo"),
       rows: [
-        { k: "工具", v: profile.tools.join("、") || "（无）" },
+        { k: t("roster.kTools"), v: profile.tools.join("、") || t("roster.none") },
         {
-          k: "上限",
-          v: `${profile.limits.maxTurns} 轮 · ${profile.limits.budgetTokens} tok · ${profile.limits.wallClockMin} 分`,
+          k: t("roster.kLimit"),
+          v: t("roster.limitLine", { turns: profile.limits.maxTurns, tok: profile.limits.budgetTokens, min: profile.limits.wallClockMin }),
         },
-        { k: "交付物", v: profile.outputContract.deliverable || "（未写）" },
-        { k: "何时升级", v: profile.escalateWhen || "（未写）" },
+        { k: t("roster.kDeliverable"), v: profile.outputContract.deliverable || t("roster.unwritten") },
+        { k: t("roster.kEscalate"), v: profile.escalateWhen || t("roster.unwritten") },
       ],
     });
   }
   if (detail) {
     sections.push({
-      title: "手上的活",
+      title: t("roster.secJob"),
       rows: [
-        { k: "单", v: `${detail.id} · ${detail.title}` },
-        ...(detail.goal ? [{ k: "目标", v: detail.goal }] : []),
-        { k: "完成标准", v: detail.acceptance.join("；") || "（未写）" },
-        { k: "状态", v: `${detail.status}${detail.statusNote ? ` · ${detail.statusNote}` : ""}` },
-        ...(detail.workspaceRoot ? [{ k: "工作区", v: detail.workspaceRoot }] : []),
-        ...(detail.deliverables.length ? [{ k: "产物", v: detail.deliverables.map((d) => d.label).join("、") }] : []),
+        { k: t("roster.kTask"), v: `${detail.id} · ${detail.title}` },
+        ...(detail.goal ? [{ k: t("roster.kGoal"), v: detail.goal }] : []),
+        { k: t("roster.kAcceptance"), v: detail.acceptance.join("；") || t("roster.unwritten") },
+        { k: t("roster.kStatus"), v: `${detail.status}${detail.statusNote ? ` · ${detail.statusNote}` : ""}` },
+        ...(detail.workspaceRoot ? [{ k: t("roster.kWorkspace"), v: detail.workspaceRoot }] : []),
+        ...(detail.deliverables.length ? [{ k: t("roster.kArtifacts"), v: detail.deliverables.map((d) => d.label).join("、") }] : []),
         ...(detail.timeline.length
-          ? [{ k: "最近", v: detail.timeline.slice(-3).reverse().map((e) => e.text).join(" / ") }]
+          ? [{ k: t("roster.kRecent"), v: detail.timeline.slice(-3).reverse().map((e) => e.text).join(" / ") }]
           : []),
       ],
     });
   }
   if (job && data.kind === "profile") {
-    sections.push({ title: "手上的活", rows: [{ k: "单", v: `${job.id} · ${job.title}` }] });
+    sections.push({ title: t("roster.secJob"), rows: [{ k: t("roster.kTask"), v: `${job.id} · ${job.title}` }] });
   }
   if (record) {
     sections.push({
-      title: "战绩",
+      title: t("roster.secRecord"),
       rows: [
         {
-          k: "统计",
-          v: `参与 ${record.tasks} · 通过 ${record.accepted} · 打回 ${record.rejected} · 升级 ${record.escalations}`,
+          k: t("roster.kStat"),
+          v: t("roster.recordStat", { t: record.tasks, a: record.accepted, r: record.rejected, e: record.escalations }),
         },
       ],
     });
@@ -829,7 +819,7 @@ export function MemberDetail({ data, onClose }: { data: MemberDetailState; onClo
           </button>
         </header>
         <div className="mdetail-body">
-          {sections.length === 0 && <p className="mdetail-empty">没读到这份资料。</p>}
+          {sections.length === 0 && <p className="mdetail-empty">{t("roster.profileEmpty")}</p>}
           {sections.map((sec) => (
             <section className="mdetail-sec" key={sec.title}>
               <h4 className="mdetail-sec-h">{sec.title}</h4>
@@ -862,8 +852,10 @@ export function GroupNotice({
   onSave,
 }: {
   text?: string;
-  onSave: (t: string) => void;
+  /** 保存回调。参数名不叫 t：会遮住 useT() 返回的翻译函数。 */
+  onSave: (next: string) => void;
 }) {
+  const t = useT();
   const [editing, setEditing] = useState(false);
   const [collapsed, setCollapsed] = useState(true);
   const [draft, setDraft] = useState(text ?? "");
@@ -875,10 +867,10 @@ export function GroupNotice({
   return (
     <div className="gnotice">
       <div className="gnotice-h">
-        <span className="k">群公告</span>
+        <span className="k">{t("roster.notice")}</span>
         <span className="gnotice-btns">
           <button type="button" className="gnotice-toggle" onClick={() => setEditing((v) => !v)}>
-            {editing ? "收起" : text ? "改" : "我自己写"}
+            {editing ? t("roster.collapse") : text ? t("roster.editNotice") : t("roster.writeNotice")}
           </button>
         </span>
       </div>
@@ -887,7 +879,7 @@ export function GroupNotice({
           <textarea
             className="gnotice-in"
             value={draft}
-            placeholder="整体干什么 · 谁管哪段 · 接缝在哪 · 共享写入点归谁"
+            placeholder={t("roster.noticePh")}
             onChange={(e) => setDraft(e.target.value)}
           />
           <div className="gnotice-acts">

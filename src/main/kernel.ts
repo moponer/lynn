@@ -183,7 +183,9 @@ import {
   type HeartbeatFacts,
   type WakeGateState,
 } from "./heartbeat";
-import { L1Host } from "./plugin-l1";
+import { InspectionThrottle, INSPECTION_WINDOWS } from "./inspection";
+import { parseMemberReportState, isMemberReportStateStuck, MEMBER_REPORT_MARKERS } from "../shared/member-report";
+import { L1Host, l1ToolFullName } from "./plugin-l1";
 import { AgentHost, type AgentStats, type RpcToolSpec } from "./agent-host";
 import { PiRpcHost } from "./pi-rpc-host";
 import { unpackedPath } from "./unpack-path";
@@ -329,8 +331,7 @@ const MEMBER_STALL_MS = 120_000;
  * 但一条工具占着跑这么久就是真卡住了，照常报，不能永远豁免。
  */
 const TOOL_BUSY_MAX_MS = 10 * 60_000;
-/** 卡住超过这么久还没人处置 → 再交一次风铃，不让它安静地烂在台账里 */
-const BLOCKED_AGE_MS = 30 * 60_000;
+// 卡住老化窗口在 INSPECTION_WINDOWS.blockedAgeMs（inspection.ts，单一来源）
 /** 堆积超限时一轮只交这么多张给她清（多了上下文会爆，少了清不动堆积） */
 const BACKLOG_BATCH = 3;
 /** 堆积态下的额外纪律：只清这一批就停，不许罗列全表、不许反问用户 */
@@ -1115,8 +1116,7 @@ export function countTasksByThread(tasks: { threadId?: string; status: TaskStatu
   return out;
 }
 
-/** 每张单最多自动巡检跟进几次；超过就停手交还用户（治"兜圈子"） */
-const SUPERVISOR_MAX_PER_TASK = 3;
+// 巡检跟进上限在 INSPECTION_WINDOWS.supervisorMaxPerTask（inspection.ts，单一来源）
 
 /**
  * 指挥者巡检判定（纯函数，便于单测）：哪张单该让风铃主动跟进、为什么。
@@ -1217,21 +1217,21 @@ export class Kernel {
   private memberToolSince = new Map<string, number>();
   /** 被边界拦下的具体命令（taskId → 命令集合）：按命令去重，同一句反复撞墙才算"做的是做不到的事" */
   private memberBlockedCmds = new Map<string, Set<string>>();
-  /** 卡住老化：每张单上次被"催一次风铃"的时间，避免同一张单反复注入 */
-  private blockedAgedNoted = new Map<string, number>();
-
-  /** 指挥者巡检：定时器与节流（不催也管） */
-  private supervisorTimer: NodeJS.Timeout | null = null;
-  private lastSupervisorAt = 0;
-  private supervisorNoted = new Map<string, number>();
   /**
-   * 每张单被自动巡检跟进了几次（2026-11-19 今日复盘）。
+   * 巡检节流的**单一事实源**（2026-11-20 立项：多巡检路径 + 多节流表收敛）。
    *
-   * 治"兜圈子"：一张单迟迟不收敛时，巡检会每 10 分钟叫醒她一次，
-   * 她反复 check_progress / nudge 却改变不了结果。超过
-   * {@link SUPERVISOR_MAX_PER_TASK} 次就停手、交还用户拍板。
+   * 原来六张散表（supervisor 的 noted/count/lastAt、blockedAgedNoted、heartbeatNoted/
+   * lastHeartbeatAt、wakeGate、silentNoted、blockedHandled）全部收进这一个对象；
+   * 重做时只需 insp.resetTask(taskId) 一处清干净，不再怕漏删一张表。
    */
-  private supervisorCount = new Map<string, number>();
+  private readonly insp = new InspectionThrottle();
+  // —— 以下访问器保留旧字段名，指向 insp（既有测试/诊断直接读写这些名字）——
+  private get lastSupervisorAt(): number { return this.insp.lastSupervisorAt; }
+  private set lastSupervisorAt(v: number) { this.insp.lastSupervisorAt = v; }
+  private get supervisorNoted(): Map<string, number> { return this.insp.supervisorNoted; }
+  private get blockedAgedNoted(): Map<string, number> { return this.insp.blockedAgedNoted; }
+  /** 指挥者巡检：定时器（不催也管） */
+  private supervisorTimer: NodeJS.Timeout | null = null;
   /** 本轮技能注入文本（当轮消息尾部拼接；不进 system prompt —— 保前缀缓存稳定） */
   private pendingSkillText = "";
   /**
@@ -1275,8 +1275,9 @@ export class Kernel {
   private heartbeatTimer: NodeJS.Timeout | null = null;
   /** 秒级探针（2026-11-11）：有成员在跑 1s 一次，只读内存态，零 token / 零 I/O */
   private probeTimer: NodeJS.Timeout | null = null;
-  /** 事件驱动唤醒闸：合并窗口 / 同批冷却 / 每小时配额 */
-  private wakeGate: WakeGateState = { lastWakeAt: 0, windowStart: 0, windowCount: 0, lastSig: "", lastSigAt: 0 };
+  /** 事件驱动唤醒闸（合并窗口 / 同批冷却 / 每小时配额）——状态在 insp.wakeGate */
+  private get wakeGate(): WakeGateState { return this.insp.wakeGate; }
+  private set wakeGate(v: WakeGateState) { this.insp.wakeGate = v; }
   /** busy 时被挡下的心跳事件：收尾后补评估一次，别让「成员退出」白白蒸发 */
   private heartbeatPending: string | null = null;
   /** 成员交回报后待风铃验收的队列（2026-11-12）：忙时先挂着，收尾再叫 */
@@ -1300,15 +1301,16 @@ export class Kernel {
    * 内存副本由 init 从 threads/index.json 的 haltedAt 恢复（重启也不该偷偷复活）。
    */
   private haltedThreads = new Set<string>();
-  /** 探针已报过的「沉默成员」，避免每秒重复触发 */
-  private silentNoted = new Map<string, number>();
-  private lastHeartbeatAt = Date.now(); // init 后先静默一个间隔，不抢启动窗口
-  private heartbeatNoted = new Map<string, number>();
-  /**
-   * 堆积态节流：上一批没清掉就把注入间隔逐级拉长（上限 60 分钟），清动了立刻恢复常速。
-   * 否则她清不动时会每 5 分钟空烧一轮 token，用户那边还看不到任何变化。
-   */
-  private backlogGate = { at: 0, count: 0, waitMin: 0 };
+  /** 探针已报过的「沉默成员」（避免每秒重复触发）——状态在 insp.silentNoted */
+  private get silentNoted(): Map<string, number> { return this.insp.silentNoted; }
+  /** 上次心跳注入时刻——状态在 insp.lastHeartbeatAt */
+  private get lastHeartbeatAt(): number { return this.insp.lastHeartbeatAt; }
+  private set lastHeartbeatAt(v: number) { this.insp.lastHeartbeatAt = v; }
+  /** 心跳事实批次去重（签名 → 上次注入时刻）——状态在 insp.heartbeatNoted */
+  private get heartbeatNoted(): Map<string, number> { return this.insp.heartbeatNoted; }
+  /** 堆积态节流：上一批没清掉就逐级拉长注入间隔，清动了立刻恢复——状态在 insp.backlogGate */
+  private get backlogGate() { return this.insp.backlogGate; }
+  private set backlogGate(v: { at: number; count: number; waitMin: number }) { this.insp.backlogGate = v; }
   /** 本轮前缀可能被打断的原因（2026-11-14）：切群 / 运行时重建 / 冷启动；用完即清 */
   private cacheBreakReason: string | null = null;
   /** 成员本轮累计 token（`teamId::成员` → tokens）：编制表的预算读数不再是硬编码 0 */
@@ -1356,8 +1358,6 @@ export class Kernel {
   private lastRepetitionScan = 0;
   /** check_progress 空转计数（taskId → 上次结果签名 + 连续相同次数） */
   private progressPolls = new Map<string, { sig: string; count: number }>();
-  /** 已把「卡住」交回风铃处置过的单（每单一次，重做时清除） */
-  private blockedHandled = new Set<string>();
   /**
    * 已经用 read_artifact 看过产物的单。验收前必须看过正文——
    * 实机她只看"文件存在 + 成员说结构齐全"就把四行标题的骨架稿验收通过了。
@@ -4047,6 +4047,9 @@ export class Kernel {
         .replace(/\s+/g, " ")
         .split(/[。！？\n]/)[0]
         .slice(0, 36);
+      // B5：受阻/缺上下文的回报不是「交回结果」，语音不能念成交付（否则用户以为做完了）
+      const rState = parseMemberReportState(text);
+      const stuckReport = isMemberReportStateStuck(rState);
       this.cardTo(threadId, {
         kind: "tool",
         badge: "回报",
@@ -4054,7 +4057,9 @@ export class Kernel {
         // 用户只看结果：回报卡就是成员交回的那段结论，不附证据清单与核验计数
         body: text,
         // 语音必须说清"哪件事、交回什么"——只念名字等于没播（2026-11-16）
-        speak: `${member}交回「${jobTitle}」${gist ? `：${gist}` : "的结果"}。`,
+        speak: stuckReport
+          ? `${member}报了${rState === "missing" ? "缺材料" : "受阻"}，没做完「${jobTitle}」${gist ? `：${gist}` : ""}。`
+          : `${member}交回「${jobTitle}」${gist ? `：${gist}` : "的结果"}。`,
         // 群聊：成员第一次以自己的身份在群里发言（带头像、岗位、名字）
         author: this.memberAuthor(teamId, member),
       });
@@ -4125,13 +4130,28 @@ export class Kernel {
     const [item] = this.reviewPending.splice(idx, 1);
     if (!item) return;
     const stageNow = this.stageSummaryOf(item.taskId);
-    this.submitTurn(
-      `【成员回报】${item.member} 交了 ${item.taskId}：${item.text}\n` +
-        (stageNow ? `当前阶段：${stageNow}\n` : "") +
+    /**
+     * 回报口径分流（2026-11-20 打磨 B5：把成员回报四态真正落到「唤醒风铃」这一步）。
+     *
+     * 原来不管成员报了【完成】还是【受阻】/【缺上下文】，唤醒风铃时都只说「现在验收」——
+     * 一份「我做不下去/材料不够」的回报被当成正常交付让她去 accept/reject，是典型的误解源。
+     * 现在用唯一解析器 parseMemberReportState 分流：受阻/缺信息不是「验收」，是「要不要补料 /
+     * 重派 / 关单」的决策；其余照旧走验收流程。
+     */
+    const reportState = parseMemberReportState(item.text);
+    const stuck = isMemberReportStateStuck(reportState);
+    const head = stuck
+      ? `【成员回报·${MEMBER_REPORT_MARKERS[reportState as "blocked" | "missing"].marker}】${item.member} 交了 ${item.taskId}：${item.text}\n` +
+        `（成员报的是「没做完」不是「做完了」。判断与处置由你做主：能补材料/补授权 → assign_task 带 reworkTaskId 在原单重做并在群里说明；` +
+        `方向已错或做不了 → stop_task 带 dismiss=true 关单并如实汇报；已有可用产出 → 再按验收流程走。**不要不看原因就直接 accept**。）\n`
+      : `【成员回报】${item.member} 交了 ${item.taskId}：${item.text}\n` +
         "现在验收：先 read_artifact 读产物正文（没读过正文不许点头），再逐条对完成标准 → " +
-        "合格就 accept_or_reject 验收，不合格就打回并写清改什么、期望什么；缺材料就如实说缺什么。\n" +
+        "合格就 accept_or_reject 验收，不合格就打回并写清改什么、期望什么；缺材料就如实说缺什么。\n";
+    this.submitTurn(
+      head +
+        (stageNow ? `当前阶段：${stageNow}\n` : "") +
         // 2026-11-13 实机：她验收完就收轮，用户只看到一堆过程卡，最后一份汇报都没有
-        "**验收完必须用 report_to_user 给用户一句结论**（做了什么 / 结论是什么 / 还剩什么），" +
+        "**处置/验收完必须用 report_to_user 给用户一句结论**（做了什么 / 结论是什么 / 还剩什么），" +
         "她只对那一份汇报拍板——不写汇报等于这件事没交接给她。",
       undefined,
       { internal: true, ephemeral: true },
@@ -5640,8 +5660,8 @@ export class Kernel {
    * 每单只注入一次（重做时清掉），正在生成时不叠加新回合。
    */
   private escalateBlockedToLynn(taskId: string, reason: string, owner?: string): void {
-    if (this.blockedHandled.has(taskId)) return;
-    this.blockedHandled.add(taskId);
+    // 每单只注入一次（一次性集合统一由 insp 持有）
+    if (!this.insp.firstTimeBlocked(taskId)) return;
     // 本群已终止：卡住也不许把她叫回来（2026-11-15）
     const ownerThread = owner ?? this.taskStore.get(taskId)?.threadId ?? this.currentThreadId;
     if (this.isThreadHalted(ownerThread)) return;
@@ -5745,7 +5765,7 @@ export class Kernel {
     this.memberInbox.delete(rec.id);
     this.memberStepAt.delete(rec.id);
     this.memberBlocked.delete(rec.id);
-    this.supervisorNoted.delete(rec.id);
+    this.insp.resetTask(rec.id); // 删单时清掉该单全部巡检状态
     // 指向这张单的挂起裁决/契约一并撤掉，避免点开已删的工单
     if (this.decisions.some((d) => d.jobId === rec.id)) {
       this.decisions = this.decisions.filter((d) => d.jobId !== rec.id);
@@ -6023,7 +6043,7 @@ export class Kernel {
     // 她自己在跑（用户任务）时绝不插话——闲时再巡检，避免"巡检和正在执行的任务打架"。
     if (this.busy || this.memberRuns.size === 0) return;
     const now = Date.now();
-    if (now - this.lastSupervisorAt < 5 * 60_000) return;
+    if (now - this.lastSupervisorAt < INSPECTION_WINDOWS.supervisorGlobalMs) return;
     const runs = [...this.memberRuns.keys()].map((id) => {
       const rec = this.taskStore.get(id);
       const key = `${rec?.teamId ?? ""}::${rec?.member ?? ""}`;
@@ -6041,17 +6061,16 @@ export class Kernel {
     /**
      * 收敛护栏（2026-11-19 今日复盘实机）：一张单被反复"跟进"却不收敛，
      * 就是用户说的"兜圈子、不停做不需要做的事"。同一张单最多自动跟进
-     * {@link SUPERVISOR_MAX_PER_TASK} 次；超过就停手，把决定交还用户。
+     * {@link INSPECTION_WINDOWS.supervisorMaxPerTask} 次；超过就停手，把决定交还用户。
      */
-    const times = (this.supervisorCount.get(hit.taskId) ?? 0) + 1;
+    const times = this.insp.bumpSupervisorCount(hit.taskId);
     this.supervisorNoted.set(hit.taskId, now);
-    this.supervisorCount.set(hit.taskId, times);
     const owner = this.taskStore.get(hit.taskId)?.threadId ?? this.currentThreadId;
-    if (times > SUPERVISOR_MAX_PER_TASK) {
+    if (times > INSPECTION_WINDOWS.supervisorMaxPerTask) {
       this.cardTo(owner, {
         kind: "system",
         jobId: hit.taskId,
-        text: `这张单我已自动跟进 ${SUPERVISOR_MAX_PER_TASK} 次仍没收敛（${hit.text}），先停手，等你拍板：继续、改需求、还是取消。`,
+        text: `这张单我已自动跟进 ${INSPECTION_WINDOWS.supervisorMaxPerTask} 次仍没收敛（${hit.text}），先停手，等你拍板：继续、改需求、还是取消。`,
       });
       return;
     }
@@ -6117,14 +6136,14 @@ export class Kernel {
     const aged = this.taskStore.list().filter((t) => {
       if (t.status !== "blocked" || this.memberRuns.has(t.id)) return false;
       const since = Date.parse(t.updatedAt);
-      if (!Number.isFinite(since) || now - since < BLOCKED_AGE_MS) return false;
-      return now - (this.blockedAgedNoted.get(t.id) ?? 0) >= BLOCKED_AGE_MS;
+      if (!Number.isFinite(since) || now - since < INSPECTION_WINDOWS.blockedAgeMs) return false;
+      return now - (this.blockedAgedNoted.get(t.id) ?? 0) >= INSPECTION_WINDOWS.blockedAgeMs;
     });
     /** 老化单文案（2026-11-19 修 T1）：不再提前 return，改为与常规事实合并注入 */
     let agedText = "";
     if (aged.length > 0) {
       for (const t of aged) this.blockedAgedNoted.set(t.id, now);
-      const mins = Math.round(BLOCKED_AGE_MS / 60_000);
+      const mins = Math.round(INSPECTION_WINDOWS.blockedAgeMs / 60_000);
       this.card({
         kind: "system",
         badge: "进度",
@@ -6181,7 +6200,7 @@ export class Kernel {
       if ((gate.waitMin || 0) >= CAP_MIN) {
         const stuckKey = "backlog-stuck";
         const stuckAt = this.heartbeatNoted.get(stuckKey);
-        if (stuckAt === undefined || now - stuckAt >= 30 * 60_000) {
+        if (stuckAt === undefined || now - stuckAt >= INSPECTION_WINDOWS.heartbeatSameFactsMs) {
           this.heartbeatNoted.set(stuckKey, now);
           this.card({
             kind: "system",
@@ -6202,12 +6221,10 @@ export class Kernel {
       const key = `backlog:${backlog}:${batch.slice().sort().join(",")}`;
       const notedAt = this.heartbeatNoted.get(key);
       this.lastHeartbeatAt = now;
-      if (notedAt === undefined || now - notedAt >= 30 * 60_000) {
+      if (notedAt === undefined || now - notedAt >= INSPECTION_WINDOWS.heartbeatSameFactsMs) {
         this.heartbeatNoted.set(key, now);
-        // 去重表瘦身：2 小时前的记录清掉，防长驻增长
-        for (const [k, at] of this.heartbeatNoted) {
-          if (now - at > 2 * 60 * 60_000) this.heartbeatNoted.delete(k);
-        }
+        // 去重表瘦身（统一入口 insp.prune）：超期记录清掉，防长驻增长
+        this.insp.prune(now);
         this.card({
           kind: "system",
           badge: "心跳",
@@ -6230,11 +6247,9 @@ export class Kernel {
     // 老化信息并入去重签名：否则"同一批待审 + 新出现的卡死单"会被当成同一批静默跳过
     const sig = agedText ? `aged:${aged.map((t) => t.id).join(",")}|${heartbeatSignature(facts)}` : heartbeatSignature(facts);
     const notedAt = this.heartbeatNoted.get(sig);
-    if (notedAt !== undefined && now - notedAt < 30 * 60_000) return;
-    // 去重表瘦身：2 小时前的记录清掉，防长驻增长
-    for (const [k, at] of this.heartbeatNoted) {
-      if (now - at > 2 * 60 * 60_000) this.heartbeatNoted.delete(k);
-    }
+    if (notedAt !== undefined && now - notedAt < INSPECTION_WINDOWS.heartbeatSameFactsMs) return;
+    // 去重表瘦身（统一入口 insp.prune）：超期记录清掉，防长驻增长
+    this.insp.prune(now);
     this.heartbeatNoted.set(sig, now);
     this.lastHeartbeatAt = now;
     const brief = [
@@ -6348,6 +6363,21 @@ export class Kernel {
    * 有成员在跑按 prefs.heartbeatProbeMs（默认 1s）看，空闲退避到 15s；
    * 发现「沉默超过阈值」的成员才交给事件闸，由 requestHeartbeat 决定要不要叫醒模型。
    */
+  /**
+   * 巡检路径收敛（2026-11-20 打磨「多巡检路径冗余」）。
+   *
+   * 历史：成员「静默超时」曾经有**两套独立实现 + 两套节流表**——
+   *   ① probeTick（秒级）：silentNoted 节流 → requestHeartbeat("member_silent")；
+   *   ② supervisorTick（分钟级）：supervisorNoted/lastSupervisorAt 节流 → 直接起「自动巡检」回合。
+   *
+   * 但 ① 实际是**空转**：collectHeartbeatFacts 只收「不在跑」的单，正在跑但静默的成员
+   * 不在任何事实集合里，于是 requestHeartbeat 走到 heartbeatIsEmpty 直接返回，一次都没叫醒过她。
+   * 真正处理「成员静默/撞墙」的只有 supervisorTick。
+   *
+   * 所以这里把静默检测**收敛到 supervisorTick 单一事实源**：探针不再自建一套节流、也不再多发
+   * 一次无效的 requestHeartbeat。探针保留秒级生命周期（probeDelayMs 自适应间隔），
+   * 仅承担「静默成员的现场动作时间戳是否过期」这一件只读观测，命中即交给唯一的巡检入口。
+   */
   private probeTick(): void {
     const prefs = this.settings.getPrefs();
     const base = prefs.heartbeatProbeMs ?? 1000;
@@ -6363,7 +6393,9 @@ export class Kernel {
         const noted = this.silentNoted.get(taskId) ?? 0;
         if (now - noted < 5 * 60_000) continue;
         this.silentNoted.set(taskId, now);
-        this.requestHeartbeat("member_silent");
+        // 收敛点：静默成员统一交给 supervisorTick（唯一的静默/撞墙处置路径）。
+        // supervisorTick 自带 5 分钟节流与每单上限，不会因这里更频繁而刷回合。
+        this.supervisorTick();
       }
       for (const taskId of [...this.silentNoted.keys()]) {
         if (!this.memberRuns.has(taskId)) this.silentNoted.delete(taskId);
@@ -6657,17 +6689,12 @@ export class Kernel {
               alreadyWritten.map((f) => `- ${f}`).join("\n") +
               `\n做法：先 read_file 看现有版本，接着补/改；不要把已有内容推翻重写，也不要漏掉它们。`;
           }
-          this.blockedHandled.delete(taskId);
-          this.blockedAgedNoted.delete(taskId);
+          // 巡检状态统一重置（六张表一处清，杜绝漏删）
+          this.insp.resetTask(taskId);
           this.progressPolls.delete(taskId);
           this.artifactsInspected.delete(taskId); // 重做后产物会换，旧的"已读"不算数
-          /**
-           * 重做要重置巡检跟进计数（2026-11-19 修 P1）。
-           * 否则同一 taskId 重做 3 轮以上后，supervisorCount 已达上限 → 巡检直接发
-           * 「已自动跟进 3 次没收敛，先停手」，这张单再也不会被自动跟进——新返工没人管。
-           */
-          this.supervisorCount.delete(taskId);
-          this.supervisorNoted.delete(taskId);
+          // 重做要重置巡检跟进计数（2026-11-19 修 P1），已并入上面的 insp.resetTask：
+          // 否则同一 taskId 重做 3 轮以上后 supervisorCount 达上限 → 新返工没人自动跟进。
           // 旧契约作废：同一张单不该叠两张「等你拍板」卡
           for (const [id, p] of this.pendingPlans) if (p.taskId === taskId) this.pendingPlans.delete(id);
           this.decisions = this.decisions.filter((d) => !(d.kind === "plan" && d.jobId === taskId));
@@ -10047,17 +10074,21 @@ export class Kernel {
    * 这里把动作收敛到 4 个只读/需确认的操作，并**每次都重新确认插件已启用**，
    * 这样停用插件后残留的 iframe 也动不了内核。
    */
-  private uiPanelAction(params: RpcContracts["ui.panelAction"]["params"]): RpcContracts["ui.panelAction"]["result"] {
+  private async uiPanelAction(params: RpcContracts["ui.panelAction"]["params"]): Promise<RpcContracts["ui.panelAction"]["result"]> {
     const rid = params.requestId;
-    const bad = (error: string): RpcContracts["ui.panelAction"]["result"] => ({ ok: false, error, requestId: rid });
+    const bad = (
+      error: string,
+      errorCode?: "tool_disabled" | "plugin_disabled" | "unauthorized",
+    ): RpcContracts["ui.panelAction"]["result"] => ({ ok: false, error, requestId: rid, errorCode });
     const CLEANER = "lynn.core.junk-cleaner.ui";
-    if (params.plugin !== CLEANER) return bad("插件动作未授权：" + params.plugin);
+    if (params.plugin !== CLEANER) return bad("插件动作未授权：" + params.plugin, "unauthorized");
     // 主进程 PluginSetStore 是 U 启用的单一真相；每次检查，停用后残留 iframe 也动不了内核
     const uEnabled = this.pluginHost.scan().plugins.some((p) => p.id === CLEANER && p.enabled);
-    if (!uEnabled) return bad("插件已停用");
+    if (!uEnabled) return bad("插件已停用", "plugin_disabled");
     // L1 工具也必须处于启用态
-    const l1Entry = this.pluginHost.scan().plugins.find((p) => p.id === "lynn.core.junk-cleaner");
-    if (!l1Entry?.enabled) return bad("清理工具插件已停用");
+    const scan = this.pluginHost.scan().plugins;
+    const l1Entry = scan.find((p) => p.id === "lynn.core.junk-cleaner");
+    if (!l1Entry?.enabled) return bad("清理工具插件未启用", "tool_disabled");
     const toolName =
       params.action === "scan" ? "junk_scan"
       : params.action === "dryRun" || params.action === "clean" ? "junk_clean"
@@ -10066,8 +10097,12 @@ export class Kernel {
       : params.action === "clean" ? { dryRun: false }
       : {};
     try {
-      // 工作台是同步 RPC：用进程内同步执行入口（官方受信插件，动作已白名单）
-      const raw = this.l1.executeSync("lynn.core.junk-cleaner." + toolName, args);
+      // 走 L1 正常执行路径（隔离 worker）：RPC 通道本身支持 Promise。
+      // 工具全名必须用 L1 的唯一命名函数生成（手写替换规则曾写出 lynn_co… 这种错名）。
+      const fullTool = l1ToolFullName("lynn.core.junk-cleaner", toolName);
+      // 已启用但尚未激活（刚装/重启）：明确告诉工作台去启用，而不是报 JSON 解析错
+      if (!this.l1.has(fullTool)) return bad("清理工具尚未启用，请到「能力中心 → 风铃清理台」打开开关", "tool_disabled");
+      const raw = await this.l1.execute(fullTool, args);
       const value = typeof raw === "string" ? JSON.parse(raw) : raw;
       return { ok: true, requestId: rid, value };
     } catch (e) {
@@ -10139,7 +10174,7 @@ export class Kernel {
   handle<M extends RpcMethod>(method: M, params: unknown): RpcContracts[M]["result"] {
     // 已迁移到注册表的方法先走注册表；未迁移的仍落在下面的 switch（逐批减少）
     if (this.rpcRegistry.has(method)) {
-      return this.rpcRegistry.handle(method, params as RpcContracts[M]["params"]);
+      return this.rpcRegistry.handle(method, params as RpcContracts[M]["params"]) as RpcContracts[M]["result"];
     }
     switch (method) {
       case "app.info": {

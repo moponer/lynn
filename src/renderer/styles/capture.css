@@ -41,7 +41,7 @@
   left: 0;
   top: -25px;
   padding: var(--sp-2) var(--sp-5);
-  border-radius: 4px;
+  border-radius: var(--r-s);
   background: var(--sheet);
   color: var(--ink);
   font-size: var(--fs-meta);
@@ -59,7 +59,7 @@
   left: 7px;
   top: 7px;
   padding: var(--sp-2) var(--sp-5);
-  border-radius: 4px;
+  border-radius: var(--r-s);
   background: var(--sheet);
   color: var(--ink);
   font-size: var(--fs-meta);
@@ -94,7 +94,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-4);
-  border-radius: 8px;
+  border-radius: var(--r-l);
   background: var(--sheet);
   box-shadow: var(--sh-4);
   pointer-events: auto;
@@ -105,7 +105,7 @@
   position: relative;
   flex: 0 0 auto;
   overflow: hidden;
-  border-radius: 4px;
+  border-radius: var(--r-s);
   background: rgba(0, 0, 0, .35);
   box-shadow: 0 0 0 1px rgba(255, 255, 255, .25);
 }
@@ -116,7 +116,7 @@
 }
 .cap-tool {
   padding: var(--sp-3) var(--sp-4);
-  border-radius: 4px;
+  border-radius: var(--r-s);
   background: transparent;
   color: var(--ink-2);
   font-size: var(--fs-meta);
@@ -141,7 +141,7 @@
   z-index: var(--z-sticky);
   min-width: 190px;
   padding: var(--sp-3) var(--sp-5);
-  border-radius: 4px;
+  border-radius: var(--r-s);
   background: var(--read);
   color: var(--ink);
   font-size: var(--fs-body);
@@ -159,7 +159,7 @@
   flex-direction: column;
   align-items: center;
   gap: var(--sp-2);
-  border-radius: 5px;
+  border-radius: var(--r-m);
   background: var(--sheet);
   color: var(--ink);
   font-size: var(--fs-label);
@@ -175,7 +175,7 @@
   left: 50%;
   transform: translateX(-50%);
   padding: var(--sp-5) var(--sp-8);
-  border-radius: 6px;
+  border-radius: var(--r-m);
   background: var(--sheet);
   color: var(--ink);
   font-size: var(--fs-meta);
@@ -185,20 +185,7 @@
   pointer-events: none;
 }
 .cap-hint { bottom: 28px; }
-.cap-msg { top: var(--sp-11); z-index: var(--z-menu); /* 局部层叠：提示浮在工具栏之上 */  /* 局部层叠：提示浮在工具栏之上 */ }
+.cap-msg { top: var(--sp-11); z-index: var(--z-menu); /* 局部层叠：提示浮在工具栏之上 */ }
 
-.capture-trigger {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-4);
-  padding: var(--sp-2) var(--sp-5);
-  border-radius: 5px;
-  background: var(--sheet-3);
-  color: var(--ink-3);
-  font-size: var(--fs-label);
-  white-space: nowrap;
-}
-.capture-trigger:hover { color: var(--blue); }
-.capture-trigger:disabled { opacity: .5; cursor: not-allowed; }
-.capture-err { color: var(--seal); }
+/* .capture-trigger 由 components.css 定义（含 hover / focus / disabled）。 */
+.capture-err { color: var(--seal-text); }

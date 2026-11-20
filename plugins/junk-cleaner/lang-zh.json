@@ -1,0 +1,15 @@
+{
+  "lang": "zh",
+  "strings": {
+    "im.title": "IM 渠道",
+    "im.lede": "把风铃接上飞书 / 钉钉 / QQ / 企业微信 / 微信。凭据走 safeStorage 加密，只在需要时下发。",
+    "im.saved": "已保存",
+    "im.saveFailed": "保存失败",
+    "junkClean.title": "风铃清理台",
+    "junkClean.lede": "扫描数据目录，给出占用与可清理清单。",
+    "junkClean.scanning": "扫描中…",
+    "junkClean.clean": "清理",
+    "junkClean.dryRun": "Dry Run",
+    "junkClean.cleaned": "已清理"
+  }
+}

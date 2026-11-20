@@ -31,9 +31,9 @@ export function PerfPanel() {
         <p className="sf-empty">{t("perf.unsupported")}</p>
       ) : (
         <>
-          <p className="sf-lede">{text}</p>
+          {/* 只保留一句"事实句"；三段复述（预算公式/明细说明）已砍 —— 组头那行已给预算口径 */}
+          <p className="sf-empty">{text}</p>
           {!longTasks.withinBudget && <p className="sf-empty">{t("perf.overBudget")}</p>}
-          <p className="sf-empty">{t("perf.total", { n: longTasks.total })}</p>
         </>
       )}
     </div>

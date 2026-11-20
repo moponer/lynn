@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useT } from "../i18n";
 import type { AmbientMode, AmbientParams } from "../../shared/ambient";
 import { AmbientLayer } from "./AmbientLayer";
 import { WindowControls } from "../components/WindowControls";
@@ -19,11 +20,12 @@ export function Standby({
   mode: AmbientMode;
   onExit: () => void;
 }) {
+  const t = useT();
   const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(t);
+    const timer = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(timer);
   }, []);
 
   useEffect(() => {
@@ -62,13 +64,13 @@ export function Standby({
         </div>
         <div className="sb-date">{date}</div>
         <div className="sb-stats">
-          {waiting > 0 ? <span className="sb-wait">等你拍板 {waiting}</span> : <span>没有等你的事</span>}
+          {waiting > 0 ? <span className="sb-wait">{t("standby.waiting", { n: waiting })}</span> : <span>{t("standby.nothingWaiting")}</span>}
           <span className="sb-sep">·</span>
-          <span>进行中 {running}</span>
+          <span>{t("standby.running", { n: running })}</span>
           {desk.archived.length > 0 && (
             <>
               <span className="sb-sep">·</span>
-              <span>已归档 {desk.archived.length}</span>
+              <span>{t("standby.archived", { n: desk.archived.length })}</span>
             </>
           )}
         </div>
@@ -80,9 +82,12 @@ export function Standby({
         )}
       </div>
       <div className="sb-hint">
-        <span className="mono">任意输入回到工作界面</span>
+        <span className="mono">{t("standby.wakeHint")}</span>
         <span className="sb-sep">·</span>
-        <span className="mono">动效 {mode === "off" ? "已关闭" : mode === "low" ? "低配" : "全开"}</span>
+        <span className="mono">
+          {t("standby.motion")}{" "}
+          {mode === "off" ? t("standby.motionOffLabel") : mode === "low" ? t("standby.motionLow") : t("standby.motionFull")}
+        </span>
       </div>
     </div>
   );

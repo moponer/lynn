@@ -80,6 +80,8 @@ export interface PluginManifest {
     commands?: (string | { name: string; description?: string; prompt: string })[];
     tools?: string[];
     slots?: UiSlot[];
+    /** U 独立 HTML 工作台；不是现有卡槽。 */
+    workbench?: { title: string; icon: string; entry: string; sidebar: true };
     /** M3-08：语言包文件（相对路径，JSON 结构见 shared/i18n.ts）——L0 声明式，无代码 */
     langs?: string[];
     /** L0：主题形态层（相对路径 .css）。只许属性选择器 + Token，禁 @import */
@@ -112,6 +114,17 @@ const SEMVER_RE = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
 const TOOLNAME_RE = /^[a-z][a-z0-9_]*$/;
 /** 内置视图 id：只认小写字母数字与连字符（注册表里的键） */
 const VIEW_ID_RE = /^[a-z][a-z0-9-]*$/;
+const WORKBENCH_ICON_RE = /^[a-z][a-z0-9-]{0,47}$/;
+/** 拒绝磁盘符、UNC、反斜线、穿越与 URL。 */
+export function isPluginRelativeHtmlPath(value: unknown): value is string {
+  if (typeof value !== "string" || value.length <= 0 || value.length > 240) return false;
+  if (!value.endsWith(".html")) return false;
+  if (value.includes("\\") || value.startsWith("/") || value.includes(":")) return false;
+  // 允许一个 "./" 前缀（manifest 里最常见的写法），其余分段不许是 "." 或 ".."
+  const norm = value.startsWith("./") ? value.slice(2) : value;
+  if (!norm || norm.startsWith("./")) return false;
+  return norm.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+}
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -199,6 +212,21 @@ export function checkManifest(raw: unknown): ManifestCheck {
         if (typeof t !== "string" || !TOOLNAME_RE.test(t)) {
           fail("contributes.tools", `工具短名 "${String(t)}" 不合法（运行时统一加前缀 lynn.<插件>.）`);
         }
+      }
+    }
+    if (contributes.workbench !== undefined) {
+      const w = contributes.workbench;
+      if (tier !== "U") fail("contributes.workbench", "HTML 工作台只能由 U 档声明");
+      if (!isPlainObject(w)) {
+        fail("contributes.workbench", "工作台必须是 title/icon/entry/sidebar 对象");
+      } else {
+        if (typeof w.title !== "string" || !w.title.trim() || w.title.length > 80 || /[\u0000-\u001f]/.test(w.title))
+          fail("contributes.workbench.title", "标题必须是 1–80 字符的可见文本");
+        if (typeof w.icon !== "string" || !WORKBENCH_ICON_RE.test(w.icon))
+          fail("contributes.workbench.icon", "icon 必须是短标识（小写字母、数字、连字符）");
+        if (!isPluginRelativeHtmlPath(w.entry))
+          fail("contributes.workbench.entry", "entry 必须是插件内 .html 相对路径（不含穿越/URL）");
+        if (w.sidebar !== true) fail("contributes.workbench.sidebar", "必须显式声明 sidebar=true");
       }
     }
     if (Array.isArray(contributes.slots)) {

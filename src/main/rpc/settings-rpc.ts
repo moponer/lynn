@@ -29,6 +29,11 @@ export interface SettingsRpcDeps {
   stopVoice(): void;
 }
 
+function clampWall(value: unknown, fallback: number, min: number, max: number): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+}
+
 export interface SettingsRpc {
   savePrefs(params: unknown): unknown;
   modelList(): unknown;
@@ -74,6 +79,19 @@ export function createSettingsRpc(deps: SettingsRpcDeps): SettingsRpc {
         ...(proxy !== undefined ? { voiceProxy: proxy } : {}),
         ...(p.advisorEnabled !== undefined ? { advisorEnabled: Boolean(p.advisorEnabled) } : {}),
         ...(p.modelRoles !== undefined ? { modelRoles: p.modelRoles } : {}),
+        // 壁纸（2026-11-19）：路径白名单只收图片扩展名，透出强度锁在 30–100
+        ...(p.wallpaper !== undefined
+          ? { wallpaper: String(p.wallpaper ?? "").trim().slice(0, 400) }
+          : {}),
+        ...(p.wallpaperStrength !== undefined
+          ? { wallpaperStrength: Math.max(50, Math.min(100, Math.round(Number(p.wallpaperStrength) || 60))) }
+          : {}),
+        ...(p.wallpaperLayers !== undefined ? { wallpaperLayers: {
+          rail: clampWall(p.wallpaperLayers?.rail, 78, 75, 100),
+          center: clampWall(p.wallpaperLayers?.center, 85, 85, 100),
+          card: clampWall(p.wallpaperLayers?.card, 92, 92, 100),
+          blur: clampWall(p.wallpaperLayers?.blur, 12, 0, 18),
+        } } : {}),
       });
       if (saved.voiceEnabled === false) deps.stopVoice();
       return {
@@ -96,6 +114,9 @@ export function createSettingsRpc(deps: SettingsRpcDeps): SettingsRpc {
         voiceProxy: saved.voiceProxy,
         advisorEnabled: saved.advisorEnabled,
         modelRoles: saved.modelRoles,
+        wallpaper: saved.wallpaper,
+        wallpaperStrength: saved.wallpaperStrength,
+        wallpaperLayers: saved.wallpaperLayers,
       };
     },
 

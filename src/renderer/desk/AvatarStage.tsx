@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { useT } from "../i18n";
 import {
   AVATAR_STATES,
   AVATAR_STATE_LABEL,
@@ -64,6 +65,7 @@ export function AvatarStage({
   /** 直接指定任一 19 姿态（优先于 state） */
   mood?: PoseName;
 }) {
+  const t = useT();
   const [yaw, setYaw] = useState(0);
   const drag = useRef<{ x: number; yaw: number } | null>(null);
   const view = viewOfYaw(yaw);
@@ -100,13 +102,13 @@ export function AvatarStage({
         className="av-stage"
         style={{ height }}
         {...rotateHandlers}
-        title={minimal ? undefined : "拖动旋转 · 三视图"}
+        title={minimal ? undefined : t("avatar.dragHint")}
       >
         {useAnim ? (
           <img
             className={cls}
             src={animUrl}
-            alt={`风铃 · ${AVATAR_STATE_LABEL[state]}`}
+            alt={t("avatar.alt", { state: AVATAR_STATE_LABEL[state] })}
             draggable={false}
           />
         ) : (
@@ -116,7 +118,7 @@ export function AvatarStage({
             data-view={view}
             data-state={state}
             src={poseImg}
-            alt={`风铃 · ${AVATAR_STATE_LABEL[state]} · ${view}`}
+            alt={t("avatar.altView", { state: AVATAR_STATE_LABEL[state], view })}
             draggable={false}
           />
         )}
@@ -133,7 +135,7 @@ export function AvatarStage({
                   e.stopPropagation();
                   setYaw(yawForView(v));
                 }}
-                title={`${VIEW_LABEL[v]}视图`}
+                title={t("avatar.viewLabel", { view: VIEW_LABEL[v] })}
               >
                 {VIEW_LABEL[v]}
               </button>

@@ -1,0 +1,12 @@
+/* 形态层（风铃清理台）：只许属性选择器 + Token，禁 @import。
+ * 给顶栏的清理胶囊一个轻微的视觉抬升——让"常驻读数"和"可交互面板"有层次。
+ * 颜色走宿主令牌，不写死；换主题跟着变。 */
+[data-plugin="lynn.core.junk-cleaner.ui"] .pill {
+  border: 1px solid rgba(127, 127, 127, 0.16);
+}
+[data-plugin="lynn.core.junk-cleaner.ui"] .pill:hover {
+  border-color: rgba(127, 127, 127, 0.32);
+}
+[data-plugin="lynn.core.junk-cleaner.ui"] .panel {
+  font-feature-settings: "tnum";
+}

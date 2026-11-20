@@ -1,4 +1,18 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { EN_STRINGS, ZH_STRINGS } from "../../shared/i18n-strings";
+
+/**
+ * 崩溃屏的文案不经过 I18nProvider。
+ *
+ * 为什么：这一屏出现时，整棵组件树（含 Provider）已经卸载，
+ * 任何依赖 context 的翻译都会拿到空字典。所以直接引用内置字典，
+ * 并按 <html lang> 选语言 —— 这条路径不能依赖任何可能已经坏掉的东西。
+ */
+function crashText(key: "err.crashTitle" | "err.crashBody" | "err.reload"): string {
+  const lang = (typeof document !== "undefined" ? document.documentElement.getAttribute("lang") : "zh") ?? "zh";
+  const dict = lang.toLowerCase().startsWith("en") ? EN_STRINGS : ZH_STRINGS;
+  return dict[key] ?? ZH_STRINGS[key];
+}
 
 /**
  * 渲染层兜底（白屏可见化）。
@@ -27,15 +41,13 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: E
   render() {
     if (!this.state.error) return this.props.children;
     return (
-      <div style={{ padding: 32, fontFamily: "var(--mono, monospace)", color: "var(--ink, #dfe6ee)", lineHeight: 1.7 }}>
-        <h1 style={{ fontSize: "var(--fs-brand)", marginBottom: 8 }}>界面崩了（已记录到 logs/renderer.log）</h1>
-        <p style={{ color: "var(--ink-2, #9aa7b4)", marginBottom: 16 }}>
-          数据没有丢：会话、工单、团队档案都在磁盘上。点下面的按钮重新载入即可；反复出现请把这段文字发我。
-        </p>
+      <div style={{ padding: 32, fontFamily: "var(--f-mono, monospace)", color: "var(--ink, #e6ebee)", lineHeight: 1.7 }}>
+        <h1 style={{ fontSize: "var(--fs-brand)", marginBottom: 8 }}>{crashText("err.crashTitle")}</h1>
+        <p style={{ color: "var(--ink-2, #9aa7b4)", marginBottom: 16 }}>{crashText("err.crashBody")}</p>
         <pre
           style={{
             padding: 16,
-            background: "var(--panel, #141a21)",
+            background: "var(--sheet, #151d22)",
             borderRadius: 8,
             whiteSpace: "pre-wrap",
             wordBreak: "break-word",
@@ -48,7 +60,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: E
           {this.state.info ? `\n${this.state.info}` : ""}
         </pre>
         <button type="button" className="ghost-btn" style={{ marginTop: 16 }} onClick={() => window.location.reload()}>
-          重新载入
+          {crashText("err.reload")}
         </button>
       </div>
     );

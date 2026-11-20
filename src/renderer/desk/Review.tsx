@@ -1,6 +1,6 @@
 // 审查台（2026-11-14）：从 Desk.tsx 拆出。装配函数 toReviewCase 与用例类型一起搬过来。
 import { useEffect, useRef, useState } from "react";
-import { useT } from "../i18n";
+import { useT, type TFn } from "../i18n";
 import { Icon } from "../components/Icon";
 import { fmtTime } from "./model";
 import type { Desk, DeskJob, OpenPreview } from "./model";
@@ -23,7 +23,8 @@ export function ReviewDesk({
   onReject: (reason: { what: string; expect: string; deadline: string }) => Promise<string | null>;
   onPreview?: OpenPreview;
 }) {
-  const r = reviewOf(job);
+  const t = useT();
+  const r = reviewOf(job, t);
   const [what, setWhat] = useState(r.reject.what);
   const [expect, setExpect] = useState(r.reject.expect);
   const [deadline, setDeadline] = useState(r.reject.deadline);
@@ -32,7 +33,6 @@ export function ReviewDesk({
   const [rejectErr, setRejectErr] = useState<string | null>(null);
   /** 打回在途：结果没回来之前不重复发 */
   const [rejecting, setRejecting] = useState(false);
-  const t = useT();
 
   // 权威快照兜底：就算回调只是"发起"没给结果，打回轮次真的涨了也算成功
   const baseRejections = useRef(job.rejections);
@@ -76,22 +76,22 @@ export function ReviewDesk({
       <div className="body">
         <aside className="ledger" style={{ width: 230 }}>
           <div className="ledger-head">
-            <span className="h-cap">验收包</span>
+            <span className="h-cap">{t("review.pack")}</span>
             <span className="h-count">
               {job.id} · v{job.version}
             </span>
           </div>
           <div className="ledger-scroll" style={{ paddingTop: 4 }}>
             <div className="grp-label" style={{ paddingTop: 8 }}>
-              成员
+              {t("review.member")}
             </div>
             <div className="job on">
               <div className="job-top">
-                <span className="job-id">交付人</span>
-                <span className="st st-wait">{job.action === "none" ? "风铃在验" : "等你拍板"}</span>
+                <span className="job-id">{t("review.deliverer")}</span>
+                <span className="st st-wait">{job.action === "none" ? t("review.lynxVerifying") : t("review.awaitYou")}</span>
               </div>
               <div className="job-title">
-                {job.member ?? "风铃"} · {job.memberRole ?? "调度"}
+                {job.member ?? t("review.byLynn")} · {job.memberRole ?? t("review.dispatchRole")}
               </div>
               <div className="job-meta">
                 <span className="mono">{fmtTime(job.at)}</span>
@@ -111,22 +111,22 @@ export function ReviewDesk({
 
             {job.artifact && (
               <>
-                <div className="grp-label">产物 · 1</div>
+                <div className="grp-label">{t("review.artifactOne")}</div>
                 <div className="job">
                   <div className="job-top">
                     <span className="job-id">FILE</span>
-                    <span className="st st-done">已入库</span>
+                    <span className="st st-done">{t("review.stored")}</span>
                   </div>
                   <div className="job-title">{job.artifact.name}</div>
                 </div>
               </>
             )}
 
-            <div className="grp-label">简报包 · {job.member ?? "成员"}收到的</div>
+            <div className="grp-label">{t("review.briefFor", { who: job.member ?? t("review.member") })}</div>
             <div className="job">
               <div className="job-top">
                 <span className="job-id">BRIEF</span>
-                <span className="st st-done">已投递</span>
+                <span className="st st-done">{t("review.briefDelivered")}</span>
               </div>
               <div className="job-title">{job.statusNote}</div>
             </div>
@@ -145,11 +145,11 @@ export function ReviewDesk({
             <div className="sheet">
               <div className="sheet-head">
                 <div className="sheet-eyebrow">
-                  <span>验收包 · {job.id}</span>
+                  <span>{t("review.packWithId", { id: job.id })}</span>
                   <span style={{ opacity: 0.4 }}>/</span>
-                  <span>提交于 {fmtTime(job.at)}</span>
+                  <span>{t("review.submittedAt", { at: fmtTime(job.at) })}</span>
                   <span style={{ opacity: 0.4 }}>/</span>
-                  <span>无证据不算完成</span>
+                  <span>{t("review.noEvidenceNoDone")}</span>
                 </div>
                 <h1 className="sheet-title">{job.title}</h1>
                 <div className="sheet-sub">{job.statusNote}</div>
@@ -199,8 +199,8 @@ export function ReviewDesk({
                   <div className="artifact" style={{ maxWidth: 660 }}>
                     <div className="artifact-h">
                       <Icon name="pen" size="sm" />
-                      <span>打回必须写清</span>
-                      <span className="nm">风铃已替你填好，改完直接发</span>
+                      <span>{t("review.mustWriteReject")}</span>
+                      <span className="nm">{t("review.prefilled")}</span>
                     </div>
                     <div className="art-table">
                       {[
@@ -220,8 +220,8 @@ export function ReviewDesk({
                         </div>
                       ))}
                       <div className="art-foot">
-                        <span>不带理由的打回，算她的失职</span>
-                        <span style={{ marginLeft: "auto" }}>这一轮是第 {job.rejections + 1} 次打回</span>
+                        <span>{t("review.rejectNoReason")}</span>
+                        <span style={{ marginLeft: "auto" }}>{t("review.rejectRoundN", { n: job.rejections + 1 })}</span>
                       </div>
                     </div>
                   </div>
@@ -238,7 +238,7 @@ export function ReviewDesk({
           <div className="right-scroll">
             <div className="panel-h">
               <div className="l">
-                <span className="t">{job.action === "none" ? "风铃在验" : "你的裁定"}</span>
+                <span className="t">{job.action === "none" ? t("review.lynxVerifying") : t("review.yourCall")}</span>
                 <span className="n">{job.id}</span>
               </div>
               <span className="cap">
@@ -248,7 +248,7 @@ export function ReviewDesk({
 
             <div className="sealcard" style={{ marginTop: 2 }}>
               <div className="sealcard-h">
-                <span className="k">{job.action === "none" ? "这张单不占你的待办" : "等你拍板"}</span>
+                <span className="k">{job.action === "none" ? t("review.notYourTodo") : t("review.awaitYou")}</span>
                 <span className="mono" style={{ fontSize: "var(--fs-label)", color: "var(--ink-4)" }}>
                   {fmtTime(job.at)}
                 </span>
@@ -257,15 +257,15 @@ export function ReviewDesk({
                 <SealGlyph big />
                 <div className="sealcard-text">
                   <div className="who">
-                    <b>{job.member ?? "风铃"}</b> 提交 · {job.memberRole ?? "调度"}
+                    <b>{job.member ?? t("review.byLynn")}</b> {t("review.submitBy", { role: job.memberRole ?? t("review.dispatchRole") })}
                   </div>
-                  <div className="ask">这份交付能不能收？</div>
+                  <div className="ask">{t("review.canAccept")}</div>
                 </div>
               </div>
 
               {ac.length > 0 && (
                 <div className="accept">
-                  <div className="k">她已核对 · {ac.length} 项验收标准</div>
+                  <div className="k">{t("review.verifyingBody", { n: ac.length })}</div>
                   <ul>
                     {ac.map((c, i) => {
                       const ref = job.evidence[i]?.ref;
@@ -275,7 +275,7 @@ export function ReviewDesk({
                             type="button"
                             className="ac-link"
                             disabled={!ref}
-                            title={ref ? `打开 ${ref}` : "这项没有可打开的文件"}
+                            title={ref ? t("review.openRef", { ref }) : t("review.noOpenableFile")}
                             onClick={() => {
                               if (ref) onPreview?.(job.id, ref);
                             }}
@@ -325,18 +325,18 @@ export function ReviewDesk({
               </div>
 
               <div className="rounds">
-                <span>打回轮次</span>
+                <span>{t("review.rejectRounds")}</span>
                 {Array.from({ length: job.rejectLimit }, (_, i) => (
                   <span key={i} className={`sq${i < job.rejections ? " on" : ""}`} />
                 ))}
-                <span style={{ marginLeft: "auto" }}>连打 {job.rejectLimit} 轮未过，她会来问你</span>
+                <span style={{ marginLeft: "auto" }}>{t("review.rejectLimitNote", { n: job.rejectLimit })}</span>
               </div>
             </div>
 
-            {sent && <div className="sf-result ok" style={{ margin: "0 0 12px" }}>已打回：理由已记入卷宗。</div>}
+            {sent && <div className="sf-result ok" style={{ margin: "0 0 12px" }}>{t("review.rejected")}</div>}
             {rejectErr && (
               <div className="sf-result bad" style={{ margin: "0 0 12px" }}>
-                打回没发出去：{rejectErr}（三要素已保留，可改完重试）
+                {t("review.rejectFailed", { err: rejectErr })}
               </div>
             )}
           </div>
@@ -347,23 +347,23 @@ export function ReviewDesk({
 }
 
 /** 把真实工单装配成审查台需要的形状（没有的字段就留空，不编造内容） */
-export function reviewOf(job: DeskJob) {
+export function reviewOf(job: DeskJob, t: TFn) {
   const ev = job.evidence.filter((e) => e.level !== "pending");
   return {
     product: {
-      title: `交付 · ${job.member ?? "成员"}`,
-      note: `结论　${job.report?.conclusion ?? job.statusNote}`,
+      title: t("review.productTitle", { who: job.member ?? t("review.member") }),
+      note: t("review.conclusionNote", { text: job.report?.conclusion ?? job.statusNote }),
       lines: ev.map((e, i) => ({
         no: String(i + 1),
         text: `${e.verified ? "✓" : "?"} ${e.title} — ${e.ref ?? e.detail}`,
       })),
     },
     source: {
-      title: "证据索引",
-      note: `${ev.length} 项　可点开验证`,
+      title: t("review.evidenceIndex"),
+      note: t("review.evidenceNote", { n: ev.length }),
       lines: job.evidence.map((e) => ({ no: e.verified ? "✓" : e.level === "warn" ? "!" : "—", text: e.detail })),
     },
-    reject: job.rejectDraft ?? { what: "", expect: "", deadline: "15 分钟" },
+    reject: job.rejectDraft ?? { what: "", expect: "", deadline: t("review.defaultDeadline") },
     report: job.report ?? { conclusion: "", evidence: "", unfinished: "", decision: "" },
     ac: ev.map((e) => ({ ok: !!e.verified, text: e.title })),
   };

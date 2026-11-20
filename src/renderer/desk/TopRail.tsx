@@ -154,7 +154,7 @@ export function TopRail({
               {/* 信任：只在目录里真有"被信任才生效"的东西时才出现（2026-11-13） */}
               {projectGated?.mcp || projectGated?.skills ? (
                 <>
-                  <MenuCap>这个项目</MenuCap>
+                  <MenuCap>{t("top.thisProject")}</MenuCap>
                   <button
                     type="button"
                     role="menuitem"
@@ -176,18 +176,18 @@ export function TopRail({
                   </button>
                 </>
               ) : null}
-              <MenuCap>可读目录</MenuCap>
-              {extras.length === 0 && <div className="wsmenu-empty">还没有；需要读外部资料时加一个。</div>}
+              <MenuCap>{t("top.readRoots")}</MenuCap>
+              {extras.length === 0 && <div className="wsmenu-empty">{t("top.noReadRoots")}</div>}
               {extras.map((x) => (
                 <div className="wsmenu-row" key={x.path}>
                   <span className="nm" title={`${x.path}（${x.mode === "rw" ? "可写" : "只读"}）`}>
                     {x.label ?? shortName(x.path)}
-                    {x.mode === "rw" && <b className="rw">可写</b>}
+                    {x.mode === "rw" && <b className="rw">{t("top.writable")}</b>}
                   </span>
                   <button
                     type="button"
                     className="wsmenu-x"
-                    title="撤掉这个目录的访问"
+                    title={t("top.removeRoot")}
                     onClick={() => onRemoveReadRoot?.(x.path)}
                   >
                     ×
@@ -253,7 +253,7 @@ export function TopRail({
         slot="status.bar"
         render={(p) =>
           p.html ? (
-            <SandboxHtml plugin={p} width={132} height={22} />
+            <SandboxHtml plugin={p} width={132} height={26} />
           ) : p.sandbox ? null : (
             <span className="st st-idle" title={p.description ?? p.name}>
               {p.name} {fmtTokens(desk.tokensUsed)}

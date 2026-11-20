@@ -46,6 +46,31 @@ test("合法的 U 插件被加载：manifest + iframe 文档", () => {
   assert.match(p.html, /hi/);
 });
 
+test("独立 U 工作台下发验证后的 HTML、标题、图标与 sidebar 声明", () => {
+  const root = newRoot();
+  const workbench = { title: "清理工作台", icon: "broom", entry: "ui.html", sidebar: true };
+  writePlugin(root, "workbench", { ...base, entry: undefined, contributes: { workbench } }, "<main>clean</main>");
+  const r = scanUiPlugins(root);
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.plugins.length, 1);
+  assert.deepEqual(r.plugins[0].manifest.workbench, { ...workbench, html: "<main>clean</main>" });
+  assert.equal(r.plugins[0].html, undefined);
+  assert.deepEqual(r.plugins[0].manifest.slots, []);
+});
+
+test("工作台 HTML 的路径、符号链接与长度越界均拒绝", () => {
+  const root = newRoot();
+  const workbench = { title: "工作台", icon: "broom", entry: "ui.html", sidebar: true };
+  writePlugin(root, "oversize", { ...base, entry: undefined, contributes: { workbench } }, "x".repeat(512 * 1024 + 1));
+  const outside = path.join(root, "outside.html");
+  fs.writeFileSync(outside, "outside");
+  writePlugin(root, "symlink", { ...base, id: "lynn.demo.symlink", entry: undefined, contributes: { workbench } });
+  fs.symlinkSync(outside, path.join(root, "plugins", "symlink", "ui.html"));
+  const r = scanUiPlugins(root);
+  assert.equal(r.plugins.length, 0);
+  assert.equal(r.errors.length, 2);
+});
+
 test("未声明的卡槽被拒，并在 errors 里说清原因", () => {
   const root = newRoot();
   writePlugin(root, "badslot", { ...base, contributes: { slots: ["global.overlay"] } }, "<b>x</b>");

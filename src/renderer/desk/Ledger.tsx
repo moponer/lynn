@@ -24,6 +24,8 @@ import {
 import { JobMenu, OutputMenu, ThreadMenu } from "./Menus";
 import { ask, askConfirm } from "../components/ConfirmCard";
 import { groupArchived } from "../../shared/archive-groups";
+import { useUiPlugins } from "./ui-host";
+import type { UiPluginEntry } from "./ui-host";
 
 
 const THREAD_SEARCH_DEBOUNCE_MS = 300;
@@ -49,6 +51,7 @@ export function Ledger({
   onOpenDeliverable,
   onRevealDeliverable,
   onRemoveDeliverable,
+  onOpenWorkbench,
 }: {
   desk: Desk;
   activeId?: string;
@@ -79,7 +82,12 @@ export function Ledger({
   onOpenDeliverable?: (taskId: string, ref: string) => void;
   onRevealDeliverable?: (taskId: string, ref: string) => void;
   onRemoveDeliverable?: (taskId: string, ref: string, deleteFile: boolean) => void;
+  /** 打开插件工作台（右栏显示 iframe 容器） */
+  onOpenWorkbench?: (plugin: UiPluginEntry) => void;
 }) {
+  const { enabled: uiPlugins } = useUiPlugins();
+  const workbenchPlugins = uiPlugins.filter((p) => p.workbench);
+  const [wbOpen, setWbOpen] = useState(true); // 默认展开；点击标题可收起
   const [q, setQ] = useState("");
   const [showAllArchive, setShowAllArchive] = useState(false);
   // 归档行右键删除确认（改动进行中）：先落状态位让编译过，确认 UI 接上后读这个值
@@ -171,9 +179,9 @@ export function Ledger({
    */
   const askRemoveThread = async (th: { id: string; title: string }) => {
     const ok = await askConfirm({
-      title: `删除群「${th.title || t("ledger.untitled")}」？`,
-      body: "群里的往来与工单会一并移除（在跑的先停），群列表里不再有它。",
-      note: "删除后不可恢复。",
+      title: t("ledger.deleteThreadTitle", { title: th.title || t("ledger.untitled") }),
+      body: t("ledger.deleteThreadBody"),
+      note: t("ledger.irreversible"),
       confirmLabel: t("ledger.threadDelete"),
       danger: true,
     });
@@ -182,9 +190,9 @@ export function Ledger({
 
   const askRemoveArchived = async (id: string, title: string) => {
     const ok = await askConfirm({
-      title: `删除归档单 ${id}？`,
-      body: `「${title}」的工单、卷宗与临时文件会一并移除；工作区不在卷宗里就保留。`,
-      note: "删除后不可恢复。",
+      title: t("ledger.deleteArchiveTitle", { id }),
+      body: t("ledger.deleteTaskBody", { title }),
+      note: t("ledger.irreversible"),
       confirmLabel: "删除",
       danger: true,
     });
@@ -194,18 +202,18 @@ export function Ledger({
   /** 工单撤回：不是删除，卷宗留着；所以语气是普通的，按钮也不标红 */
   const askDismissJob = async (job: DeskJob) => {
     const ok = await askConfirm({
-      title: `撤回工单 ${job.id}？`,
-      body: `「${job.title}」不再出现在台账里，也不再追进度；卷宗与成员已交的东西保留。`,
-      confirmLabel: "撤回",
+      title: t("ledger.dismissJobTitle", { id: job.id }),
+      body: t("ledger.dismissJobBody", { title: job.title }),
+      confirmLabel: t("ledger.withdraw"),
     });
     if (ok) onDismissTask?.(job.id);
   };
 
   const askRemoveJob = async (job: DeskJob) => {
     const ok = await askConfirm({
-      title: `删除工单 ${job.id}？`,
-      body: `「${job.title}」的工单、卷宗与临时文件会一并移除；工作区不在卷宗里就保留。`,
-      note: "删除后不可恢复。",
+      title: t("ledger.deleteJobTitle", { id: job.id }),
+      body: t("ledger.deleteTaskBody", { title: job.title }),
+      note: t("ledger.irreversible"),
       confirmLabel: "删除",
       danger: true,
     });
@@ -216,14 +224,14 @@ export function Ledger({
   const askRemoveOutput = async (out: DeskOutput) => {
     const name = out.abs.split(/[\\/]/).filter(Boolean).pop() ?? out.path;
     const pick = await ask({
-      title: `删除交付物「${name}」`,
-      body: `「${out.job.title}」的这条交付物要从交付箱移除。文件怎么处理，由你定：`,
-      note: "连磁盘文件一起删后不可恢复。",
+      title: t("ledger.deleteOutputTitle", { name }),
+      body: t("ledger.deleteOutputBody", { title: out.job.title }),
+      note: t("ledger.deleteOutputNote"),
       danger: true,
       // 只有"真正不可恢复"那一项上强色：三项都上色会变成一排等重的按钮
       actions: [
-        { label: "只移除记录（文件保留）", value: "record", tone: "ghost" },
-        { label: "连磁盘文件一起删", value: "file", tone: "danger" },
+        { label: t("ledger.removeRecordOnly"), value: "record", tone: "ghost" },
+        { label: t("ledger.removeWithFile"), value: "file", tone: "danger" },
       ],
     });
     if (!pick) return;
@@ -254,7 +262,7 @@ export function Ledger({
           type="button"
           className={`rail-seg-item${view === "outputs" ? " on" : ""}`}
           onClick={() => setView("outputs")}
-          title="交付箱：所有验收过的交付物（物理文件仍在原处）"
+          title={t("ledger.outputsHint")}
         >
           {t("rail.outputs")}
           <span className="n">{outputs.length}</span>
@@ -286,7 +294,7 @@ export function Ledger({
           <div className="ledger-scroll thread-scroll">
           {tq.trim()
             ? threadSearching
-              ? <p className="sf-empty" role="status">正在搜索历史…</p>
+              ? <p className="sf-empty" role="status">{t("ledger.searching")}</p>
               : threadSearchError
                 ? <p className="sf-empty" role="alert">{threadSearchError}</p>
                 : hits.map((h) => (
@@ -349,7 +357,7 @@ export function Ledger({
                             <span className="thread-row1">
                               <span className="thread-name">
                                 {th.title || t("ledger.untitled")}
-                                {th.pinned && <span className="thread-pin">置顶</span>}
+                                {th.pinned && <span className="thread-pin">{t("ledger.pinned")}</span>}
                               </span>
                               <span className="thread-time mono">{fmtTime(th.updatedAt)}</span>
                             </span>
@@ -373,7 +381,7 @@ export function Ledger({
                           <button
                             type="button"
                             className="thread-act thread-more"
-                            title="群操作"
+                            title={t("ledger.threadOps")}
                             aria-haspopup="menu"
                             onClick={(e) => {
                               const r = e.currentTarget.getBoundingClientRect();
@@ -389,7 +397,7 @@ export function Ledger({
                 );
               })}
           {tq.trim() && !threadSearching && !threadSearchError && hits.length === 0 && (
-            <p className="sf-empty">没有匹配的历史。</p>
+            <p className="sf-empty">{t("ledger.noHistoryMatch")}</p>
           )}
           {/* 会话删光了：列表不能只剩一个搜索框，给一句说明 + 顺手开的动作 */}
           {!tq.trim() && desk.threads.length === 0 && (
@@ -458,7 +466,7 @@ export function Ledger({
               <span
                 className="mono"
                 style={{ marginLeft: "auto" }}
-                title={`共 ${archived.length} 条 · ${archiveGroups.length} 组；折叠只影响展示，记录与卷宗一张不少`}
+                title={t("ledger.archiveCountTitle", { n: archived.length, g: archiveGroups.length })}
               >
                 {archived.length}
               </span>
@@ -486,7 +494,7 @@ export function Ledger({
                     <button
                       type="button"
                       className={`arch-item${a.id === activeId ? " on" : ""}`}
-                      title={`打开 ${a.id}（~/.lynn/tasks/${a.id}/）`}
+                      title={t("ledger.openTaskAt", { id: a.id })}
                       onClick={() => onSelect(a.id)}
                     >
                       <span className="arch-title">{a.title || a.id}</span>
@@ -495,8 +503,8 @@ export function Ledger({
                     <button
                       type="button"
                       className="arch-del"
-                      title="删除这张归档单（也可右键本行）"
-                      aria-label="删除这张归档单"
+                      title={t("ledger.archDeleteHint")}
+                      aria-label={t("ledger.archDeleteLabel")}
                       onClick={() => void askRemoveArchived(a.id, a.title ?? a.id)}
                     >
                       <Icon name="x" size="sm" />
@@ -664,7 +672,7 @@ export function Ledger({
         <div className="ledger-scroll">
           {outputs.length === 0 && (
             <div className="ledger-empty">
-              <span>还没有交付物。成员回报时会单独列出「要给你带走的东西」，验收后永久保留。</span>
+              <span>{t("ledger.outputsEmpty")}</span>
             </div>
           )}
           {outputs.map((o) => {
@@ -710,6 +718,31 @@ export function Ledger({
               </button>
             );
           })}
+        </div>
+      )}
+
+      {/* 插件工作台入口（2026-11-19）：只列带 workbench 声明的已启用插件；
+          没有插件时整组不出现，不占位置。默认展开，可收起。 */}
+      {workbenchPlugins.length > 0 && (
+        <div className="plugin-rail">
+          <button type="button" className="plugin-rail-h" onClick={() => setWbOpen((v) => !v)} aria-expanded={wbOpen}>
+            <span>{t("workbench.plugins")}</span>
+            <span className="n">{workbenchPlugins.length}</span>
+            <Icon name={wbOpen ? "chev-up" : "chev-down"} size="xs" />
+          </button>
+          {wbOpen && workbenchPlugins.map((p) => (
+            <button
+              type="button"
+              key={p.id}
+              className="plugin-rail-item"
+              onClick={() => onOpenWorkbench?.(p)}
+              title={p.description ?? p.workbench?.title ?? p.name}
+            >
+              <Icon name="plug" size="sm" />
+              <span>{p.workbench?.title ?? p.name}</span>
+              <Icon name="chev-right" size="xs" />
+            </button>
+          ))}
         </div>
       )}
 
@@ -863,7 +896,7 @@ function OutputInfo({ out, onClose }: { out: DeskOutput; onClose: () => void }) 
   ];
   return createPortal(
     <div className="mdetail-overlay" onClick={onClose} role="presentation">
-      <div className="mdetail-card" role="dialog" aria-label="交付物所属" onClick={(e) => e.stopPropagation()}>
+      <div className="mdetail-card" role="dialog" aria-label={t("ledger.outputOwner")} onClick={(e) => e.stopPropagation()}>
         <header className="mdetail-hd">
           <Icon name="pkg" size="sm" />
           <div className="mdetail-id">
@@ -876,7 +909,7 @@ function OutputInfo({ out, onClose }: { out: DeskOutput; onClose: () => void }) 
         </header>
         <div className="mdetail-body">
           <section className="mdetail-sec">
-            <h4 className="mdetail-sec-h">它是谁产出的</h4>
+            <h4 className="mdetail-sec-h">{t("ledger.sectionProducer")}</h4>
             <dl className="mdetail-dl">
               {rows.map((r) => (
                 <div className="mdetail-row" key={r.k}>
@@ -887,10 +920,10 @@ function OutputInfo({ out, onClose }: { out: DeskOutput; onClose: () => void }) 
             </dl>
           </section>
           <section className="mdetail-sec">
-            <h4 className="mdetail-sec-h">磁盘上的位置</h4>
+            <h4 className="mdetail-sec-h">{t("ledger.sectionLocation")}</h4>
             <dl className="mdetail-dl">
               <div className="mdetail-row">
-                <dt>路径</dt>
+                <dt>{t("ledger.path")}</dt>
                 <dd className="mono">{out.abs}</dd>
               </div>
             </dl>

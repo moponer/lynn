@@ -237,7 +237,7 @@ export function PreviewDrawer({
 
   return (
     <div className="pv-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <aside className={`pv-drawer${wide ? " wide" : ""}`} role="dialog" aria-label={`预览 ${name}`}>
+      <aside className={`pv-drawer${wide ? " wide" : ""}`} role="dialog" aria-label={t("pv.previewNamed", { name })}>
         <header className="pv-head">
           <div className="pv-name">
             <FileIcon name={name} size="sm" />
@@ -341,7 +341,7 @@ export function PreviewDrawer({
             <>
               {data.truncated && <div className="pv-hint">{t("pv.truncated")}</div>}
               {rendered && (ext === "html" || ext === "htm") ? (
-                <iframe className="pv-frame" title={`预览 ${name}`} sandbox="" srcDoc={text} />
+                <iframe className="pv-frame" title={t("pv.previewNamed", { name })} sandbox="" srcDoc={text} />
               ) : rendered && (ext === "csv" || ext === "tsv") ? (
                 <CsvTable text={text} ext={ext} />
               ) : rendered && (ext === "md" || ext === "markdown" || ext === "mdx") ? (

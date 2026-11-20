@@ -93,6 +93,41 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 .vr { width: 1px; height: 22px; background: var(--rule); flex: none; }
 
 .crumbs { display: flex; align-items: center; gap: var(--sp-5); font-size: var(--fs-body); color: var(--ink-3); min-width: 0; }
+/* 供应商真实品牌图标（2026-11-20） */
+.vendor-badge {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: var(--on-accent);
+  font-weight: 700;
+  line-height: 1;
+  overflow: hidden;
+}
+.vendor-badge svg { display: block; }
+
+/* 顶栏模型切换芯片（2026-11-19） */
+.model-switch { position: relative; display: flex; align-items: center; }
+.model-chip {
+  display: inline-flex; align-items: center; gap: var(--sp-4);
+  min-height: var(--h-row); padding: 0 var(--sp-5);
+  border: 0; border-radius: var(--r-m);
+  background: var(--blue-wash); color: var(--blue-text);
+  font-family: var(--f-cjk); font-size: var(--fs-meta); font-weight: var(--fw-medium);
+  white-space: nowrap; cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.model-chip:hover { background: var(--blue-line); }
+.model-chip:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: 1px; }
+.model-chip:disabled { opacity: .55; cursor: default; }
+.model-chip.explicit { background: var(--brass-wash); color: var(--brass-text); }
+.model-chip-name { max-width: 12ch; overflow: hidden; text-overflow: ellipsis; }
+.model-chip-tag { font-size: var(--fs-label); opacity: .8; }
+.jobmenu-badge {
+  margin-left: var(--sp-4); padding: 0 var(--sp-3); border-radius: var(--r-xs);
+  background: var(--desk-3); color: var(--ink-4);
+  font-family: var(--f-mono); font-size: var(--fs-label); font-style: normal;
+}
+
 .crumb-chip {
   display: inline-flex; align-items: center; gap: var(--sp-3);
   padding: var(--sp-2) var(--sp-5); border-radius: var(--r-s);
@@ -696,6 +731,56 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 .right { width: 404px; flex: none; background: var(--desk-2); display: flex; flex-direction: column; }
 .right-scroll { flex: 1; min-height: 0; overflow: hidden; padding: 0 var(--sp-9); }
 
+/* ---------- 插件工作台（2026-11-19）----------
+   右栏整体让给插件 iframe：宿主控制尺寸，插件只在里面滚。
+   消息通道见 ui-host.tsx 的 PluginWorkbench（白名单动作，不给通用 rpc）。 */
+.workbench {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--sheet);
+}
+.workbench-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: var(--h-rail);
+  padding: 0 var(--sp-8);
+  box-shadow: inset 0 -1px 0 var(--rule);
+}
+.workbench-head b { font-size: var(--fs-body-lg); font-weight: var(--fw-bold); color: var(--ink); }
+.workbench-frame {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  background: var(--sheet);
+}
+.workbench-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-9); }
+
+/* 左栏插件入口：像会话列表一样可展开收起 */
+.plugin-rail { flex: none; padding: var(--sp-5) var(--sp-5) 0; }
+.plugin-rail-h {
+  display: flex; align-items: center; gap: var(--sp-4);
+  width: 100%; padding: var(--sp-4) var(--sp-5);
+  border: 0; background: none; color: var(--ink-3);
+  font-family: var(--f-cjk); font-size: var(--fs-meta); cursor: pointer; text-align: left;
+}
+.plugin-rail-h:hover { background: var(--hover-bg); color: var(--ink); }
+.plugin-rail-h .n { margin-left: auto; font-family: var(--f-mono); }
+.plugin-rail-item {
+  display: flex; align-items: center; gap: var(--sp-5);
+  width: 100%; padding: var(--sp-4) var(--sp-6);
+  border: 0; border-radius: var(--r-m); background: none;
+  color: var(--ink-2); font-family: var(--f-cjk); font-size: var(--fs-body);
+  cursor: pointer; text-align: left;
+}
+.plugin-rail-item:hover { background: var(--hover-bg); color: var(--ink); }
+.plugin-rail-item span { flex: 1; min-width: 0; }
+.plugin-rail-item .ic:last-child { color: var(--ink-4); }
+
 .panel-h {
   display: flex; align-items: center; justify-content: space-between;
   padding: var(--sp-9) 0 var(--sp-6);
@@ -708,6 +793,19 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 }
 /* 模块标题右侧的动作（2026-11-13）：图标按钮，不抢标题的视线，hover 才显形 */
 .panel-h-acts { display: flex; align-items: center; gap: 2px; flex: none; }
+/* 右栏管理动作：带文字，不再让用户猜图标是什么（2026-11-20） */
+.roster-manage {
+  display: inline-flex; align-items: center; gap: var(--sp-3);
+  min-height: var(--h-row); padding: 0 var(--sp-5);
+  border: 0; border-radius: var(--r-m);
+  background: transparent; color: var(--ink-3);
+  font-family: var(--f-cjk); font-size: var(--fs-meta); cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.roster-manage:hover { background: var(--hover-bg); color: var(--blue-text); }
+.roster-manage:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: 1px; }
+.roster-manage .ic { color: var(--ink-4); }
+.roster-manage:hover .ic { color: var(--blue-text); }
 /* .icon-btn-quiet 由 components.css 定义；这里只固定图标尺寸。 */
 .icon-btn-quiet .ic { width: var(--ic-sm); height: var(--ic-sm); }
 /* 右栏两个动作是纯文字：去掉全局 ghost-btn 的白底 + 阴影那层壳 */
@@ -977,6 +1075,26 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 
 /* ============================ COMPOSER ============================ */
 
+/* 输入框顶部栏（2026-11-20）：左模型 + 工作区，右截图，两端对齐。
+   它是输入框工具的统一挂载位——以后要加东西挂这一行，不再往输入框下面堆。 */
+.composer-top {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--sp-7);
+  padding: var(--sp-5) var(--sp-8) 0;
+}
+.composer-top-left { display: flex; align-items: center; gap: var(--sp-5); min-width: 0; }
+.composer-top-left > * { min-width: 0; }
+.composer-top-right { display: flex; align-items: center; flex: none; }
+/* 工作区小片：只是提示（真正的切换入口在顶栏），所以低对比、不可点 */
+.composer-proj {
+  display: inline-flex; align-items: center; gap: var(--sp-3);
+  min-width: 0; max-width: 20ch;
+  font-size: var(--fs-meta); color: var(--ink-3);
+  overflow: hidden;
+}
+.composer-proj .ic { flex: none; color: var(--ink-4); }
+.composer-proj span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 .composer {
   flex: none; margin: 0 var(--sp-8) var(--sp-8);
   background: var(--sheet-2); border-radius: var(--r-l);
@@ -1028,8 +1146,6 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 }
 .composer-hint .k { color: var(--ink-3); }
 .composer-hint .sep { color: var(--ink-4); opacity: .5; }
-/* 没有状态时只剩「截图」一个小按钮：靠右、贴近输入框，别占出一行字号 */
-.composer-hint.quiet { justify-content: flex-end; padding-top: var(--sp-4); }
 
 /* ============================ SCENE 3 : WIZARD ============================ */
 
@@ -1203,9 +1319,15 @@ input, textarea { font: inherit; }
 /* 设置面板（我的风铃 → 模型配置） */
 html[data-mode="light"] .sf-overlay,
 .sf-overlay {
-  position: fixed; inset: 0; z-index: var(--z-drawer);
+  /* 必须 fixed 全屏居中：任何把它改成 relative/absolute 的规则都是 bug
+     （壁纸规则曾用 #root>* 误伤它，见文件后部）。 */
+  position: fixed !important;
+  inset: 0;
+  z-index: var(--z-modal);
   background: rgba(15, 15, 15, .34);
-  display: grid; place-items: center;
+  display: grid;
+  place-items: center;
+  overflow: auto;
 }
 html[data-mode="dark"] .sf-overlay { background: rgba(0, 0, 0, .58); }
 /* 设置弹窗 = Notion 的一扇窗：整体页面底，左栏灰，内容白卡 */
@@ -1783,23 +1905,97 @@ button:disabled,
 /* 页面：三级节奏（标题 20 → 导语 13 → 组标题 16）。
    旧版页面标题 20px、组标题 12px，中间没有档位 —— 这是"没有重点"的根因。 */
 /* ---------- 版式原语 ----------
-   12 页不再都是"一列往下"：有对子的用两栏，有主次的用主从，
-   四选一的用 2×2。这三种是所有页面的唯一骨架来源。 */
-/* 主 + 侧列。侧列用 minmax(280px, 320px)：窗口窄时先收侧列，
-   不把主栏挤到 400px 导致"标题竖排"。所有格子的子项都 min-width:0。 */
-.sf-2col {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(280px, 320px);
-  gap: var(--sp-10);
-  align-items: start;
+   2026-11-19 用户定调：**设置页一律单列**，卡片铺满内容列宽，只靠页面左右内边距留白。
+   双栏只在"卡片列表"（gallery，见 .sf-market / .team-members）里才有意义。
+   原来那套 .sf-2col / .sf-2eq 已删除——两栏在 900px 的内容列里会把每栏压到 400px 以下，
+   读起来挤，且高度不等时必留空洞。 */
+.sf-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-11);
+  min-width: 0;
 }
-.sf-2col > *, .sf-2eq > *, .sf-options > * { min-width: 0; }
-/* 等宽两栏：窄窗（<1080）就退成单列，不要在两栏里硬挤 */
-.sf-2eq {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--sp-10);
-  align-items: start;
+.sf-stack > * { min-width: 0; }
+
+/* ---------- 桌面壁纸（2026-11-19）----------
+   三层：.wall（图）→ .wall-scrim（磨砂遮罩）→ 应用内容（不透明）。
+   组件本身不改透明度——对比度靠遮罩保，见 components/Wallpaper.tsx 的头注。 */
+/* 壁纸层用**正** z-index（2026-11-19 修）。
+   原来用 -2 / -1，而 html/body 有不透明背景 —— 负 z-index 的层会跑到 body 背景
+   之下，结果就是"上传了壁纸却一点都看不到"。 */
+.wall {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-wall);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  /* 固定背景层；不宣称未经测量的合成/重绘性能。 */
+  pointer-events: none;
+}
+.wall-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-wall-scrim);
+  pointer-events: none;
+  /* --wall-strength: 30–100（越大壁纸越清楚 → 遮罩越薄） */
+  background: rgba(255, 255, 255, calc(1 - var(--wall-strength, 40) / 100));
+}
+/* 开壁纸时：body 底色必须让开，否则会盖在壁纸层之上（body 背景是不透明的） */
+html[data-wallpaper="on"] body,
+html[data-wallpaper="on"] #root {
+  background: transparent;
+}
+/* 应用内容抬到壁纸之上：只抬 #root 的直接子级，不动内部层级。
+   2026-11-20 修：必须排除 .sf-overlay —— 它是 fixed 全屏遮罩，如果被改成 relative
+   就掉进文档流贴到页面底部（用户看到的"设置弹窗在底部"就是这个 bug）。 */
+html[data-wallpaper="on"] #root > *:not(.sf-overlay) {
+  position: relative;
+  z-index: var(--z-sticky);
+}
+html[data-wallpaper="on"] #root > .sf-overlay {
+  /* 保持 fixed 全屏：遮罩自己有 z-index: --z-drawer，天然在壁纸之上 */
+  position: fixed;
+}
+html[data-mode="dark"] .wall-scrim {
+  background: rgba(25, 25, 25, calc(1 - var(--wall-strength, 40) / 100));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-wallpaper="on"] .ledger, html[data-wallpaper="on"] .right,
+  html[data-wallpaper="on"] .rail-top, html[data-wallpaper="on"] .sf-nav,
+  html[data-wallpaper="on"] .sf-head, html[data-wallpaper="on"] .cs-top,
+  html[data-wallpaper="on"] .cs-bottom { backdrop-filter: none; }
+}
+/* 开壁纸时各层的不透明度：
+   · 侧栏 / 顶栏 / 底栏  → 78%（壁纸主要从这里透出来）
+   · 纸面（正文区）      → 94%（留一点点图，仍足够保住对比度）
+   · 卡片                → 100%（字最密的地方，一个像素都不让） */
+html[data-wallpaper="on"] .ledger,
+html[data-wallpaper="on"] .right,
+html[data-wallpaper="on"] .rail-top,
+html[data-wallpaper="on"] .sf-nav,
+html[data-wallpaper="on"] .sf-head,
+html[data-wallpaper="on"] .cs-top,
+html[data-wallpaper="on"] .cs-bottom {
+  background: color-mix(in srgb, var(--desk-2) var(--wall-rail, 78%), transparent);
+  backdrop-filter: blur(var(--wall-blur, 12px));
+}
+/* 中间栏（正文纸面）也透一点 —— 用户要"中间栏也能看到壁纸"（2026-11-19）。
+   85% 是算出来的下限：再低，最坏情况（纯黑壁纸 + 遮罩最薄）下 ink-4 会跌破 3.0。
+   配套：遮罩下限也提到 50%（见 Wallpaper 组件与设置页滑块），两个数是一对。 */
+html[data-wallpaper="on"] .sheet {
+  background: color-mix(in srgb, var(--read) var(--wall-center, 85%), transparent);
+}
+html[data-wallpaper="on"] .sf-pane {
+  background: color-mix(in srgb, var(--desk) var(--wall-center, 85%), transparent);
+  border-radius: var(--r-l);
+}
+/* 纸面上的卡片：也给一点点（92%），否则卡片仍是一块块实心白补丁，
+   在透出来的纸面上显得突兀。文字最密的地方留 92% 已经足够。 */
+html[data-wallpaper="on"] .sheet .sf-group,
+html[data-wallpaper="on"] .sf-pane .sf-group {
+  background: color-mix(in srgb, var(--sheet) var(--wall-card, 92%), transparent);
 }
 
 /* 团队卡：内容高度天然不等（成员数不同），两列 grid 会留出大片空白
@@ -1953,10 +2149,9 @@ button:disabled,
 .sf-option.on .sf-option-check { background: var(--blue); box-shadow: none; color: var(--on-accent); }
 .sf-option.on .sf-option-check .ic { width: 11px; height: 11px; }
 
-/* 窄窗一律退单列：两栏在 1080px 以下没有生存空间，
-   强行保留只会把标题压成逐字竖排（2026-11-19 实测截图就是这样）。 */
+/* 窄窗：2×2 选项卡退成单列；页面内边距收一档 */
 @media (max-width: 1080px) {
-  .sf-2col, .sf-2eq, .sf-options { grid-template-columns: minmax(0, 1fr); }
+  .sf-options { grid-template-columns: minmax(0, 1fr); }
   .sf-pane { padding: var(--sp-10) var(--sp-11) var(--sp-12); }
 }
 

@@ -5,7 +5,8 @@ import { useEffect, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { Icon } from "../components/Icon";
 import { Slot, SandboxAction, useUiPlugins } from "./ui-host";
-import { UsageMeter } from "../components/UsageMeter";
+import { ModelSwitcher } from "./ModelSwitcher";
+
 import { useTick } from "./use-tick";
 import type { CaptureShot, QueueItem, UsageView } from "../../shared/contract";
 import type { Desk } from "./model";
@@ -23,10 +24,14 @@ export function ComposerZone({
   captureShot,
   members,
   pendingAt,
-  usage,
-  tokensUsed,
+  // usage / tokensUsed 仍由 Desk 传入（接口不变），但输入台不再渲染第二枚用量计：
+  // 顶栏那枚已经是唯一入口。这里显式忽略，避免"传了却没用"被误读成遗漏。
+  usage: _usage,
+  tokensUsed: _tokensUsed,
   initialDraft,
   onDraftChange,
+  threadId,
+  projectLabel,
 }: {
   configured: boolean;
   turn: Desk["turn"];
@@ -52,7 +57,7 @@ export function ComposerZone({
   members?: { name: string; role?: string }[];
   /** 右键成员「@他说话」：把名字插进输入框 */
   pendingAt?: { name: string; nonce: number } | null;
-  /** 会话用量（顶栏用量计与这里共用同一套口径） */
+  /** 会话用量（保留在入参里：控制台/未来的紧凑输入台仍可能需要） */
   usage: UsageView;
   tokensUsed: number;
   /**
@@ -62,6 +67,10 @@ export function ComposerZone({
    */
   initialDraft?: string;
   onDraftChange?: (draft: string) => void;
+  /** 当前会话 id：输入台上方的模型切换器按它刷新 */
+  threadId?: string;
+  /** 当前工作区显示名（输入台上方提示，点开在顶栏管理） */
+  projectLabel?: string;
 }) {
   /** P9-1：插件崩了要能一键停用（卡槽里的错误卡会用到） */
   const { toggle: toggleUi } = useUiPlugins();
@@ -240,8 +249,43 @@ export function ComposerZone({
 
   const fmtSize = (n: number): string => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)}MB` : n >= 1024 ? `${Math.round(n / 1024)}KB` : `${n}B`);
 
+  /** 截图按钮：原来在输入框下方，2026-11-20 移到输入框上方右侧 */
+  const captureBtn = (
+    <button
+      type="button"
+      className="capture-trigger"
+      title={t("capture.composerHint")}
+      onClick={() => {
+        setCaptureErr(null);
+        void window.lynn
+          .rpc("capture.start")
+          .then((r) => {
+            if (!r.ok) setCaptureErr(r.error ?? t("capture.failed"));
+          })
+          .catch((err: unknown) => setCaptureErr(`${t("capture.failed")}：${err instanceof Error ? err.message : String(err)}`));
+      }}
+    >
+      <Icon name="camera" size="sm" />
+      {t("capture.trigger")}
+    </button>
+  );
+
   return (
     <div className="composer">
+      {/* 输入框顶部栏（2026-11-20）：左模型+工作区，右截图，两端对齐。
+          以后工具的快捷入口都挂这一行，不再往输入框下方堆。 */}
+      <div className="composer-top">
+        <div className="composer-top-left">
+          <ModelSwitcher threadId={threadId} />
+          {projectLabel && (
+            <span className="composer-proj" title={t("top.projectHint", { dir: projectLabel })}>
+              <Icon name="folder" size="sm" />
+              <span>{projectLabel}</span>
+            </span>
+          )}
+        </div>
+        <div className="composer-top-right">{captureBtn}</div>
+      </div>
       {busy && (
         <div className="dispatch-strip">
           <span className="lbl">{t("composer.inProgress")}</span>
@@ -278,15 +322,15 @@ export function ComposerZone({
 
       {/* 本轮随附条（M1-16）：发送前看得见她将带走的东西，每片可裁剪 */}
       {hasAtt && (
-        <div className="attach-strip" role="list" aria-label="本轮随附">
-          <span className="lbl">本轮随附</span>
+        <div className="attach-strip" role="list" aria-label={t("composer.attach")}>
+          <span className="lbl">{t("composer.attach")}</span>
           {attFiles.map((f) => (
-            <span key={f} className="attach-chip" role="listitem" title={`将携带文件 ${f}`}>
+            <span key={f} className="attach-chip" role="listitem" title={t("composer.carryFile", { name: f })}>
               @{f}
               <button
                 type="button"
                 className="x"
-                aria-label={`移除 ${f}`}
+                aria-label={t("composer.remove", { name: f })}
                 onClick={() => setAttFiles((fs2) => fs2.filter((x) => x !== f))}
               >
                 ×
@@ -294,13 +338,13 @@ export function ComposerZone({
             </span>
           ))}
           {attImages.map((img, i) => (
-            <span key={`${img.name}-${i}`} className="attach-chip img" role="listitem" title={`将携带图片 ${img.name}`}>
+            <span key={`${img.name}-${i}`} className="attach-chip img" role="listitem" title={t("composer.carryImage", { name: img.name })}>
               <img src={img.data} alt={img.name} />
               {img.name}
               <button
                 type="button"
                 className="x"
-                aria-label={`移除 ${img.name}`}
+                aria-label={t("composer.remove", { name: img.name })}
                 onClick={() => setAttImages((imgs) => imgs.filter((_, j) => j !== i))}
               >
                 ×
@@ -310,14 +354,13 @@ export function ComposerZone({
         </div>
       )}
 
-      {/* 输入框上方的用量计：与顶栏同一套口径，点开看「缓存 + token 消耗」明细 */}
-      <div className="composer-usage">
-        <UsageMeter usage={usage} tokensUsed={tokensUsed} side="top" />
-      </div>
+      {/* 用量计只在顶栏出现一次（2026-11-18）。
+          此前输入框上方还挂了同一枚按钮、同一个弹层，上下相距 500px ——
+          同一条信息给两遍，等于两处都不重要。 */}
 
       <div className="composer-row" style={{ position: "relative" }}>
         {mention && mentionItems.length > 0 && (
-          <div className="mention-pop" role="listbox" aria-label="@ 补全">
+          <div className="mention-pop" role="listbox" aria-label={t("composer.mention")}>
             {mentionItems.map((it, i) => (
               <button
                 type="button"
@@ -431,31 +474,16 @@ export function ComposerZone({
         )}
       </div>
 
-      {/* 常驻快捷键提示删掉（2026-11-13）：Ctrl+/ 里有完整清单，天天压在输入框下面
-          "Enter 发送 · Shift+Enter 换行 · @ 提及文件 · 粘贴图片 · Ctrl+K 跳转"是纯噪音。
-          只有真有状态（生成中可排队/插话、截图失败）时才出这一行。 */}
-      <div className={`composer-hint${busy || captureErr || sendErr || sending ? "" : " quiet"}`}>
-        {busy && <span className="mono">生成中可排队或插话</span>}
-        {sending && <span className="mono">发送中…</span>}
-        {sendErr && <span className="capture-err">发送失败：{sendErr}（草稿与随附已保留，可重发）</span>}
-        <button
-          type="button"
-          className="capture-trigger"
-          title={t("capture.composerHint")}
-          onClick={() => {
-            setCaptureErr(null);
-            void window.lynn
-              .rpc("capture.start")
-              .then((r) => {
-                if (!r.ok) setCaptureErr(r.error ?? t("capture.failed"));
-              })
-              .catch((err: unknown) => setCaptureErr(`${t("capture.failed")}：${err instanceof Error ? err.message : String(err)}`));
-          }}
-        >
-          {t("capture.trigger")}
-        </button>
-        {captureErr && <span className="capture-err">{captureErr}</span>}
-      </div>
+      {/* 只有真有状态才出这一行（排队/发送中/失败）；没状态就完全不渲染，
+          不再留一个空 div 占高度——截图按钮已经移到上方顶部栏了。 */}
+      {(busy || sending || sendErr || captureErr) && (
+        <div className="composer-hint">
+          {busy && <span className="mono">{t("composer.canQueue")}</span>}
+          {sending && <span className="mono">{t("composer.sending")}</span>}
+          {sendErr && <span className="capture-err">{t("composer.sendFail", { err: sendErr })}</span>}
+          {captureErr && <span className="capture-err">{captureErr}</span>}
+        </div>
+      )}
     </div>
   );
 }

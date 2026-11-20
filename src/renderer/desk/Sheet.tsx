@@ -287,7 +287,7 @@ export function Sheet({
             <span className="sp-round">第 {job.round ?? 1} 轮</span>
             <span className="sp-state">{job.statusLabel}</span>
             <span className="sp-at mono">{job.at ? fmtTime(job.at) : ""}</span>
-            {job.group === "archived" && <span className="sp-state">已归档</span>}
+            {job.group === "archived" && <span className="sp-state">{t("sheet.archived")}</span>}
           </div>
           {timelineEvents.length > 0 && (
             <ol className="sp-timeline" aria-label={t("sheet.timelineLabel")}>
@@ -329,7 +329,7 @@ export function Sheet({
             )}
             {extraReadRoots.length > 0 && (
               <div className="sp-cell" title={extraReadRoots.join("\n")}>
-                <span className="sp-k">只读授权</span>
+                <span className="sp-k">{t("sheet.readGrants")}</span>
                 <span className="mono">{extraReadRoots.join("、")}</span>
               </div>
             )}
@@ -600,12 +600,13 @@ export function EvidenceView({
 }
 
 export function ArtifactView({ job }: { job: DeskJob }) {
+  const t = useT();
   const a = job.artifact!;
   return (
     <div className="artifact">
       <div className="artifact-h">
         <Icon name="table" size="sm" />
-        <span>产物预览</span>
+        <span>{t("sheet.artifactPreview")}</span>
         <span className="nm">
           <b>{a.name}</b> · {a.section}
         </span>

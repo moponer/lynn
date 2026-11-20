@@ -1,126 +1,208 @@
 /**
- * 图标一律内联 SVG（设计规范：图标内联，不引图标库）。
- * 取自制图室设计稿的 sprite，路径与设计稿逐条对应。
+ * 图标：**lucide-react**（ISC 许可，5232 个图标，本地随包）。
+ *
+ * 2026-11-19 重做：之前那套是照设计稿手抄的 path，线条粗细、圆角、端点风格
+ * 全靠肉眼对齐 —— 16px 下笔画发毛、圆角和直线接不齐。
+ * 现在改用业界事实标准 lucide：统一 24 网格 / stroke 2 / round 端点，
+ * 图标之间笔画密度一致，混排不会一个粗一个细；名字即语义，不用再维护路径表。
+ *
+ * 对外接口不变：<Icon name="users" size="sm" />。
+ * 旧名字通过 NAMES 映射到 lucide 组件，TSX 一行不用改。
  */
+import {
+  Activity, Archive, ArrowLeft, AtSign, Bell, Book, BookOpen, Bot,
+  Box, Boxes, Brain, Camera, Check, ChevronDown, ChevronLeft, ChevronRight,
+  ChevronUp, CircleAlert, CircleCheck, Clock, Copy, Cpu, Download, Eye, File,
+  FileText, Folder, Gauge, Globe, HardDrive, House, Info, Key, Layers, Link,
+  List, Lock, Megaphone, MessageSquare, Minus, Network, Package,
+  Palette, Pencil, Pin, Play, Plug, Plus, RefreshCw, Search, Send, Settings,
+  Shield, Sparkles, Square, Table2, Tag, Target, Terminal, Timer, Trash2,
+  TriangleAlert, Undo2, Upload, Users, Volume2, Wifi, X,
+} from "lucide-react";
 
 /**
- * 图标路径表。
- *
- * 2026-11-18：从 `Record<string, string>` 改成 `as const`。
- *
- * 为什么这一行很关键：`Record<string, string>` 让 `keyof typeof PATHS`
- * 退化成 `string` —— 于是 `IconName` 等于没有任何约束，写 `name="home"`
- * 而表里没有 home 时，TS 不会报错，运行时渲染出一个空 `<g>`。
- * 实测设置页导航的「概览」「模型」两项就是这样丢了图标（空白占位）。
- *
- * 改法：去掉宽泛注解、末尾 `as const`，让 key 保留字面量类型。
- * 现在拼错图标名是**编译期错误**，并且 lint:design 会再兜一层。
+ * 旧名 -> lucide 组件。
+ * 保留这张表是刻意的：TSX 里有 200+ 处 name="users" 这类既有写法，
+ * 一次性改完既没必要也不安全（改错名字不会编译报错，只会画错图标）。
  */
-const PATHS = {
-  bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/><path d="M12 2v2"/>',
-  search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
-  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
-  diff: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M6 9v6M20 6a8 8 0 0 0-8 8"/>',
-  table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/>',
-  term: '<path d="m4 17 6-6-6-6M12 19h8"/>',
-  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18"/>',
-  clip: '<path d="M20 11.5 12.3 19a5 5 0 0 1-7-7l8-8a3.3 3.3 0 0 1 4.7 4.7l-8 8a1.7 1.7 0 0 1-2.4-2.4l7.4-7.4"/>',
-  check: '<path d="m4 12 5.5 5.5L20 7"/>',
-  x: '<path d="M6 6l12 12M18 6 6 18"/>',
-  minimize: '<path d="M5 12h14"/>',
-  maximize: '<rect x="5" y="5" width="14" height="14" rx="1.5"/>',
-  restore: '<rect x="8" y="8" width="11" height="11" rx="1.5"/><path d="M5 16V6a1 1 0 0 1 1-1h10"/>',
-  warn: '<path d="M10.3 3.6 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.6a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/>',
-  chev: '<path d="m6 9 6 6 6-6"/>',
-  send: '<path d="M12 19V5M5 12l7-7 7 7"/>',
-  users: '<path d="M16 20v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 20v-2a4 4 0 0 0-3-3.9"/>',
-  pkg: '<path d="m12 2 9 5v10l-9 5-9-5V7z"/><path d="m3 7 9 5 9-5M12 12v10"/>',
-  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
-  shield: '<path d="M12 2 4 5.5v6c0 5 3.4 9.4 8 10.5 4.6-1.1 8-5.5 8-10.5v-6z"/>',
-  layers: '<path d="m12 2 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5M3 17l9 5 9-5"/>',
-  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/>',
-  plus: '<path d="M12 5v14M5 12h14"/>',
-  eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
-  cube: '<path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5M12 22V12"/>',
-  brain: '<path d="M9 3a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 1 5 3 3 0 0 0 4 3h1V3Z"/><path d="M15 3a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-1 5 3 3 0 0 1-4 3h-1V3Z"/>',
-  archive: '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/>',
-  undo: '<path d="M3 7v6h6"/><path d="M3.5 13a9 9 0 1 0 2.3-6.4L3 9"/>',
-  play: '<path d="M6 4l14 8-14 8z"/>',
-  pen: '<path d="M17 3a2.8 2.8 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5z"/>',
-  target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.4"/>',
-  list: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
-  lock: '<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
-  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
-  pin: '<path d="M12 2a7 7 0 0 0-7 7c0 5 7 13 7 13s7-8 7-13a7 7 0 0 0-7-7z"/><circle cx="12" cy="9" r="2.5"/>',
-  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
-  at: '<circle cx="12" cy="12" r="4"/><path d="M16 8.5v5.5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.5 7.6"/>',
-  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
-  file: '<path d="M6 2h8l6 6v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/><path d="M14 2v6h6"/>',
-  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
-  megaphone: '<path d="M3 11v2l11 4V7L3 11z"/><path d="M14 7v10"/><path d="M17 9a3 3 0 0 1 0 6"/>',
-  gauge: '<path d="M3 13a9 9 0 0 1 18 0"/><path d="M12 13l4-4"/>',
-
-  /* ---- 2026-11-18 补齐：此前 nav 引用了 home / cpu 但表里没有 ---- */
-  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/><path d="M9.5 20v-5.5h5V20"/>',
-  cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/>',
-
-  /* ---- 语义补齐：把"用文字当图标"的地方收回来 ---- */
-  more: '<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>',
-  "chev-right": '<path d="m9 6 6 6-6 6"/>',
-  "chev-left": '<path d="m15 6-6 6 6 6"/>',
-  "chev-up": '<path d="m6 15 6-6 6 6"/>',
-  edit: '<path d="M4 20h4L19.5 8.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M14.5 6.5 17.5 9.5"/>',
-  external: '<path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
-  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/>',
-  refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>',
-  filter: '<path d="M3 5h18l-7 8v6l-4 2v-8z"/>',
-  book: '<path d="M4 5a2 2 0 0 1 2-2h13v18H6a2 2 0 0 1-2-2z"/><path d="M8 3v18"/>',
-  plug: '<path d="M9 3v5M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/>',
-  power: '<path d="M12 3v9"/><path d="M6.5 6.5a8 8 0 1 0 11 0"/>',
-  star: '<path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.2 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.2 5.9-.8z"/>',
-  key: '<circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v3M15 12v2.5"/>',
-  link: '<path d="M10 13.5a4 4 0 0 0 5.7 0l2.8-2.8a4 4 0 0 0-5.7-5.7L11.5 6.3"/><path d="M14 10.5a4 4 0 0 0-5.7 0l-2.8 2.8a4 4 0 0 0 5.7 5.7l1.3-1.3"/>',
-  download: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19h14"/>',
-  upload: '<path d="M12 20V9M7.5 13.5 12 9l4.5 4.5"/><path d="M5 5h14"/>',
-  sort: '<path d="M8 5v14M5 8l3-3 3 3"/><path d="M16 19V5M13 16l3 3 3-3"/>',
+const NAMES = {
+  home: House, overview: House, user: Users, users: Users, team: Users,
+  persona: Users, brain: Brain, memory: Brain, cpu: Cpu, model: Cpu,
+  layers: Layers, capabilities: Layers, clock: Clock, timer: Timer, auto: Clock,
+  shield: Shield, safety: Shield, plug: Plug, im: Plug, pen: Pencil,
+  palette: Palette, look: Palette, folder: Folder, data: Folder, book: Book,
+  bookopen: BookOpen, info: Info, about: Info, settings: Settings, gear: Settings,
+  search: Search, close: X, x: X, plus: Plus, check: Check, trash: Trash2,
+  copy: Copy, send: Send, play: Play, stop: Square, archive: Archive,
+  undo: Undo2, pin: Pin, lock: Lock, at: AtSign, refresh: RefreshCw,
+  download: Download, upload: Upload, eye: Eye, external: Link, filter: List,
+  sort: List, more: List,
+  chev: ChevronDown, "chev-down": ChevronDown, "chev-left": ChevronLeft,
+  "chev-right": ChevronRight, "chev-up": ChevronUp, back: ArrowLeft,
+  file: File, filetext: FileText, text: FileText, list: List, bell: Bell,
+  warn: TriangleAlert, alert: CircleAlert, "check-circle": CircleCheck,
+  target: Target, tag: Tag, cube: Box, boxes: Boxes, globe: Globe,
+  megaphone: Megaphone, msg: MessageSquare, message: MessageSquare,
+  network: Network, bot: Bot, activity: Activity, gauge: Gauge,
+  "hard-drive": HardDrive, server: HardDrive, camera: Camera, volume: Volume2,
+  key: Key, wifi: Wifi, sparkles: Sparkles,
+  /* 窗口控制：Windows 惯例字形（横线 / 方框 / 叠框 / ×）。
+     2026-11-19：原来错用了 Minimize2/Maximize2（对角双箭头），那是"全屏"语义，
+     放到标题栏里等于把 Windows 用户最熟的三颗按钮画成了别的东西。 */
+  minimize: Minus, maximize: Square, winmin: Minus, winmax: Square, winrestore: Copy,
+  restore: Copy,
+  pkg: Package, clip: Link, term: Terminal, table: Table2,
+  diff: FileText,
 } as const;
 
-/**
- * 图标名：从 PATHS 的字面量键派生（不是 string）。
- * 拼错名字 → 编译期报错，而不是渲染出一个空 <g>。
- */
-export type IconName = keyof typeof PATHS;
-
-/**
- * 尺寸档：五档，与 tokens.css 的 --ic-* 一一对应。
- *
- * 2026-11-18 之前只有 sm / lg 两档，另有 12/13/14 的局部 CSS 覆盖，
- * 同一个 24 网格图标出现在 5 个互不相关的尺寸上。
- */
+export type IconName = keyof typeof NAMES;
 export type IconSize = "xs" | "sm" | "md" | "lg" | "xl";
 
+/** 插件图标覆盖（L0 声明式）：只替换字形，不改尺寸与描边 */
+let overrideIcons: Record<string, string> = {};
+export function applyPluginIcons(icons?: Record<string, string> | null): void {
+  overrideIcons = icons && typeof icons === "object" ? icons : {};
+}
+
 /**
- * 内联 SVG 图标。
- *
- * 两条不可变的约束：
- *  1) **内联**，不引图标库（离线可用是硬约束）；
- *  2) `aria-hidden`：图标永远是装饰，语义由外层按钮/文字的 aria-label 承担。
- *     纯图标按钮必须自带 aria-label（lint:design 会拦）。
+ * 图标。lucide 默认 stroke 2；尺寸由 CSS 类（.ic.xs/sm/md/lg/xl）控制，
+ * 所以图标与文字基线在同一套节奏上。aria-hidden：图标永远是装饰。
  */
 export function Icon({
-  name,
-  size,
-  className,
+  name, size, className, strokeWidth = 2,
 }: {
   name: IconName;
   size?: IconSize;
-  /** 额外的类名（例如需要旋转的箭头） */
   className?: string;
+  /** 极小尺寸可传 1.75 让笔画不那么"糊" */
+  strokeWidth?: number;
 }) {
+  const Comp = NAMES[name];
+  if (!Comp) return null;
   const cls = ["ic", size && size !== "md" ? size : "", className ?? ""].filter(Boolean).join(" ");
+  // "还原"要用叠框（两个错开的方框），lucide 没有完全对应的，自绘一个最准。
+  // copy 是"两张纸"，比例不对；这里画 24 网格里的标准还原符号。
+  if (name === "restore") {
+    return (
+      <svg className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        strokeWidth={strokeWidth} strokeLinecap="square" strokeLinejoin="miter"
+        aria-hidden="true" focusable="false">
+        <rect x="8" y="8" width="12" height="12" rx="1" />
+        <path d="M16 5H5v11" />
+      </svg>
+    );
+  }
+  const markup = overrideIcons[name];
+  if (markup) {
+    return (
+      <svg className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round"
+        aria-hidden="true" focusable="false">
+        <g dangerouslySetInnerHTML={{ __html: markup }} />
+      </svg>
+    );
+  }
+  return <Comp className={cls} strokeWidth={strokeWidth} aria-hidden="true" focusable="false" />;
+}
+
+/** 全部合法图标名 */
+export function iconNames(): IconName[] {
+  return Object.keys(NAMES) as IconName[];
+}
+
+/**
+ * 彩色实底图标块（2026-11-19 按用户要求加）：
+ * **实心色块 + 白色字形**，像文件图标那样一眼分类。
+ *
+ * 为什么单独一个组件而不是给 Icon 加参数：
+ *  · 它有自己的盒模型（方块 + 圆角 + 内边距），Icon 只负责字形；
+ *  · 色调按"语义域"给（人=青、模型=蓝、权限=朱砂…），不是随意上色。
+ *
+ * 用法：<IconTile name="users" tone="teal" /> 或显式 size={28}。
+ */
+export type IconTone = "teal" | "blue" | "violet" | "amber" | "rose" | "green" | "slate" | "orange";
+
+/** 8 个色调：饱和度统一压低一档，深色界面上也不会发光。 */
+const TONES: Record<IconTone, string> = {
+  teal:   "#2F8A78",
+  blue:   "#3B76C9",
+  violet: "#7669CF",
+  amber:  "#B98425",
+  rose:   "#C2544C",
+  green:  "#3E9B5F",
+  slate:  "#61717F",
+  orange: "#C67A33",
+};
+
+export function IconTile({
+  name,
+  tone = "slate",
+  size = 24,
+  radius,
+}: {
+  name: IconName;
+  tone?: IconTone;
+  /** 方块边长；内部字形自动取 58% */
+  size?: number;
+  /** 圆角；默认取边长的 26%（与文件图标一致） */
+  radius?: number;
+}) {
+  const Comp = NAMES[name];
+  if (!Comp) return null;
+  const glyph = Math.max(10, Math.round(size * 0.58));
   return (
-    <svg className={cls} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      <g dangerouslySetInnerHTML={{ __html: PATHS[name] }} />
-    </svg>
+    <span
+      className="icon-tile"
+      style={{
+        width: size,
+        height: size,
+        borderRadius: radius ?? Math.round(size * 0.26),
+        background: TONES[tone],
+        color: "#fff",
+        display: "inline-grid",
+        placeItems: "center",
+        flex: "none",
+      }}
+      aria-hidden="true"
+    >
+      <Comp size={glyph} strokeWidth={2.2} />
+    </span>
   );
 }
+
+/** 语义域 → 色调。设置页/值台/控制台共用这一张表，保证同一概念的图标同色。 */
+export const TONE_OF: Record<IconName, IconTone> = {
+  /* 她本人 */
+  home: "slate", overview: "slate",
+  user: "teal", users: "teal", team: "teal", persona: "teal",
+  brain: "violet", memory: "violet",
+  /* 干活能力 */
+  cpu: "blue", model: "blue",
+  layers: "blue", capabilities: "blue",
+  clock: "amber", timer: "amber", auto: "amber",
+  /* 权限与扩展 */
+  shield: "rose", safety: "rose",
+  plug: "green", im: "green",
+  pen: "violet", palette: "violet", look: "violet",
+  folder: "amber", data: "amber",
+  book: "slate", bookopen: "slate", info: "slate", about: "slate",
+  settings: "slate", gear: "slate",
+  /* 动作类：中性 */
+  search: "slate", close: "slate", x: "slate", plus: "green", check: "green",
+  trash: "rose", copy: "slate", send: "blue", play: "green", stop: "rose",
+  archive: "slate", undo: "amber", pin: "amber", lock: "rose", at: "blue",
+  refresh: "slate", download: "slate", upload: "slate", eye: "slate",
+  external: "blue", filter: "slate", sort: "slate", more: "slate",
+  chev: "slate", "chev-down": "slate", "chev-left": "slate", "chev-right": "slate",
+  "chev-up": "slate", back: "slate",
+  file: "slate", filetext: "slate", text: "slate", list: "slate",
+  bell: "amber", warn: "amber", alert: "amber", "check-circle": "green",
+  target: "blue", tag: "slate", cube: "blue", boxes: "blue", globe: "blue",
+  megaphone: "orange", msg: "green", message: "green", network: "blue",
+  bot: "violet", activity: "amber", gauge: "amber", "hard-drive": "slate",
+  server: "slate", camera: "slate", volume: "slate", key: "rose",
+  wifi: "green", sparkles: "violet", minimize: "slate", maximize: "slate",
+  restore: "slate", winmin: "slate", winmax: "slate", winrestore: "slate",
+  pkg: "blue", clip: "slate", term: "slate", table: "slate",
+  diff: "slate",
+};

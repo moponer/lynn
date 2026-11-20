@@ -1,0 +1,103 @@
+<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<title>资源清理工作台</title>
+<style>
+:root{--ink:#37352F;--ink-3:#63625E;--ink-4:#8A8884;--bg:#F7F7F5;--sheet:#FFFFFF;--rule:#E9E9E7;--ok:#0F7B6C;--warn:#CB912F;--danger:#D44C47}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font:13px/1.6 "Microsoft YaHei","PingFang SC",system-ui,sans-serif}
+body{padding:20px;overflow:auto;height:100%;box-sizing:border-box}
+h2{font-size:16px;margin:0 0 14px}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+button{font:inherit;padding:6px 12px;border:0;border-radius:6px;background:#fff;color:var(--ink);box-shadow:inset 0 0 0 1px var(--rule);cursor:pointer}
+button:hover{background:var(--bg)}
+button.p{background:var(--ok);color:#fff;font-weight:600}
+button.d{color:var(--danger)}
+.summary{display:flex;gap:18px;flex-wrap:wrap;padding:12px 14px;background:var(--sheet);border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05);margin-bottom:14px}
+.summary b{display:block;font-size:18px;font-variant-numeric:tabular-nums}
+.summary span{font-size:12px;color:var(--ink-3)}
+table{width:100%;border-collapse:collapse;background:var(--sheet);border-radius:8px;overflow:hidden}
+th,td{text-align:left;padding:8px 10px;font-size:12px;border-bottom:1px solid var(--rule)}
+th{color:var(--ink-3);font-weight:500}
+td.n{text-align:right;font-variant-numeric:tabular-nums}
+.note{margin-top:12px;font-size:12px;color:var(--ink-3);white-space:pre-wrap}
+.disabled-banner{display:none;margin:0 0 12px;padding:12px 14px;border-radius:8px;background:var(--warn-bg,rgba(203,145,47,.12));border:1px solid var(--warn, #CB912F)}
+.disabled-banner.show{display:block}
+.disabled-banner b{display:block;font-size:13px;color:var(--ink);margin-bottom:4px}
+.disabled-banner p{margin:0 0 8px;font-size:12px;color:var(--ink-3);line-height:1.5}
+.disabled-banner button{padding:6px 12px;border:0;border-radius:6px;background:var(--warn,#CB912F);color:#fff;font:inherit;font-size:12px;font-weight:600;cursor:pointer}
+.err{color:var(--danger)}
+.busy{opacity:.55;pointer-events:none}
+</style></head><body>
+<h2>资源清理</h2>
+<div class="disabled-banner" id="disabledBanner">
+  <b>清理工具还没启用</b>
+  <p id="disabledMsg">这个工作台需要配套的清理工具才能扫描和执行。启用后回来点「扫描占用」即可。</p>
+  <button type="button" id="btnEnable">去启用 →</button>
+</div>
+<div class="toolbar">
+<button id="scan" class="p">扫描占用</button>
+<button id="dry">清理预览</button>
+<button id="clean" class="d">执行清理</button>
+<button id="report">进程资源</button>
+</div>
+<div class="summary" id="sum"></div>
+<table><thead><tr><th>类别</th><th>占用</th><th>可清理</th><th>文件数</th></tr></thead><tbody id="rows"></tbody></table>
+<div class="note" id="note">点「扫描占用」开始；删除前务必先看「清理预览」。</div>
+<script>
+(function(){
+  const send=(action,extra)=>{
+    const id=Math.random().toString(36).slice(2);
+    parent.postMessage(Object.assign({lynn:true,type:"action",plugin:"lynn.core.junk-cleaner.ui",action:action,requestId:id},extra||{}),"*");
+    document.body.classList.add("busy");
+    window.__pending=id;
+  };
+  const fmt=(n)=>{if(!n)return "0 B";if(n<1024)return n+" B";if(n<1048576)return (n/1024).toFixed(1)+" KB";if(n<1073741824)return (n/1048576).toFixed(1)+" MB";return (n/1073741824).toFixed(2)+" GB"};
+  const note=(t,bad)=>{const n=document.getElementById("note");n.textContent=t;n.className="note"+(bad?" err":"")};
+  function renderScan(s){
+    const sum=document.getElementById("sum"),rows=document.getElementById("rows");
+    sum.innerHTML="";rows.innerHTML="";
+    if(!s){note("没有扫描结果",true);return}
+    [["总占用",fmt(s.totalBytes)],["可清理",fmt((s.categories||[]).reduce((a,c)=>a+(c.cleanableBytes||0),0))],["文件数",String(s.totalFiles||0)]].forEach(function(x){
+      const d=document.createElement("div");d.innerHTML="<b>"+x[1]+"</b><span>"+x[0]+"</span>";sum.appendChild(d);
+    });
+    (s.categories||[]).forEach(function(c){
+      if(!c.totalBytes&&!c.cleanableBytes)return;
+      const tr=document.createElement("tr");
+      tr.innerHTML="<td>"+c.label+"</td><td class=n>"+fmt(c.totalBytes)+"</td><td class=n>"+fmt(c.cleanableBytes)+"</td><td class=n>"+c.fileCount+"</td>";
+      rows.appendChild(tr);
+    });
+    note("扫描时间："+(s.at?new Date(s.at).toLocaleString():"未知"));
+  }
+  document.getElementById("btnEnable").onclick=function(){
+    parent.postMessage({lynn:true,type:"openSettings",plugin:"lynn.core.junk-cleaner.ui"},"*");
+  };
+  function showDisabled(msg){
+    var b=document.getElementById("disabledBanner");
+    if(msg) document.getElementById("disabledMsg").textContent=msg;
+    b.classList.add("show");
+  }
+  function hideDisabled(){document.getElementById("disabledBanner").classList.remove("show")}
+  addEventListener("message",function(e){
+    const d=e.data||{};if(d.lynn!==true)return;
+    if(d.type==="init"){
+      if(d.theme){const r=document.documentElement;Object.keys(d.theme).forEach(function(k){if(typeof d.theme[k]==="string")r.style.setProperty("--"+k,d.theme[k])})}
+      hideDisabled();send("scan");return;
+    }
+    if(d.type==="action-result"){
+      document.body.classList.remove("busy");
+      if(!d.ok){
+        if(d.errorCode==="tool_disabled"){showDisabled(d.error||undefined);note("");return}
+        note("失败："+(d.error||"未知原因"),true);return
+      }
+      hideDisabled();
+      const v=d.value||{};
+      if(v.ok===false){note("失败："+(v.error||"未知原因"),true);return}
+      if(v.categories||v.totalBytes!==undefined){renderScan(v);return}
+      if(v.note){note(v.note);return}
+      note(JSON.stringify(v));
+    }
+  });
+  document.getElementById("scan").onclick=function(){send("scan")};
+  document.getElementById("dry").onclick=function(){send("dryRun")};
+  document.getElementById("clean").onclick=function(){if(!confirm("确定执行清理？这会删除标记可清理的文件。"))return;send("clean")};
+  document.getElementById("report").onclick=function(){send("report")};
+})();
+</script></body></html>

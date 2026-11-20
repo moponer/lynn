@@ -9,7 +9,7 @@ import { useUiPlugins } from "../desk/ui-host";
 // import { AvatarStage } from "../desk/AvatarStage";
 import { endpointRiskLevel } from "../../shared/endpoint-risk";
 import type { AvatarState } from "../../shared/avatar";
-import { AMBIENT_MODE_LABEL, type AmbientMode } from "../../shared/ambient";
+import type { AmbientMode } from "../../shared/ambient";
 import { AVATARS, avatarById, avatarFor } from "../../shared/avatars";
 import { MemberAvatar } from "../desk/MemberAvatar";
 import { PerfPanel } from "./PerfPanel";
@@ -20,7 +20,8 @@ import { askConfirm } from "./ConfirmCard";
 import { CapabilityCenter } from "./CapabilityCenter";
 import { useT } from "../i18n";
 import type { I18nKey } from "../../shared/i18n-strings";
-import { Icon, type IconName } from "./Icon";
+import { Icon, type IconName , IconTile, TONE_OF} from "./Icon";
+import { VendorBadge } from "./VendorBadge";
 
 // 桌宠/形象暂时停用（2026-11-15）：气泡文案随预览一起注释。
 // const BUBBLE: Record<AvatarState, string> = {
@@ -108,6 +109,9 @@ export function SettingsModal({
   voiceMaxChars,
   voiceWhenHidden,
   voiceProxy,
+  wallpaper = "",
+  wallpaperStrength = 60,
+  wallpaperLayers,
   project,
   usage,
   onPrefs,
@@ -145,6 +149,11 @@ export function SettingsModal({
   voiceMaxChars: number;
   voiceWhenHidden: boolean;
   voiceProxy: string;
+  /** 桌面壁纸路径（空 = 不用）；只存路径，图片由 Wallpaper 组件读 */
+  wallpaper?: string;
+  /** 壁纸旧版整体强度 */
+  wallpaperStrength?: number;
+  wallpaperLayers?: { rail?: number; center?: number; card?: number; blur?: number };
   project?: { root: string; trusted: boolean; hasMcp: boolean; gated?: { mcp: boolean; skills: boolean } };
   usage: UsageView;
   onPrefs: (p: {
@@ -160,6 +169,9 @@ export function SettingsModal({
     voiceMaxChars?: number;
     voiceWhenHidden?: boolean;
     voiceProxy?: string;
+    wallpaper?: string;
+    wallpaperStrength?: number;
+    wallpaperLayers?: { rail?: number; center?: number; card?: number; blur?: number };
   }) => void;
   onTheme: (id: ThemeId, mode: ThemeMode) => void;
   onAvatar: (on: boolean) => void;
@@ -431,12 +443,16 @@ export function SettingsModal({
           const delta = before ? v.chars - before.chars : 0;
           const dayShift = i === 0 || !sameDay(v.savedAt, rows[i - 1].savedAt);
           return (
-            <div className="sf-row ver-row" key={v.id}>
-              <span className="ver-when mono">{dayShift ? fmtTime(v.savedAt) : clock(v.savedAt)}</span>
-              <span className="ver-delta">{delta > 0 ? `+${delta}` : delta < 0 ? `${delta}` : "±0"}</span>
-              <span className="ver-chars">{t("persona.chars", { n: v.chars })}</span>
-              {i === 0 && <span className="ver-tag">{t("persona.verLatest")}</span>}
-              <button type="button" className="sf-btn ver-act" onClick={() => onRollback(v.id)}>
+            <div className="ver-item" key={v.id}>
+              <div className="ver-main">
+                <div className="ver-line1">
+                  <span className="ver-when mono">{dayShift ? fmtTime(v.savedAt) : clock(v.savedAt)}</span>
+                  <span className="ver-delta">{delta > 0 ? `+${delta}` : delta < 0 ? `${delta}` : "±0"}</span>
+                  {i === 0 && <span className="badge badge-info">{t("persona.verLatest")}</span>}
+                </div>
+                <div className="ver-line2">{t("persona.chars", { n: v.chars })}</div>
+              </div>
+              <button type="button" className="sf-btn btn-sm ver-act" onClick={() => onRollback(v.id)}>
                 {t("persona.rollback")}
               </button>
             </div>
@@ -527,7 +543,7 @@ export function SettingsModal({
 
   /** 语音播报（2026-11-13）：音色清单由主进程给，读不到就只留默认音色 + 自定义输入 */
   const [voiceOptions, setVoiceOptions] = useState<{ id: string; label: string; locale: string }[]>([
-    { id: "zh-CN-XiaoxiaoNeural", label: "晓晓 · 温柔女声", locale: "zh-CN" },
+    { id: "zh-CN-XiaoxiaoNeural", label: t("voice.defaultLabel"), locale: "zh-CN" },
   ]);
   const [customVoiceId, setCustomVoiceId] = useState("");
   const [proxyDraft, setProxyDraft] = useState(voiceProxy);
@@ -814,7 +830,7 @@ export function SettingsModal({
         canEncrypt: r.canEncrypt !== false,
       });
     } catch (err) {
-      setResult({ ok: false, text: `读取模型列表失败：${err instanceof Error ? err.message : String(err)}` });
+      setResult({ ok: false, text: t("model.errListFail", { err: err instanceof Error ? err.message : String(err) }) });
     }
   };
 
@@ -863,20 +879,20 @@ export function SettingsModal({
 
   const save = async () => {
     if (!provider.trim() || !baseUrl.trim() || !model.trim()) {
-      setResult({ ok: false, text: "服务商、Base URL、模型都要填。" });
+      setResult({ ok: false, text: t("model.errRequired") });
       return;
     }
     const isEdit = !!editingId && editingId !== "new";
     const target = isEdit ? models.find((m) => m.id === editingId) : undefined;
     if (!apiKey.trim() && !isEdit) {
-      setResult({ ok: false, text: "新增模型必须填写这个端点的 API Key。" });
+      setResult({ ok: false, text: t("model.errNeedKey") });
       return;
     }
     // 换端点还留空 Key = 把旧服务商的 Key 发到新端点（实机 401 Invalid token 的根因）
     const sameEndpoint =
       !!target && target.baseUrl.replace(/\/+$/, "").toLowerCase() === baseUrl.trim().replace(/\/+$/, "").toLowerCase();
     if (!apiKey.trim() && target && !sameEndpoint) {
-      setResult({ ok: false, text: "换了 Base URL，请重新填写这个端点的 API Key（旧 Key 不会带到新服务商）。" });
+      setResult({ ok: false, text: t("model.errKeyEndpointChanged") });
       return;
     }
     const risk = endpointRiskLevel(baseUrl);
@@ -893,7 +909,7 @@ export function SettingsModal({
     }
     // 审计 #9：safeStorage 不可用时，明文落盘必须显式确认（内核同样会拦，这里先给友好提示）
     if (apiKey.trim() && !modelMeta.canEncrypt && !plaintextAck) {
-      setResult({ ok: false, text: "本机不支持安全加密存储（系统密钥环不可用），API Key 将以明文写入磁盘。请先勾选「明文存储，我知晓风险」。" });
+      setResult({ ok: false, text: t("model.errPlaintext") });
       return;
     }
     setBusy("save");
@@ -918,6 +934,7 @@ export function SettingsModal({
       setApiKey("");
       setRiskAck(false);
       await refreshModels();
+      window.dispatchEvent(new Event("lynn:models"));
       onSaved();
     } catch (err) {
       setResult({ ok: false, text: err instanceof Error ? err.message : String(err) });
@@ -933,7 +950,7 @@ export function SettingsModal({
     const ack = override?.riskAccepted ?? riskAck;
     const id = override?.editingId ?? editingId;
     if (!url) {
-      setResult({ ok: false, text: "先填 Base URL。" });
+      setResult({ ok: false, text: t("model.errNeedUrl") });
       return;
     }
     const risk = endpointRiskLevel(url);
@@ -966,7 +983,7 @@ export function SettingsModal({
         models: r.models.map((m) => ({ id: m.id, ownedBy: m.ownedBy })),
         selected: new Set(r.models.map((m) => m.id)),
       });
-      setResult({ ok: true, text: `发现 ${r.models.length} 个模型，耗时 ${r.latencyMs}ms` });
+      setResult({ ok: true, text: t("model.discovered", { n: r.models.length, ms: r.latencyMs }) });
     } catch (err) {
       setDiscover({
         open: true,
@@ -991,7 +1008,7 @@ export function SettingsModal({
     setDiscover({ open: false, busy: false, models: [], selected: new Set() });
     setResult(null);
     if (!gwRiskAck) {
-      setResult({ ok: false, text: "本地/局域网网关可能复用第三方免费额度或记录 prompt；先勾选上面的风险确认。" });
+      setResult({ ok: false, text: t("model.errGwRisk") });
       return;
     }
     if (g.needsKey) {
@@ -1001,7 +1018,7 @@ export function SettingsModal({
       }
       setResult({
         ok: false,
-        text: `端点已自动填入。把 ${g.name} 的本地 Key 粘到下方 API Key，再点一次「连接」就会自动发现模型（lynn 不读取其它应用的凭据文件）。`,
+        text: t("model.gwFilled", { name: g.name }),
       });
       setTimeout(() => apiKeyRef.current?.focus(), 80);
       return;
@@ -1012,21 +1029,21 @@ export function SettingsModal({
   const importDiscovered = async () => {
     const picked = discover.models.filter((m) => discover.selected.has(m.id));
     if (!picked.length) {
-      setResult({ ok: false, text: "先选至少一个模型。" });
+      setResult({ ok: false, text: t("model.errPickOne") });
       return;
     }
     if (!apiKey.trim()) {
-      setResult({ ok: false, text: "批量导入需要重新输入这个端点的 API Key（Key 不会跨条目复用）。" });
+      setResult({ ok: false, text: t("model.errBatchKey") });
       return;
     }
     const risk = endpointRiskLevel(baseUrl);
     if (risk !== "remote" && !riskAck) {
-      setResult({ ok: false, text: "本机/非 HTTPS 端点批量导入前要先勾选风险确认。" });
+      setResult({ ok: false, text: t("model.errBatchRisk") });
       return;
     }
     // 审计 #9：批量导入同样受明文确认约束
     if (apiKey.trim() && !modelMeta.canEncrypt && !plaintextAck) {
-      setResult({ ok: false, text: "本机不支持安全加密存储（系统密钥环不可用），API Key 将以明文写入磁盘。请先勾选「明文存储，我知晓风险」。" });
+      setResult({ ok: false, text: t("model.errPlaintext") });
       return;
     }
     setBusy("save");
@@ -1051,12 +1068,12 @@ export function SettingsModal({
           ...(plaintextAck ? { plaintextOk: true } : {}),
         });
         if (!r.ok) {
-          setResult({ ok: false, text: `导入 ${m.id} 失败：${r.error}` });
+          setResult({ ok: false, text: t("model.errImport", { id: m.id, err: r.error }) });
           return;
         }
         n += 1;
       }
-      setResult({ ok: true, text: `已导入 ${n} 个模型；新对话默认仍是原来那条。` });
+      setResult({ ok: true, text: t("model.imported", { n }) });
       setDiscover({ open: false, busy: false, models: [], selected: new Set() });
       setEditingId(null);
       setApiKey("");
@@ -1071,17 +1088,17 @@ export function SettingsModal({
   };
 
   const checkModelHealth = async (m: ModelEntryView) => {
-    setHealth((h) => ({ ...h, [m.id]: { state: "checking", text: "检测中…" } }));
+    setHealth((h) => ({ ...h, [m.id]: { state: "checking", text: t("model.checking") } }));
     try {
       const r = await window.lynn.rpc("model.health", { id: m.id });
       setHealth((h) => ({
         ...h,
         [m.id]: r.ok
-          ? { state: "ok", text: `正常 ${r.latencyMs}ms${r.modelCount ? ` · ${r.modelCount} 模型` : ""}` }
-          : { state: "bad", text: `失败：${r.error}` },
+          ? { state: "ok", text: t("model.healthOk", { ms: r.latencyMs, models: r.modelCount ?? 0 }) }
+          : { state: "bad", text: t("model.healthBad", { err: r.error }) },
       }));
     } catch (err) {
-      setHealth((h) => ({ ...h, [m.id]: { state: "bad", text: `失败：${err instanceof Error ? err.message : String(err)}` } }));
+      setHealth((h) => ({ ...h, [m.id]: { state: "bad", text: t("model.healthBad", { err: err instanceof Error ? err.message : String(err) }) } }));
     }
   };
 
@@ -1095,7 +1112,7 @@ export function SettingsModal({
         apiKey: apiKey.trim(),
         model: model.trim(),
       });
-      setResult(r.ok ? { ok: true, text: `连通正常，延迟 ${r.latencyMs}ms` } : { ok: false, text: r.error });
+      setResult(r.ok ? { ok: true, text: t("model.connOk", { ms: r.latencyMs }) } : { ok: false, text: r.error });
     } catch (err) {
       setResult({ ok: false, text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -1107,7 +1124,7 @@ export function SettingsModal({
     if (
       action === "remove" &&
       !(await askConfirm({
-        title: "删除这条模型配置？",
+        title: t("model.confirmRemove"),
         body: "本机保存的 Key 也会一起移除；之后的对话不能再选它。",
         note: "删除后不可恢复。",
         confirmLabel: "删除",
@@ -1130,6 +1147,8 @@ export function SettingsModal({
           : id ? "已设为当前对话专用模型；下一条消息生效。" : "当前对话已改回跟随全局默认。";
       setResult({ ok: true, text });
       await refreshModels();
+      // 顶栏模型芯片跟着变（设置页与对话界面共用同一个 model.list 口径）
+      window.dispatchEvent(new Event("lynn:models"));
       onSaved();
     } catch (err) {
       setResult({ ok: false, text: err instanceof Error ? err.message : String(err) });
@@ -1265,7 +1284,6 @@ export function SettingsModal({
       return (
         <div className="sf-pane">
           <h3>{t("auto.title")}</h3>
-          <p className="sf-lede">{t("auto.lede")}</p>
           {/* 自动化已并入能力中心：这里是新建表单页，给一个回去的路（导航里不再单列这一页） */}
           <div className="sf-actions">
             <button
@@ -1285,7 +1303,8 @@ export function SettingsModal({
           {rows.length > 0 && (
             <div className="sf-group">
               <div className="sf-group-head">
-                <b>{t("auto.listTitle")}</b>
+<IconTile name="clock" tone={TONE_OF.clock} size={24} />
+<b>{t("auto.listTitle")}</b>
                 <small>{t("auto.listHint")}</small>
               </div>
               <div className="sf-list">
@@ -1324,7 +1343,8 @@ export function SettingsModal({
 
           <div className="sf-group">
             <div className="sf-group-head">
-              <b>{t("auto.add")}</b>
+<IconTile name="clock" tone={TONE_OF.clock} size={24} />
+<b>{t("auto.add")}</b>
               <small>{t("auto.addHint")}</small>
             </div>
             <label className="sf-field">
@@ -1380,7 +1400,6 @@ export function SettingsModal({
       return (
         <div className="sf-pane">
           <h3>{t("team.title")}</h3>
-          <p className="sf-lede">{t("team.lede")}</p>
           {teamMsg && <div className={`sf-result ${bad ? "bad" : "ok"}`}>{teamMsg}</div>}
           {teamStale && (
             <div className="sf-actions">
@@ -1392,6 +1411,7 @@ export function SettingsModal({
           {teams === null && <p className="sf-empty">{t("team.loading")}</p>}
           {teams !== null && list.length === 0 && <p className="sf-empty">{t("team.empty")}</p>}
 
+          <div className="team-list">
           {list.map((tm) => (
             <div className="sf-group team-block" key={tm.id}>
               <div className="team-h">
@@ -1422,6 +1442,8 @@ export function SettingsModal({
 
               {tm.members.length === 0 && <p className="sf-empty">{t("team.noMembers")}</p>}
 
+              {/* 成员卡自动组合：auto-fill 自适应列，卡片等高起排，不再有"某列下方空一大块" */}
+              <div className="team-members">
               {tm.members.map((m) => {
                 const editing = editingMember && editingMember.teamId === tm.id && editingMember.name === m.name;
                 if (editing && editingMember) {
@@ -1474,7 +1496,7 @@ export function SettingsModal({
                       <button
                         type="button"
                         className="team-av-btn"
-                        title="换头像底色"
+                        title={t("team.avatarPick")}
                         disabled={teamBusy || tm.status !== "active"}
                         onClick={() => setAvatarPick(avatarPick === avKey ? null : avKey)}
                       >
@@ -1538,8 +1560,10 @@ export function SettingsModal({
                   </div>
                 );
               })}
+              </div>
             </div>
           ))}
+          </div>
         </div>
       );
     }
@@ -1551,7 +1575,6 @@ export function SettingsModal({
       return (
         <div className="sf-pane">
           <h3>{t("model.title")}</h3>
-          <p className="sf-lede">{t("model.lede")}</p>
           <div className="sf-hint">
             当前对话「{modelMeta.threadTitle}」使用：<b>{active?.label ?? "未配置模型"}</b>
             （{modelMeta.threadModelId ? "本对话指定" : "跟随全局默认"}）
@@ -1559,8 +1582,9 @@ export function SettingsModal({
 
           <div className="sf-group">
             <div className="sf-group-head">
-              <b>本地 / 免费模型</b>
-              <small>只探测本机端口，不自动启动第三方进程；点「连接」自动填端点并拉模型列表</small>
+<IconTile name="cpu" tone={TONE_OF.cpu} size={24} />
+<b>{t("model.gwSection")}</b>
+              <small>{t("model.gwSectionHint")}</small>
             </div>
             <label className="check-row">
               <input type="checkbox" checked={gwRiskAck} onChange={(e) => setGwRiskAck(e.target.checked)} />
@@ -1602,20 +1626,24 @@ export function SettingsModal({
                 </div>
               ))}
             </div>
-            {gwBusy && <p className="sf-hint">正在探测本机常见端口（127.0.0.1），不会发外网请求。</p>}
+            {gwBusy && <p className="sf-hint">{t("model.gwProbing")}</p>}
           </div>
 
+          {/* Notion 的 database + side peek：编辑时列表收窄，编辑面板贴右 */}
+          <div className="sf-stack">
           <div className="sf-group">
             <div className="sf-group-head">
-              <b>{t("model.libTitle")}</b>
+<IconTile name="cpu" tone={TONE_OF.cpu} size={24} />
+<b>{t("model.libTitle")}</b>
               <small>{t("model.libHint")}</small>
             </div>
             {models.length === 0 ? (
-              <p className="sf-empty">还没有配置模型。点「新增模型」填一条；每条的 Key 都单独加密存本机。</p>
+              <p className="sf-empty">{t("model.libEmpty")}</p>
             ) : (
               <div className="sf-list">
                 {models.map((m) => (
                   <div className="sf-row" key={m.id}>
+                    <VendorBadge provider={m.provider} label={m.label} baseUrl={m.baseUrl} size={24} />
                     <div className="sf-row-main">
                       <b>{m.label}</b>
                       <small className="mono">{m.provider} · {m.model}</small>
@@ -1684,13 +1712,14 @@ export function SettingsModal({
                       setResult(null);
                     }}
                   >
+                    <VendorBadge label={p.name} baseUrl={p.baseUrl} size={16} />
                     {p.name}
                   </button>
                 ))}
               </div>
               <div className="sf-grid2">
                 <label className="sf-field">
-                  <span className="sf-label">名称（自己认得就行）</span>
+                  <span className="sf-label">{t("model.labelField")}</span>
                   <input className="sf-input" value={label} placeholder={provider || "我的模型"} onChange={(e) => setLabel(e.target.value)} />
                 </label>
                 <label className="sf-field">
@@ -1754,7 +1783,7 @@ export function SettingsModal({
                   onClick={() => void runDiscover()}
                   disabled={busy !== "" || !baseUrl.trim() || (riskNeedsAck && !riskAck)}
                 >
-                  {discover.busy ? "发现中…" : "发现模型"}
+                  {discover.busy ? t("model.discovering") : t("model.discover")}
                 </button>
                 <button
                   type="button"
@@ -1767,17 +1796,19 @@ export function SettingsModal({
                 <button type="button" className="sf-btn primary" onClick={() => void save()} disabled={busy !== ""}>
                   {busy === "save" ? t("model.saving") : t("common.save")}
                 </button>
-                <button type="button" className="sf-btn" onClick={cancelEdit} disabled={busy !== ""}>取消</button>
+                <button type="button" className="sf-btn" onClick={cancelEdit} disabled={busy !== ""}>{t("common.cancel")}</button>
               </div>
             </div>
           )}
+          </div>
           {discover.open && (
             <div className="sf-group">
               <div className="sf-group-head">
-                <b>发现模型</b>
-                <small>GET /v1/models，不消耗 token；勾选后批量导入，Key 只加密存本机</small>
+<IconTile name="cpu" tone={TONE_OF.cpu} size={24} />
+<b>{t("model.discover")}</b>
+                <small>{t("model.discoverHint")}</small>
               </div>
-              {discover.busy && <p className="sf-empty">正在读取模型列表…</p>}
+              {discover.busy && <p className="sf-empty">{t("model.readingModels")}</p>}
               {discover.error && (
                 <p className="sf-hint" style={{ color: "var(--red)", margin: "4px 0" }}>
                   {discover.error}
@@ -1861,15 +1892,14 @@ export function SettingsModal({
       return (
         <div className="sf-pane">
           <h3>{t("memory.title")}</h3>
-          <p className="sf-lede">{t("memory.lede")}</p>
           {memText === null ? (
             <p className="sf-empty">{memMsg || t("persona.loading")}</p>
           ) : (
-            <>
+            <div className="sf-stack">
               <div className="sf-group">
                 <div className="sf-group-head">
-                  <b>{t("memory.editTitle")}</b>
-                  <small>{t("memory.hint")}</small>
+<IconTile name="brain" tone={TONE_OF.brain} size={24} />
+<b>{t("memory.editTitle")}</b>
                 </div>
                 <div className="sf-inline">
                   <button type="button" className={`sf-btn${memKind === "memory" ? " primary" : ""}`} onClick={() => switchMemKind("memory")}>
@@ -1907,13 +1937,13 @@ export function SettingsModal({
               {memVersions.length > 0 && (
                 <div className="sf-group">
                   <div className="sf-group-head">
-                    <b>{t("persona.versions")}</b>
-                    <small>{t("memory.verHint")}</small>
+<IconTile name="pen" tone={TONE_OF.pen} size={24} />
+<b>{t("persona.versions")}</b>
                   </div>
                   <VersionRows rows={memVersions} onRollback={(id) => void rollbackMemory(id)} />
                 </div>
               )}
-            </>
+            </div>
           )}
         </div>
       );
@@ -1943,25 +1973,38 @@ export function SettingsModal({
       return (
         <div className="sf-pane">
           <h3>{t("safety.title")}</h3>
-          <p className="sf-lede">{t("safety.lede")}</p>
           <div className="sf-group">
             <div className="sf-group-head">
-              <b>{t("safety.execTitle")}</b>
+<IconTile name="shield" tone={TONE_OF.shield} size={24} />
+<b>{t("safety.execTitle")}</b>
               <small>{t("safety.execHint")}</small>
             </div>
-            <div className="sf-row">
-              <div className="sf-row-main">
-                <b>{t("safety.contractTitle")}</b>
-                <small>{t("safety.contractHint")}</small>
-              </div>
-              <div className="sf-inline">
-                <button type="button" className={`sf-btn${autoStart ? "" : " primary"}`} onClick={() => onAutoStart(false)}>
-                  {t("safety.alwaysAsk")}
-                </button>
-                <button type="button" className={`sf-btn${autoStart ? " primary" : ""}`} onClick={() => onAutoStart(true)}>
-                  {t("safety.autoStart")}
-                </button>
-              </div>
+            {/* 契约模式是"二选一"，用 Notion 的 option card 表达；点整张卡即可切换 */}
+            <div className="sf-options">
+              <button
+                type="button"
+                className={`sf-option${autoStart ? "" : " on"}`}
+                aria-pressed={!autoStart}
+                onClick={() => onAutoStart(false)}
+              >
+                <div className="sf-option-h">
+                  <b>{t("safety.alwaysAsk")}</b>
+                  <span className="sf-option-check">{!autoStart && <Icon name="check" size="xs" />}</span>
+                </div>
+                <p>{t("safety.contractHint")}</p>
+              </button>
+              <button
+                type="button"
+                className={`sf-option${autoStart ? " on" : ""}`}
+                aria-pressed={!!autoStart}
+                onClick={() => onAutoStart(true)}
+              >
+                <div className="sf-option-h">
+                  <b>{t("safety.autoStart")}</b>
+                  <span className="sf-option-check">{!!autoStart && <Icon name="check" size="xs" />}</span>
+                </div>
+                <p>{t("safety.execHint")}</p>
+              </button>
             </div>
             <div className="sf-row">
               <div className="sf-row-main">
@@ -2007,8 +2050,8 @@ export function SettingsModal({
           </div>
           <div className="sf-group">
             <div className="sf-group-head">
-              <b>{t("safety.behaviorTitle")}</b>
-              <small>{t("safety.behaviorHint")}</small>
+<IconTile name="shield" tone={TONE_OF.shield} size={24} />
+<b>{t("safety.behaviorTitle")}</b>
             </div>
             <div className="sf-row sf-row-slider">
               <div className="sf-row-main">
@@ -2035,7 +2078,8 @@ export function SettingsModal({
           </div>
           <div className="sf-group">
             <div className="sf-group-head">
-              <b>{t("safety.trustTitle")}</b>
+<IconTile name="shield" tone={TONE_OF.shield} size={24} />
+<b>{t("safety.trustTitle")}</b>
               <small>{t("safety.permHint")}</small>
             </div>
             {/* 2026-11-13：只有目录里真有"被信任才生效"的东西，信任才是件需要决定的事 */}
@@ -2066,7 +2110,8 @@ export function SettingsModal({
           </div>
           <div className="sf-group">
             <div className="sf-group-head">
-              <b>{t("safety.boundaryTitle")}</b>
+<IconTile name="shield" tone={TONE_OF.shield} size={24} />
+<b>{t("safety.boundaryTitle")}</b>
               <small>{t("safety.isolationHint")}</small>
             </div>
             <div className="sf-row">
@@ -2084,10 +2129,10 @@ export function SettingsModal({
       return (
         <div className="sf-pane">
           <h3>{t("look.title")}</h3>
-          <p className="sf-lede">{t("look.lede")}</p>
           <div className="sf-group">
             <div className="sf-group-head">
-              <b>{t("look.groupTheme")}</b>
+<IconTile name="pen" tone={TONE_OF.pen} size={24} />
+<b>{t("look.groupTheme")}</b>
               <small>{t("look.languageHint")}</small>
             </div>
             <div className="sf-row">
@@ -2140,46 +2185,115 @@ export function SettingsModal({
               </div>
             </div>
           </div>
+          {/* 桌面壁纸（2026-11-19）：三层方案的入口 —— 壁纸 + 磨砂遮罩，组件不透明。
+              滑块调的是"壁纸透出多少"，范围 30–100（下限 30 由对比度决定）。 */}
           <div className="sf-group">
             <div className="sf-group-head">
-              <b>{t("look.groupAvatar")}</b>
-              <small>{t("look.groupAvatarHint")}</small>
+              <IconTile name="palette" tone={TONE_OF.palette} size={24} />
+              <b>{t("look.wallTitle")}</b>
+              <small>{t("look.wallHint")}</small>
             </div>
-            <div className="sf-row">
-              <div className="sf-row-main">
-                <b>{t("look.ambient")}</b>
+            <div className="sf-props">
+              <div className="sf-prop">
+                <span className="sf-prop-k">{t("look.wallPick")}</span>
+                <span className="sf-prop-v">
+                  <span className="sf-inline">
+                    <button
+                      type="button"
+                      className="sf-btn"
+                      onClick={() => {
+                        void window.lynn.rpc("app.pickWallpaper", {}).then((r) => {
+                          if (!("ok" in r) || r.ok !== true || !("path" in r)) return;
+                          onPrefs({ trayOnClose, notify, lang, wallpaper: r.path });
+                          window.dispatchEvent(new Event("lynn:wallpaper"));
+                        });
+                      }}
+                    >
+                      {t("look.wallChoose")}
+                    </button>
+                    {wallpaper && (
+                      <button
+                        type="button"
+                        className="sf-btn danger"
+                        onClick={() => {
+                          onPrefs({ trayOnClose, notify, lang, wallpaper: "" });
+                          window.dispatchEvent(new Event("lynn:wallpaper"));
+                        }}
+                      >
+                        {t("look.wallClear")}
+                      </button>
+                    )}
+                  </span>
+                  {wallpaper && (
+                    <small className="sf-hint" title={wallpaper}>
+                      {wallpaper}
+                    </small>
+                  )}
+                </span>
               </div>
-              <div className="sf-inline">
-                {(["full", "low", "off"] as AmbientMode[]).map((m) => (
-                  <button type="button" key={m} className={`sf-btn${ambientMode === m ? " primary" : ""}`} onClick={() => onAmbient(m)}>
-                    {AMBIENT_MODE_LABEL[m]}
-                  </button>
-                ))}
+              <div className="sf-prop">
+                <span className="sf-prop-k">{t("look.wallStrength")}</span>
+                <span className="sf-prop-v">
+                  <span className="sf-inline" style={{ gap: "var(--sp-6)" }}>
+                    <input
+                      type="range"
+                      min={50}
+                      max={100}
+                      step={5}
+                      value={wallpaperStrength}
+                      disabled={!wallpaper}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        onPrefs({ trayOnClose, notify, lang, wallpaperStrength: v });
+                        window.dispatchEvent(new Event("lynn:wallpaper"));
+                      }}
+                      aria-label={t("look.wallStrength")}
+                    />
+                    <span className="mono" style={{ minWidth: "3ch" }}>
+                      {wallpaperStrength}%
+                    </span>
+                  </span>
+                  <small className="sf-hint">{t("look.wallStrengthHint")}</small>
+                </span>
+              </div>
+              <div className="sf-prop">
+                <span className="sf-prop-k">{t("look.wallAdvanced")}</span>
+                <span className="sf-prop-v">
+                  <span className="sf-inline">
+                    <button type="button" className="sf-btn" disabled={!wallpaper || !wallpaperLayers} onClick={() => {
+                      onPrefs({ trayOnClose, notify, lang, wallpaperLayers: { rail: 78, center: 85, card: 92, blur: 12 } });
+                      window.dispatchEvent(new Event("lynn:wallpaper"));
+                    }}>{t("look.wallReset")}</button>
+                  </span>
+                  {([
+                    ["rail", "look.wallRail", 78, 75, 100],
+                    ["center", "look.wallCenter", 85, 85, 100],
+                    ["card", "look.wallCard", 92, 92, 100],
+                    ["blur", "look.wallBlur", 12, 0, 18],
+                  ] as const).map(([key, label, fallback, min, max]) => (
+                    <label className="sf-inline" key={key}>
+                      <span>{t(label)}</span>
+                      <input type="range" min={min} max={max} step={key === "blur" ? 2 : 1}
+                        value={wallpaperLayers?.[key] ?? fallback} disabled={!wallpaper}
+                        onChange={(e) => {
+                          onPrefs({ trayOnClose, notify, lang, wallpaperLayers: { rail: wallpaperLayers?.rail ?? 78, center: wallpaperLayers?.center ?? 85, card: wallpaperLayers?.card ?? 92, blur: wallpaperLayers?.blur ?? 12, [key]: Number(e.target.value) } });
+                          window.dispatchEvent(new Event("lynn:wallpaper"));
+                        }} aria-label={t(label)} />
+                      <span className="mono">{wallpaperLayers?.[key] ?? fallback}{key === "blur" ? "px" : "%"}</span>
+                    </label>
+                  ))}
+                  <small className="sf-hint">{t("look.wallAdvancedHint")}</small>
+                </span>
               </div>
             </div>
-            {/* 桌宠/形象暂时停用（2026-11-15）：素材 20MB 不入库，设置入口一并藏起来。
-                恢复：取消本块注释 + 文件顶部 AvatarStage / BUBBLE 的注释 + avState 的 setter。
-            <div className="sf-sub" style={{ padding: "10px 0 6px" }}>
-              <span className="sf-label">{t("look.avatar")}</span>
-              <div className="sf-inline">
-                <button type="button" className={`sf-btn${avatar ? " primary" : ""}`} onClick={() => onAvatar(true)}>
-                  {t("common.enable")}
-                </button>
-                <button type="button" className={`sf-btn${!avatar ? " primary" : ""}`} onClick={() => onAvatar(false)}>
-                  {t("common.disable")}
-                </button>
-                <button type="button" className="sf-btn" onClick={() => void window.lynn.rpc("pet.open")}>
-                  {t("look.petOpen")}
-                </button>
-              </div>
-            </div>
-            {avatar && <AvatarStage state={avState} onState={setAvState} bubble={BUBBLE[avState]} height={200} />}
-            */}
           </div>
+          {/* 「形象与环境」整组已移除（2026-11-19）：桌宠/形象暂不做，
+              剩下唯一的「动效」档位也因此没有归属，一并去掉，不留空组。 */}
+          <div className="sf-stack">
           <div className="sf-group">
             <div className="sf-group-head">
-              <b>{t("look.presence")}</b>
-              <small>{t("look.presenceHint")}</small>
+<IconTile name="pen" tone={TONE_OF.pen} size={24} />
+<b>{t("look.presence")}</b>
             </div>
           <div className="sf-row">
             <div className="sf-row-main">
@@ -2233,7 +2347,8 @@ export function SettingsModal({
           </div>
           <div className="sf-group">
             <div className="sf-group-head">
-              <b>{t("look.voice")}</b>
+<IconTile name="pen" tone={TONE_OF.pen} size={24} />
+<b>{t("look.voice")}</b>
               <small>{t("look.voiceHint")}</small>
             </div>
             <div className="sf-row">
@@ -2368,6 +2483,7 @@ export function SettingsModal({
             </div>
             {voiceMsg && <p className="sf-result">{voiceMsg}</p>}
           </div>
+          </div>
         </div>
       );
     }
@@ -2384,21 +2500,21 @@ export function SettingsModal({
       return (
         <div className="sf-pane">
           <h3>{t("data.title")}</h3>
-          <p className="sf-lede">{t("data.lede")}</p>
 
           {/* 工作区（2026-11-10）：默认主根 + 常用只读根；只读根对所有成员长期开放 */}
           <div className="sf-group">
             <div className="sf-group-head">
-              <b>工作区</b>
-              <small>新会话与无会话发消息的落点；常用只读根对成员长期开放（只读，写仍限任务工作区）</small>
+<IconTile name="folder" tone={TONE_OF.folder} size={24} />
+<b>{t("data.workspaceTitle")}</b>
+              <small>{t("data.workspaceHint")}</small>
             </div>
             <div className="sf-row">
               <label className="sf-field" style={{ flex: 1 }}>
-                <span className="sf-label">默认工作区</span>
+                <span className="sf-label">{t("data.defaultWorkspace")}</span>
                 <input
                   className="sf-input"
                   value={wsDefault}
-                  placeholder="留空 = 自动（~/LynnWorkspace）"
+                  placeholder={t("data.defaultWorkspacePh")}
                   onChange={(e) => setWsDefault(e.target.value)}
                   spellCheck={false}
                 />
@@ -2407,7 +2523,7 @@ export function SettingsModal({
                 type="button"
                 className="sf-btn"
                 onClick={() => {
-                  void window.lynn.rpc("app.pickDir", { title: "选择默认工作区" }).then((r) => {
+                  void window.lynn.rpc("app.pickDir", { title: t("data.pickDefaultWorkspace") }).then((r) => {
                     if (r.path) setWsDefault(r.path);
                   });
                 }}
@@ -2415,7 +2531,7 @@ export function SettingsModal({
                 选目录…
               </button>
               <button type="button" className="sf-btn" onClick={() => setWsDefault("")}>
-                清除
+                {t("common.clear")}
               </button>
             </div>
 
@@ -2428,7 +2544,7 @@ export function SettingsModal({
                 className="sf-btn"
                 onClick={() => {
                   void window.lynn
-                    .rpc("app.pickDirs", { title: "选择常用只读目录（可多选）" })
+                    .rpc("app.pickDirs", { title: t("data.pickReadRoots") })
                     .then(async (r) => {
                       const paths = r.paths ?? [];
                       if (!paths.length) return;
@@ -2437,10 +2553,10 @@ export function SettingsModal({
                       if (
                         drives.length &&
                         !(await askConfirm({
-                          title: "把整个磁盘作为只读根？",
-                          body: `${drives.join("、")} 会作为常用只读根：成员能读盘上所有文件。`,
-                          note: "写仍然只能在工作区。",
-                          confirmLabel: "仍然添加",
+                          title: t("data.readRootDriveTitle"),
+                          body: t("data.readRootDriveBody", { drives: drives.join("、") }),
+                          note: t("data.readRootNote"),
+                          confirmLabel: t("data.readRootAdd"),
                           danger: true,
                         }))
                       )
@@ -2449,10 +2565,10 @@ export function SettingsModal({
                     });
                 }}
               >
-                添加目录…
+                {t("common.add")}…
               </button>
             </div>
-            {wsRoots.length === 0 && <div className="sf-note" style={{ padding: "2px 0 6px" }}>还没有常用只读根。</div>}
+            {wsRoots.length === 0 && <div className="sf-note" style={{ padding: "2px 0 6px" }}>{t("data.noReadRoots")}</div>}
             {wsRoots.map((p) => (
               <div className="sf-row" key={p}>
                 <span className="mono" style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }} title={p}>
@@ -2477,8 +2593,9 @@ export function SettingsModal({
 
           <div className="sf-group">
             <div className="sf-group-head">
-              <b>存储与清理</b>
-              <small>只清过程文件（scratch / 检查点 / 旧日志）；交付物永久保留</small>
+<IconTile name="folder" tone={TONE_OF.folder} size={24} />
+<b>{t("data.storageTitle")}</b>
+              <small>{t("data.storageHint")}</small>
             </div>
             {dataUsage ? (
               <>
@@ -2513,7 +2630,7 @@ export function SettingsModal({
               </>
             ) : (
               <div className="sf-note" style={{ padding: "2px 0 6px" }}>
-                正在统计…
+                {t("data.checkingUsage")}
               </div>
             )}
             <div className="sf-actions">
@@ -2531,17 +2648,18 @@ export function SettingsModal({
                     .catch(() => setDataMsg("清理失败"));
                 }}
               >
-                清理过程文件
+                {t("data.cleanupBtn")}
               </button>
-              <span className="sf-note">沙箱工作区（完整代码树）不自动删，避免误删产物；需要时在工单里手动删除。</span>
+              <span className="sf-note">{t("data.sandboxNote")}</span>
               {dataMsg && <span className="sf-note">{dataMsg}</span>}
             </div>
           </div>
 
+          <div className="sf-stack">
           <div className="sf-group">
             <div className="sf-group-head">
-              <b>{t("data.groupVersion")}</b>
-              <small>{t("data.groupVersionHint")}</small>
+<IconTile name="folder" tone={TONE_OF.folder} size={24} />
+<b>{t("data.groupVersion")}</b>
             </div>
           <div className="sf-row">
             <div className="sf-row-main">
@@ -2613,7 +2731,8 @@ export function SettingsModal({
           </div>
           <div className="sf-group">
             <div className="sf-group-head">
-              <b>{t("data.pack")}</b>
+<IconTile name="folder" tone={TONE_OF.folder} size={24} />
+<b>{t("data.pack")}</b>
               <small>{t("data.packHint")}</small>
             </div>
           <div className="sf-actions">
@@ -2661,6 +2780,7 @@ export function SettingsModal({
             </div>
           )}
           </div>
+          </div>
         </div>
       );
     }
@@ -2681,11 +2801,10 @@ export function SettingsModal({
     return (
       <div className="sf-pane">
         <h3>{t("overview.title")}</h3>
-        <p className="sf-lede">{t("overview.lede")}</p>
         <div className="sf-group">
           <div className="sf-group-head">
-            <b>{t("overview.todoTitle")}</b>
-            <small>{t("overview.todoHint")}</small>
+<IconTile name="target" tone={TONE_OF.target} size={24} />
+<b>{t("overview.todoTitle")}</b>
           </div>
           {todos.length === 0 ? (
             <p className="sf-empty">{t("overview.allClear")}</p>
@@ -2704,10 +2823,11 @@ export function SettingsModal({
             </div>
           )}
         </div>
+        <div className="sf-stack">
         <div className="sf-group">
           <div className="sf-group-head">
-            <b>{t("overview.crewTitle")}</b>
-            <small>{t("overview.crewHint")}</small>
+<IconTile name="users" tone={TONE_OF.users} size={24} />
+<b>{t("overview.crewTitle")}</b>
           </div>
           <div className="sf-row">
             <div className="sf-row-main">
@@ -2719,6 +2839,7 @@ export function SettingsModal({
         {/* 界面流畅度（P6-7 / 18 章 F6）：18 章要求"Long Task 在设置页可见"。
             单独组件而不是塞进这 2956 行——边界干净，也不给 F4 拆分添乱。 */}
         <PerfPanel />
+        </div>
       </div>
     );
   }, [
@@ -2798,7 +2919,7 @@ export function SettingsModal({
                 <div className="sf-nav-cap">{t(g.capKey)}</div>
                 {g.items.map((n) => (
                   <button type="button" key={n.k} className={`sf-nav-item${tab === n.k ? " on" : ""}`} onClick={() => setTab(n.k)}>
-                    <Icon name={n.icon} size="sm" />
+                    <IconTile name={n.icon} tone={TONE_OF[n.icon]} size={20} radius={5} />
                     {t(n.labelKey)}
                   </button>
                 ))}
@@ -2807,7 +2928,7 @@ export function SettingsModal({
             {/* 关于不归任何一组：贴在导航底部，是"整件事是什么"而不是"哪项设置" */}
             <div className="sf-nav-foot">
               <button type="button" className={`sf-nav-item${tab === "about" ? " on" : ""}`} onClick={() => setTab("about")}>
-                <Icon name="info" size="sm" />
+                <IconTile name="info" tone={TONE_OF.info} size={20} radius={5} />
                 {t("nav.about")}
               </button>
             </div>

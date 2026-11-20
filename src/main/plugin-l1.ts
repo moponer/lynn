@@ -286,6 +286,24 @@ export class L1Host {
     return false;
   }
 
+  /**
+   * 同步执行**进程内**插件工具（仅供 UI 工作台这类必须同步返回的 RPC 使用）。
+   *
+   * 与 execute() 的区别：不排队、不计时、不走 worker。工作台动作是少量只读/需确认操作，
+   * 且插件为官方受信的进程内 L1；其它场景一律用 execute()。worker 插件不支持同步调用。
+   */
+  executeSync(fullName: string, args: Record<string, unknown>): string {
+    for (const p of this.loaded.values()) {
+      if (p.worker) continue;
+      const def = p.tools.get(fullName);
+      if (!def) continue;
+      const v = def.execute(args);
+      if (v instanceof Promise) throw new Error(`工具 ${fullName} 是异步的，不能用同步通道`);
+      return v;
+    }
+    throw new Error(`工具 ${fullName} 未激活或不支持同步调用`);
+  }
+
   /** 指纹：工具名集合（Pi 会话重建判定用） */
   fingerprint(): string {
     return this.toolSchemas().map((t) => t.function.name).sort().join(",");

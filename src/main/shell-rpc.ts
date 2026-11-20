@@ -418,6 +418,53 @@ rpc("app.pickPluginPackage", async (params, ctx) => {
   });
   return r.canceled || !r.filePaths[0] ? { canceled: true } : { path: r.filePaths[0] };
 });
+rpc("app.pickWallpaper", async (params, ctx) => {
+  /**
+   * 选一张桌面壁纸（2026-11-19）。
+   *
+   * 为什么返回 dataURL 而不是路径：
+   *  · 渲染层是 http/file 混合环境，直接用 file:// 会被安全策略挡住；
+   *  · 壁纸是"用户私有图片"，不该让内核当作可分发文件去读。
+   * 所以这里读完就压成 dataURL 一次性下发，路径也一并返回（prefs 只存路径，
+   * 重开时再读一次；不把几 MB 的 base64 塞进 prefs）。
+   */
+  const p = params as { title?: string } | undefined;
+  const win = ctx.getWin();
+  if (!win || win.isDestroyed()) return { canceled: true };
+  const r = await dialog.showOpenDialog(win, {
+    title: p?.title ?? "选择桌面壁纸",
+    properties: ["openFile"],
+    filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "gif", "avif"] }],
+  });
+  if (r.canceled || !r.filePaths[0]) return { canceled: true };
+  const file = r.filePaths[0];
+  try {
+    const stat = fs.statSync(file);
+    if (stat.size > 16 * 1024 * 1024) return { ok: false, error: "图片超过 16MB，换一张小一点的" };
+    const ext = path.extname(file).toLowerCase().replace(".", "");
+    const mime = ext === "jpg" ? "jpeg" : ext === "svg" ? "svg+xml" : ext;
+    const b64 = fs.readFileSync(file).toString("base64");
+    return { ok: true, path: file, dataUrl: `data:image/${mime};base64,${b64}` };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+});
+rpc("app.readWallpaper", async (params) => {
+  // 重启后按 prefs 里存的路径重新读一次（不把 base64 存进 prefs）
+  const p = params as { path?: string };
+  const file = String(p?.path ?? "");
+  if (!file) return { ok: false };
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size > 16 * 1024 * 1024) return { ok: false };
+    const ext = path.extname(file).toLowerCase().replace(".", "");
+    const mime = ext === "jpg" ? "jpeg" : ext === "svg" ? "svg+xml" : ext;
+    const b64 = fs.readFileSync(file).toString("base64");
+    return { ok: true, dataUrl: `data:image/${mime};base64,${b64}` };
+  } catch {
+    return { ok: false };
+  }
+});
 rpc("app.openPath", async (params, ctx) => {  // 只允许打开数据根内的文件（导出包 / 工件），不当前端可调的任意文件执行器。
   // 审计 #1：数据根内有成员可写的目录（tasks/<id>/workspace），只挡目录不够——
   // .bat/.ps1 写进工作区再被打开就等于任意程序执行；扩展名走白名单（审计三轮 P0）。

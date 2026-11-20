@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useT } from "../i18n";
 import type { AvatarState } from "../../shared/avatar";
 import { POSE_IMG, type PoseName } from "./pet-assets";
 import { usePetMotion, type InteractKind, type MotionFrame } from "./pet-motion";
@@ -67,6 +68,7 @@ export function PetStage({
   mood?: PoseName;
   height?: number;
 }) {
+  const t = useT();
   const { frame, seq, bubble, interact } = usePetMotion(state, mood);
   const press = useRef<Press | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -293,7 +295,7 @@ export function PetStage({
                 src={topUrl}
                 data-pose={frame.pose}
                 data-view={frame.view ?? "front"}
-                alt="风铃桌宠"
+                alt={t("pet.alt")}
                 draggable={false}
               />
             </div>
@@ -302,7 +304,7 @@ export function PetStage({
       </div>
 
       {/* no-drag 热区：只盖角色主体，四周留白仍归系统窗体拖拽 */}
-      <div className="pet-hit" {...hitHandlers} title="点一下 / 拖一拖 / 甩出去" />
+      <div className="pet-hit" {...hitHandlers} title={t("pet.hint")} />
 
       {/* 飞行命中彩蛋 */}
       {hitFx && (

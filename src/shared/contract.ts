@@ -713,6 +713,12 @@ export interface SessionSnapshot {
     lang: "zh" | "en";
     /** D3：会话级软预算（0 = 未配置，界面不假装有预算） */
     softBudgetTokens?: number;
+    /** 桌面壁纸：只存路径；渲染层按路径走 app.readWallpaper 取图 */
+    wallpaper?: string;
+    /** 壁纸整体透出强度（50–100） */
+    wallpaperStrength?: number;
+    /** 壁纸分层：侧栏/中栏/卡片不透明度 + 模糊 */
+    wallpaperLayers?: { rail?: number; center?: number; card?: number; blur?: number };
     /** 语音播报（M4-语音）：旧快照可能没有，渲染层一律按缺省兜底 */
     voiceEnabled?: boolean;
     voiceId?: string;
@@ -2116,11 +2122,17 @@ export interface RpcContracts {
       /** 发起动作的 U 档插件 id（当前只有官方清理面板） */
       plugin: string;
       /** 白名单动作：只读扫描 / 干跑 / 真清 / 资源报告 */
-      action: "scan" | "dryRun" | "clean" | "resourceReport";
+      action: "scan" | "dryRun" | "clean" | "report";
     };
     result:
       | { ok: true; requestId?: string; value: unknown }
-      | { ok: false; error: string; requestId?: string };
+      | {
+          ok: false;
+          error: string;
+          requestId?: string;
+          /** tool_disabled = 配套 L1 工具未启用，工作台应显示「去启用」入口 */
+          errorCode?: "tool_disabled" | "plugin_disabled" | "unauthorized";
+        };
   };
 }
 

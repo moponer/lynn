@@ -33,6 +33,8 @@ export interface UiPluginManifest {
   name: string;
   version: string;
   slots: UiSlot[];
+  /** 独立工作台入口；由主进程验证后下发。 */
+  workbench?: { title: string; icon: string; entry: string; sidebar: true; html: string };
   source: UiPluginSource;
   /** 第三方必须为 true；官方受限组件可为 false */
   sandbox: boolean;
@@ -63,8 +65,8 @@ export function checkUiPlugin(raw: unknown): UiPluginCheck {
   if (typeof m.name !== "string" || !m.name.trim()) issues.push("name 必填");
   if (typeof m.version !== "string" || !SEMVER_RE.test(m.version)) issues.push("version 必须是语义化版本");
 
-  if (!Array.isArray(m.slots) || m.slots.length === 0) {
-    issues.push("slots 必须是非空数组");
+  if (!Array.isArray(m.slots) || (m.slots.length === 0 && m.workbench === undefined)) {
+    issues.push("slots 必须是非空数组（或声明独立 workbench）");
   } else {
     for (const s of m.slots) {
       if (typeof s !== "string" || !(UI_SLOTS as readonly string[]).includes(s)) {
@@ -94,6 +96,12 @@ export function checkUiPlugin(raw: unknown): UiPluginCheck {
     if (typeof m.view !== "string" || !/^[a-z][a-z0-9-]*$/.test(m.view)) {
       issues.push("占用 stage.console 必须声明 view（内置视图 id）");
     }
+  }
+
+  if (m.workbench !== undefined) {
+    if (m.tier !== "U" || m.sandbox !== true) issues.push("工作台只允许沙箱 U 插件");
+    if (typeof m.workbench !== "object" || m.workbench === null ||
+        typeof (m.workbench as Record<string, unknown>).html !== "string") issues.push("工作台必须携带经验证的 HTML");
   }
 
   // L0 是声明式产物（无组件代码）：只能占「宿主已有组件」的卡槽，

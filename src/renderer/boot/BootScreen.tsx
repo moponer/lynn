@@ -5,7 +5,7 @@
 // （ready=true）才补到 100%，随后由 App 延迟卸载完成淡出交接。
 import { useEffect, useState } from "react";
 
-export function BootScreen({ ready }: { ready: boolean }) {
+export function BootScreen({ ready, label }: { ready: boolean; label?: string }) {
   const [pct, setPct] = useState(0);
 
   useEffect(() => {
@@ -25,7 +25,7 @@ export function BootScreen({ ready }: { ready: boolean }) {
   }, [ready]);
 
   return (
-    <div className={`boot${ready ? " boot-ready" : ""}`} role="status" aria-label="Lynn 正在启动">
+    <div className={`boot${ready ? " boot-ready" : ""}`} role="status" aria-label={label ?? "Lynn"}>
       <div className="boot-wordmark">Lynn</div>
       <div className="boot-progress" aria-hidden="true">
         <i style={{ width: `${pct}%` }} />

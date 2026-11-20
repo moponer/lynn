@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useT } from "../i18n";
 import type { ModelConfigView, PermissionMode } from "../../shared/contract";
 import { Icon } from "../components/Icon";
 import { WindowControls } from "../components/WindowControls";
@@ -38,6 +39,7 @@ export function Wizard({
   /** 先跳过：任何时候都能进主界面（别把人困在引导里） */
   onSkip?: () => void;
 }) {
+  const t = useT();
   const [step, setStep] = useState(0);
   const [avatar, setAvatar] = useState(true);
   const [provider, setProvider] = useState(current.provider || "DeepSeek");
@@ -45,7 +47,8 @@ export function Wizard({
   const [model, setModel] = useState(current.model || "deepseek-chat");
   const [apiKey, setApiKey] = useState("");
 
-  const t = THEMES.find((x) => x.id === theme)!;
+  /** 当前主题对象（变量名不叫 t：会遮住 useT() 返回的翻译函数） */
+  const themeDef = THEMES.find((x) => x.id === theme)!;
 
   const finish = (useDefaults: boolean) => {
     onDone({
@@ -67,25 +70,25 @@ export function Wizard({
             <Icon name="bell" />
           </div>
           <div>
-            <div className="brand-name">风铃</div>
+            <div className="brand-name">{t("wizard.brand")}</div>
             <div className="brand-sub">Lynn</div>
           </div>
         </div>
         <div className="spacer" />
         <div className="crumbs">
-          <span className="seg">首次启动 · 造铃</span>
+          <span className="seg">{t("wizard.firstRun")}</span>
           <Icon name="chev" size="sm" />
           <span className="cur">
-            第 {step + 1} 步 / 共 {STEP_NAMES.length} 步
+            {t("wizard.stepOf", { i: step + 1, n: STEP_NAMES.length })}
           </span>
         </div>
         <div className="spacer" />
         <span className="mono" style={{ fontSize: "var(--fs-label)", color: "var(--ink-4)" }}>
-          四步都可用默认，之后随时在「我的风铃」里换
+          {t("wizard.defaultsNote")}
         </span>
         {onSkip && (
-          <button className="ghost-btn" onClick={onSkip} title="直接进入指挥台（模型可在「我的风铃」里随时配）">
-            先跳过
+          <button className="ghost-btn" onClick={onSkip} title={t("wizard.skipTitle")}>
+            {t("wizard.skip")}
           </button>
         )}
         <WindowControls />
@@ -122,10 +125,10 @@ export function Wizard({
             {step === 0 && (
               <>
                 <div className="wiz-h1">
-                  先挑一张皮，<span>其余以后都能改</span>
+                  {t("wizard.themeTitle")}<span>{t("wizard.themeTitleSub")}</span>
                 </div>
                 <div className="wiz-sub">
-                  主题只决定颜色与光影，<span className="mono">persona.md</span>、记忆与插件都不受影响 —— 随时在「我的风铃」里换。
+                  {t("wizard.themeBody")}
                 </div>
 
                 <div className="theme-row">
@@ -163,13 +166,13 @@ export function Wizard({
 
                 <div className="sf-modes" style={{ marginTop: 14 }}>
                   <button className={`sf-btn${mode === "dark" ? " primary" : ""}`} onClick={() => onTheme(theme, "dark")}>
-                    暗色
+                    {t("wizard.dark")}
                   </button>
                   <button className={`sf-btn${mode === "light" ? " primary" : ""}`} onClick={() => onTheme(theme, "light")}>
-                    亮色
+                    {t("wizard.light")}
                   </button>
                   <span className="sf-note" style={{ marginLeft: 6 }}>
-                    换皮不改语义：青瓷蓝是结构、朱砂等你拍板、红笔打回、黄铜预算
+                    {t("wizard.themeSemantics")}
                   </span>
                 </div>
               </>
@@ -178,9 +181,9 @@ export function Wizard({
             {step === 1 && (
               <>
                 <div className="wiz-h1">
-                  给她一个样子，<span>不装也不影响任何功能</span>
+                  {t("wizard.avatarTitle")}<span>{t("wizard.avatarTitleSub")}</span>
                 </div>
-                <div className="wiz-sub">形象只消费她的状态流 —— 思考、等待、跑完。常驻 GPU 有红线，随时可整体关闭。</div>
+                <div className="wiz-sub">{t("wizard.avatarBody")}</div>
 
                 <div className="wiz-avatar">
                   <div className="wiz-avatar-figure" aria-hidden="true">
@@ -191,14 +194,14 @@ export function Wizard({
                     </svg>
                   </div>
                   <div className="wiz-avatar-text">
-                    <div className="t">VRM · 三视图 · 可整体关闭</div>
-                    <p>发间一枚小铃铛的少女形象。正/侧/背三视图可旋转，状态机接她的思考与交付。</p>
+                    <div className="t">{t("wizard.avatarCardTitle")}</div>
+                    <p>{t("wizard.avatarCardBody")}</p>
                     <div className="sf-modes">
                       <button className={`sf-btn${avatar ? " primary" : ""}`} onClick={() => setAvatar(true)}>
-                        先装上
+                        {t("wizard.installAvatar")}
                       </button>
                       <button className={`sf-btn${!avatar ? " primary" : ""}`} onClick={() => setAvatar(false)}>
-                        先不装
+                        {t("wizard.skipAvatar")}
                       </button>
                     </div>
                   </div>
@@ -209,13 +212,13 @@ export function Wizard({
             {step === 2 && (
               <>
                 <div className="wiz-h1">
-                  接上自己的脑，<span>Key 只在你本机</span>
+                  {t("wizard.modelTitle")}<span>{t("wizard.modelTitleSub")}</span>
                 </div>
-                <div className="wiz-sub">OpenAI 兼容端点都行：DeepSeek、GLM、Kimi、Qwen、MiniMax、Ollama…</div>
+                <div className="wiz-sub">{t("wizard.modelBody")}</div>
 
                 <div className="wiz-form">
                   <label className="sf-field">
-                    <span className="sf-label">服务商</span>
+                    <span className="sf-label">{t("wizard.provider")}</span>
                     <input className="sf-input" value={provider} onChange={(e) => setProvider(e.target.value)} />
                   </label>
                   <label className="sf-field">
@@ -223,7 +226,7 @@ export function Wizard({
                     <input className="sf-input" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
                   </label>
                   <label className="sf-field">
-                    <span className="sf-label">模型</span>
+                    <span className="sf-label">{t("wizard.model")}</span>
                     <input className="sf-input" value={model} onChange={(e) => setModel(e.target.value)} />
                   </label>
                   <label className="sf-field">
@@ -233,9 +236,9 @@ export function Wizard({
                       type="password"
                       value={apiKey}
                       onChange={(e) => setApiKey(e.target.value)}
-                      placeholder={current.apiKeySet ? "已保存（留空则沿用）" : "sk-…"}
+                      placeholder={current.apiKeySet ? t("wizard.keySaved") : "sk-…"}
                     />
-                    <small className="sf-hint">用系统凭据库加密存本机；不填也能先看界面，之后再配</small>
+                    <small className="sf-hint">{t("wizard.keyHint")}</small>
                   </label>
                 </div>
               </>
@@ -244,31 +247,31 @@ export function Wizard({
             {step === 3 && (
               <>
                 <div className="wiz-h1">
-                  她能替你做主，<span>但不替你签字</span>
+                  {t("wizard.capTitle")}<span>{t("wizard.capTitleSub")}</span>
                 </div>
-                <div className="wiz-sub">动手前先给你看任务契约；交付看结果；验收与打回都由你按章。</div>
+                <div className="wiz-sub">{t("wizard.capBody")}</div>
 
                 <div className="wiz-caps">
                   <div className="wiz-cap">
                     <div className="wc-h">
-                      <span className="t">她手上的工具</span>
-                      <span className="mono">8 件管理型</span>
+                      <span className="t">{t("wizard.tools")}</span>
+                      <span className="mono">{t("wizard.toolsMeta")}</span>
                     </div>
-                    <div className="wc-d">招募、派单、跟进、审查、汇报、问你。她不会自己改文件或抓网页。</div>
+                    <div className="wc-d">{t("wizard.toolsBody")}</div>
                   </div>
                   <div className="wiz-cap">
                     <div className="wc-h">
-                      <span className="t">动手的人是成员</span>
-                      <span className="mono">在任务工作区里</span>
+                      <span className="t">{t("wizard.members")}</span>
+                      <span className="mono">{t("wizard.membersMeta")}</span>
                     </div>
-                    <div className="wc-d">成员只拿到本次分配的工具，文件活动被钉在 tasks/&lt;id&gt;/workspace/。</div>
+                    <div className="wc-d">{t("wizard.membersBody")}</div>
                   </div>
                   <div className="wiz-cap">
                     <div className="wc-h">
-                      <span className="t">还没接入的能力</span>
-                      <span className="mono">不显示假开关</span>
+                      <span className="t">{t("wizard.missing")}</span>
+                      <span className="mono">{t("wizard.missingMeta")}</span>
                     </div>
-                    <div className="wc-d">办公文档、浏览器、OCR 还没装；用到时她会如实说没装，不会假装执行。</div>
+                    <div className="wc-d">{t("wizard.missingBody")}</div>
                   </div>
                 </div>
               </>
@@ -277,7 +280,7 @@ export function Wizard({
             <div className="wiz-actions">
               {step > 0 && (
                 <button className="sf-btn" onClick={() => setStep((s) => s - 1)}>
-                  上一步
+                  {t("wizard.prev")}
                 </button>
               )}
               {step < STEP_NAMES.length - 1 ? (
@@ -288,10 +291,10 @@ export function Wizard({
                     style={{ flex: "none", padding: "10px 26px", fontSize: "var(--fs-body)" }}
                     onClick={() => setStep((s) => s + 1)}
                   >
-                    下一步 · {STEP_NAMES[step + 1]}
+                    {t("wizard.next", { name: STEP_NAMES[step + 1] })}
                   </button>
                   <button className="ghost-btn" style={{ padding: "9px 16px", fontSize: "var(--fs-meta)" }} onClick={() => finish(true)}>
-                    先用默认，之后再换
+                    {t("wizard.useDefaults")}
                   </button>
                 </>
               ) : (
@@ -302,14 +305,14 @@ export function Wizard({
                     style={{ flex: "none", padding: "10px 26px", fontSize: "var(--fs-body)" }}
                     onClick={() => finish(false)}
                   >
-                    开始使用
+                    {t("wizard.start")}
                   </button>
                   <button className="ghost-btn" style={{ padding: "9px 16px", fontSize: "var(--fs-meta)" }} onClick={() => finish(true)}>
-                    先这样，之后再换
+                    {t("wizard.keepDefaults")}
                   </button>
                 </>
               )}
-              <span style={{ fontSize: "var(--fs-meta)", color: "var(--ink-4)" }}>三分钟造完，直接开始第一次对话</span>
+              <span className="sf-hint">{t("wizard.threeMinutes")}</span>
             </div>
           </div>
         </div>
@@ -317,7 +320,7 @@ export function Wizard({
         <aside className="right" style={{ width: 412 }}>
           <div className="right-scroll" style={{ padding: "22px 18px" }}>
             <div className="h-cap" style={{ marginBottom: 14 }}>
-              你正在造的那只风铃
+              {t("wizard.sideTitle")}
             </div>
 
             <div className="idcard">
@@ -326,8 +329,8 @@ export function Wizard({
                   <Icon name="bell" size="lg" />
                 </div>
                 <div>
-                  <div className="id-name">风铃</div>
-                  <div className="id-sub">名字固定 · 语气可以调</div>
+                  <div className="id-name">{t("wizard.name")}</div>
+                  <div className="id-sub">{t("wizard.nameFixed")}</div>
                 </div>
               </div>
 
@@ -335,33 +338,33 @@ export function Wizard({
                 <div className="idtile">
                   <div className="k">
                     <Icon name="layers" size="sm" />
-                    <span>皮</span>
+                    <span>{t("wizard.tileSkin")}</span>
                   </div>
-                  <div className="v">{t.name}</div>
-                  <div className="d">{mode === "dark" ? "暗色" : "亮色"} · 换皮不改记忆</div>
+                  <div className="v">{themeDef.name}</div>
+                  <div className="d">{t("wizard.skinDesc", { mode: mode === "dark" ? t("wizard.dark") : t("wizard.light") })}</div>
                 </div>
                 <div className="idtile">
                   <div className="k">
                     <Icon name="eye" size="sm" />
-                    <span>形</span>
+                    <span>{t("wizard.tileForm")}</span>
                   </div>
-                  <div className="v">{avatar ? "默认少女" : "未启用"}</div>
-                  <div className="d">三视图 · 可整体关闭</div>
+                  <div className="v">{avatar ? t("wizard.formDefault") : t("wizard.formOff")}</div>
+                  <div className="d">{t("wizard.formDesc")}</div>
                 </div>
                 <div className="idtile">
                   <div className="k">
                     <Icon name="pkg" size="sm" />
-                    <span>能</span>
+                    <span>{t("wizard.tilePower")}</span>
                   </div>
-                  <div className="v">只有管理型 8 件</div>
-                  <div className="d">第 4 步按需装</div>
+                  <div className="v">{t("wizard.powerValue")}</div>
+                  <div className="d">{t("wizard.powerDesc")}</div>
                 </div>
                 <div className="idtile">
                   <div className="k">
                     <Icon name="brain" size="sm" />
-                    <span>脑</span>
+                    <span>{t("wizard.tileBrain")}</span>
                   </div>
-                  <div className="v">{apiKey.trim() || current.apiKeySet ? model : "尚未配置"}</div>
+                  <div className="v">{apiKey.trim() || current.apiKeySet ? model : t("wizard.brainNotYet")}</div>
                   <div className="d">{provider}</div>
                 </div>
               </div>
@@ -370,19 +373,19 @@ export function Wizard({
                 <li>
                   <Icon name="check" size="sm" />
                   <span>
-                    她的<b>班底</b>：不是预置的。她会按你交给的事自己招人，写下岗位、边界和验收标准。
+                    {t("wizard.giveCrew")}<b>{t("wizard.giveCrewB")}</b>{t("wizard.giveCrewBody")}
                   </span>
                 </li>
                 <li>
                   <Icon name="check" size="sm" />
                   <span>
-                    招来的人<b>留在编制表里</b>，可解散、可复用 —— 下次同类活直接叫她上。
+                    {t("wizard.giveKeep")}<b>{t("wizard.giveKeepB")}</b>{t("wizard.giveKeepBody")}
                   </span>
                 </li>
                 <li>
                   <Icon name="check" size="sm" />
                   <span>
-                    换主题、换模型、换工具，<b>都不会清空记忆与会话</b>。
+                    {t("wizard.giveSafe")}<b>{t("wizard.giveSafeB")}</b>{t("wizard.giveSafeBody")}
                   </span>
                 </li>
               </ul>
@@ -390,57 +393,57 @@ export function Wizard({
 
             <div className="note">
               <Icon name="lock" size="sm" />
-              所有数据留在 <span className="mono">~/.lynn/</span>，无遥测、无中转。你随时能带走 —— 换电脑时一个目录就搬完了。
+              {t("wizard.privateNote")}
             </div>
 
             <div className="wiz-cant">
               <div className="h-cap" style={{ color: "var(--seal)", marginBottom: 7 }}>
-                她做不到的事
+                {t("wizard.cantTitle")}
               </div>
               <div className="wiz-cant-text">
-                她不会自己改文件、不会自己抓网页。她只有 8 件调度工具 —— 动手的永远是她的成员，出了事她负责。
+                {t("wizard.cantBody")}
               </div>
             </div>
 
             <div style={{ marginTop: 12 }}>
               <div className="h-cap" style={{ marginBottom: 9 }}>
-                造完之后 · 你会看到
+                {t("wizard.afterTitle")}
               </div>
               <div className="wiz-after">
                 <div className="idtile">
                   <div className="k">
                     <Icon name="list" size="sm" />
-                    <span>台账</span>
+                    <span>{t("wizard.afterBoard")}</span>
                   </div>
                   <div className="d" style={{ marginTop: 5 }}>
-                    任务按「事」排，不按「话」
+                    {t("wizard.afterBoardBody")}
                   </div>
                 </div>
                 <div className="idtile">
                   <div className="k">
                     <Icon name="users" size="sm" />
-                    <span>编制</span>
+                    <span>{t("wizard.afterRoster")}</span>
                   </div>
                   <div className="d" style={{ marginTop: 5 }}>
-                    她招的人都在册上
+                    {t("wizard.afterRosterBody")}
                   </div>
                 </div>
                 <div className="idtile">
                   <div className="k">
                     <Icon name="target" size="sm" />
-                    <span>结果</span>
+                    <span>{t("wizard.afterResult")}</span>
                   </div>
                   <div className="d" style={{ marginTop: 5 }}>
-                    交付才算完成
+                    {t("wizard.afterResultBody")}
                   </div>
                 </div>
                 <div className="idtile">
                   <div className="k">
                     <Icon name="shield" size="sm" />
-                    <span>权限</span>
+                    <span>{t("wizard.afterPerm")}</span>
                   </div>
                   <div className="d" style={{ marginTop: 5 }}>
-                    四档，随手看得见
+                    {t("wizard.afterPermBody")}
                   </div>
                 </div>
               </div>

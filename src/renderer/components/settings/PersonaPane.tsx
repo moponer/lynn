@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { IconTile, TONE_OF } from "../../components/Icon";
 import { useT } from "../../i18n";
 
 /** 版本条目（与 contract 里 persona.versions 的 result 同形；那边是内联类型，这里单独命名 */
@@ -40,14 +41,14 @@ export function PersonaPane({ text, msg, versions, onChange, onMsg, onVersions, 
   return (
     <div className="sf-pane">
       <h3>{t("persona.title")}</h3>
-      <p className="sf-lede">{t("persona.lede")}</p>
       {text === null ? (
         <p className="sf-empty">{msg || t("persona.loading")}</p>
       ) : (
-        <>
+        <div className="sf-stack">
           <div className="sf-group">
             <div className="sf-group-head">
-              <b>{t("persona.editTitle")}</b>
+<IconTile name="pen" tone={TONE_OF.pen} size={24} />
+<b>{t("persona.editTitle")}</b>
               <small>{t("persona.hint")}</small>
             </div>
             <textarea
@@ -86,8 +87,8 @@ export function PersonaPane({ text, msg, versions, onChange, onMsg, onVersions, 
           {versions.length > 0 && (
             <div className="sf-group">
               <div className="sf-group-head">
-                <b>{t("persona.versions")}</b>
-                <small>{t("persona.verHint")}</small>
+<IconTile name="pen" tone={TONE_OF.pen} size={24} />
+<b>{t("persona.versions")}</b>
               </div>
               {renderVersions(versions, (id) => {
                 void window.lynn.rpc("persona.rollback", { id }).then((r) => {
@@ -97,7 +98,7 @@ export function PersonaPane({ text, msg, versions, onChange, onMsg, onVersions, 
               })}
             </div>
           )}
-        </>
+        </div>
       )}
     </div>
   );

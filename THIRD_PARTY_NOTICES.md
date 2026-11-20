@@ -60,7 +60,7 @@
 ## 依赖清单（自动生成）
 
 <!-- AUTO-DEPS START（由 scripts/gen-notices.mjs 生成，勿手改） -->
-共 662 个顶层包（含直接与传递依赖）：
+共 664 个顶层包（含直接与传递依赖）：
 
 ```
 @anthropic-ai/sdk@0.129.0
@@ -496,6 +496,7 @@ longest-streak@3.1.0
 loose-envify@1.4.0
 lowercase-keys@2.0.0
 lru-cache@5.1.1
+lucide-react@0.468.0
 markdown-table@3.1.0
 marked-cjk-friendly@0.1.2
 marked@18.0.11
@@ -660,6 +661,7 @@ side-channel-map@1.0.1
 side-channel-weakmap@1.0.2
 side-channel@1.1.1
 signal-exit@3.0.7
+simple-icons@16.38.0
 simple-update-notifier@2.0.0
 source-map-js@1.2.2
 source-map-support@0.5.21
