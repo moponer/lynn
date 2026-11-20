@@ -1,4 +1,5 @@
 import type { FeedCard } from "../shared/contract";
+import { parseMemberReportState } from "../shared/member-report";
 
 /**
  * 风铃的「嘴」——只负责决定**该不该说、说什么**，不负责怎么合成与播放。
@@ -230,16 +231,6 @@ function hasSubstance(text: string): boolean {
   return (String(text ?? "").match(/[\u4e00-\u9fff]/g) ?? []).length >= 4;
 }
 
-/** 成员回报的四种收尾口径：成员档案里要求回报首行写明，这里据此决定怎么说 */
-function reportTone(body: string | undefined): "done" | "reserved" | "blocked" | "missing" | "plain" {
-  const head = String(body ?? "").slice(0, 240);
-  if (/完成有保留|有保留/.test(head)) return "reserved";
-  if (/受阻|卡住做不下去|无法完成|做不了/.test(head)) return "blocked";
-  if (/缺上下文|材料不够|没拿到材料/.test(head)) return "missing";
-  if (/完成|做完了|已交付|已核完/.test(head)) return "done";
-  return "plain";
-}
-
 function candidate(text: string, priority: SpeechCandidate["priority"], reason: SpeechCandidate["reason"]): SpeechCandidate | null {
   const s = text.trim();
   return isMeaningfulSpeech(s) ? { text: s, priority, reason } : null;
@@ -394,7 +385,7 @@ export function pickCardSpeech(card: SpeechCard, prefs: VoicePrefs): SpeechCandi
       const withGist = hasSubstance(gist) ? `：${gist}` : "";
       // 验收对象**不在这里写死**（2026-11-16）：有常驻验收员时是验收员先看，不是风铃。
       // 精确的接收方由内核落卡时的 speak 说明；这里只说"等验收"，不误导。
-      switch (reportTone(card.body)) {
+      switch (parseMemberReportState(card.body)) {
         case "reserved":
           return candidate(`${member}交回了结果${withGist}，说有几处没做到，等${SELF}验收。`, "normal", "delivery");
         case "blocked":

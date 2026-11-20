@@ -135,7 +135,7 @@ export const ROLE_REGISTRY: readonly RoleSpec[] = [
     desc: "跑命令与处置环境：部署、巡检、清障；交付物是命令输出或环境状态",
     strong: ["运维", "部署", "服务器", "环境配置", "巡检", "排查"],
     weak: ["命令", "执行", "清理", "迁移", "浏览器", "操作手", "抓取", "爬取"],
-    template: "vendor/superpowers/skills/systematic-debugging/SKILL.md",
+    template: "adapters/ops.md",
   },
 ];
 

@@ -6,6 +6,7 @@ import { Toolkit, TOOLKIT_SCHEMAS, resolveReadable, resolveWithin, type ToolkitO
 import { renderLessons, type Lesson } from "./member-pool";
 import { memberSurface, searchTools, TOOL_SEARCH_SCHEMA } from "./tool-search";
 import { ToolRegistry } from "./tool-registry";
+import { MEMBER_REPORT_HEAD_LINE, MEMBER_REPORT_MARKER_SLASH } from "../shared/member-report";
 
 /**
  * 成员运行时（M0-09：单层派单真实执行）。
@@ -309,7 +310,7 @@ const SUBMIT_REPORT_SCHEMA: ToolSchema = {
   function: {
     name: "submit_report",
     description:
-      "把这一单的结果交回给风铃：text 开头标状态（【完成】/【完成有保留】/【受阻】/【缺上下文】），写结论、交付了什么与未完成项；deliverables 列用户要带走的产物（会永久保留）；evidence 只做内部核对，可不填。中途进展用 post_message，不要拿它当回报。",
+      `把这一单的结果交回给风铃：text 开头标状态（${MEMBER_REPORT_MARKER_SLASH}），写结论、交付了什么与未完成项；deliverables 列用户要带走的产物（会永久保留）；evidence 只做内部核对，可不填。中途进展用 post_message，不要拿它当回报。`,
     parameters: {
       type: "object",
       properties: {
@@ -562,7 +563,7 @@ export function memberSystemPrompt(input: MemberRunInput): string {
     "",
     "【回报纪律】",
     "- 完成后必须调用 submit_report；evidence 可选：有真实产物就列路径，没有就如实写「无附证据」。**别虚报**——没做完就写做到哪、卡在哪。",
-    "- 开头标状态：【完成】做好且核对过；【完成有保留】做完但有疑虑（写明）；【受阻】卡住（卡在哪、缺什么）；【缺上下文】简报不够（缺什么）。",
+    "- " + MEMBER_REPORT_HEAD_LINE,
     "- 缺关键材料、目标矛盾、工具不够用：**第一轮就停手回报**，不要猜着做——烂交付不如不交付，停下不会怪你。",
     "- 交回报前自审三问：①完成标准逐条过了吗？②交付物与证据里的文件真的存在、是本次产出的吗？③有没有「应该没问题」但没验证的地方？有就改成【完成有保留】并写明。",
     // 写作规则（2026-11-15 重做）：约束的是措辞本身，交付物与回报正文都算
