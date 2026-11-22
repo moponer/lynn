@@ -38,6 +38,14 @@ const KNOWN_EXEC_TOOLS = new Set([
   "kb_add",
   "app_api",
   "ssh_run",
+  "gui_windows",
+  "gui_screenshot",
+  "gui_click",
+  "gui_type",
+  "gui_keys",
+  "gui_wait",
+  "gui_uia",
+  "gui_ocr",
 ]);
 
 /** 回报与发言通道：不占白名单，但也不算"未知工具" */
@@ -107,7 +115,7 @@ export function gateMemberCompile(input: CompileGateInput, defaultPromptsDir: st
     const full = path.join(dir, spec.template);
     if (fs.existsSync(full)) {
       templatePath = spec.template;
-      templateSource = spec.template.startsWith("adapters/") ? "adapter" : "vendor";
+      templateSource = spec.template.startsWith("adapters/") || spec.template.startsWith("local/") ? "adapter" : "vendor";
     } else {
       reasons.push(`注册表说这个角色有模板 ${spec.template}，但文件不在 → 模板缺失`);
     }

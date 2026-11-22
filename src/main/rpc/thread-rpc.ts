@@ -9,7 +9,8 @@ export interface ThreadRpcDeps {
   currentThreadId(): string;
   /** 删群后要断开旧会话（否则落盘会把已删的群写成孤儿文件） */
   setCurrentThreadId(id: string): void;
-  switchThread(id: string): void;
+  /** patrol=true 表示这次是用户主动点开群：顺便补一次本群巡检 */
+  switchThread(id: string, opts?: { patrol?: boolean }): void;
   persistThread(): void;
   enterEmptySession(): void;
   /** 删群时把名下工单一起清掉，不留"无主单" */
@@ -37,13 +38,16 @@ export function createThreadRpc(deps: ThreadRpcDeps): ThreadRpc {
     create(params: unknown): unknown {
       const p = params as { title?: string };
       deps.persistThread();
-      const meta = threads.create(p?.title);
+      // 新群默认不设工作区（2026-11-20）：与 session.new 同一口径，
+      // 不再隐式继承上一个群的目录。要目录由用户从工作区菜单显式选。
+      const meta = threads.create(p?.title, { extras: [] });
       deps.switchThread(meta.id);
       return { ok: true, thread: { id: meta.id, title: meta.title } };
     },
     switchTo(params: unknown): unknown {
       const p = params as { id: string };
-      deps.switchThread(p.id);
+      // 用户点开群 = 可以补巡检；程序化 switch（feed.send / IM）不走这条
+      deps.switchThread(p.id, { patrol: true });
       return { ok: true, thread: { id: p.id, title: threads.get(p.id)?.title ?? "" } };
     },
     rename(params: unknown): unknown {

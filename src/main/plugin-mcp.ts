@@ -32,7 +32,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { loadMcpConfigAt, mcpToolName, type McpServerConfig } from "./mcp";
+import { loadMcpConfigAt, type McpServerConfig } from "./mcp";
 import { checkManifest, type PluginManifest } from "./plugin-manifest";
 import { insideBase } from "./path-guard";
 
@@ -127,16 +127,6 @@ export function scanPluginMcp(dataRoot: string): McpScanResult {
   // 稳定顺序：id 排序。工具面顺序决定请求前缀，不能随目录遍历顺序漂
   servers.sort((a, b) => a.id.localeCompare(b.id));
   return { servers, errors };
-}
-
-/**
- * 插件 MCP 的工具名前缀规则。
- *
- * 直接用 `mcpToolName` 会给 `lynn_a_fs_read_file` 这种名字——
- * 看不出是哪个插件的。这里保留完整来源，排障时能一眼定位。
- */
-export function pluginMcpToolName(serverId: string, tool: string): string {
-  return mcpToolName(serverId, tool);
 }
 
 /** 读 `_state.json`（`Record<插件id, boolean>`，与 PluginHost 同一份真相） */

@@ -7,6 +7,7 @@ import { renderLessons, type Lesson } from "./member-pool";
 import { memberSurface, searchTools, TOOL_SEARCH_SCHEMA } from "./tool-search";
 import { ToolRegistry } from "./tool-registry";
 import { MEMBER_REPORT_HEAD_LINE, MEMBER_REPORT_MARKER_SLASH } from "../shared/member-report";
+import { scrubProfanity, voicePromptBlock } from "../shared/member-voice";
 
 /**
  * 成员运行时（M0-09：单层派单真实执行）。
@@ -51,7 +52,29 @@ export const MEMBER_EXEC_TOOLS = [
   // 外部应用（能力中心 · 连接器）：凭据在核心里，成员只给 app id + 路径/命令
   "app_api",
   "ssh_run",
+  // 桌面 GUI（2026-11-20 P1/P2）：功能验收/界面测试专用；要先 gui_windows 绑定窗口
+  "gui_windows",
+  "gui_screenshot",
+  "gui_click",
+  "gui_type",
+  "gui_keys",
+  "gui_wait",
+  "gui_uia",
+  "gui_ocr",
 ] as const;
+
+/**
+ * 功能验收岗位的最小纪律（2026-11-20 P0）：
+ * 角色模板只用于准入判定，运行时的 system 由档案正文组成；这段保证
+ * 「验收阶梯 / 四种判决 / 同一卡点两次即停」真的进了成员眼前。
+ */
+const FUNCTIONAL_ACCEPTANCE_GUIDE = [
+  "【功能验收纪律（本岗位硬约束）】",
+  "- 判决只有四种：PASS / FAIL_PRODUCT / BLOCKED_HARNESS / BLOCKED_ENV；BLOCKED 不是返工理由。",
+  "- 验收阶梯：L0 CLI/test → L1 UIA → L2 截图+相对坐标 → L3 盲点坐标 → L4 CDP；同层失败两次即升级或判 BLOCKED；同一卡点两次即停。",
+  "- 触发器≠判据：删除看文件系统；UI 只证明渲染/按钮存在。",
+  "- 先 gui_windows 绑定窗口；gui_screenshot 留证；gui_click 用窗口相对坐标并看 changed；原生对话框用 gui_uia；OCR 不可用就保留截图。",
+].join("\n");
 
 export type MemberChatFn = typeof streamChat;
 
@@ -73,6 +96,21 @@ export interface MemberPost {
   text: string;
   /** 这条疑问必须风铃答复才能继续（缺省 = 问一句后继续做不依赖它的部分） */
   needAnswer?: boolean;
+  /**
+   * 推进式进度（P1-D，2026-11-22）：kind=update 时尽量填这四格。
+   * 用户要的回报形态就是"已完成/下一步/预计/困难"，风铃据此掌控全局而不必自己去看。
+   * 全可选：成员只给 text 也用（回退成纯文本进度）。
+   */
+  progress?: {
+    /** 已完成什么（一句话） */
+    done?: string;
+    /** 下一步打算做几件（1~2 句） */
+    next?: string;
+    /** 预计多久交付（如"约 8 分钟"） */
+    eta?: string;
+    /** 困难/风险（无则省略） */
+    blockedBy?: string;
+  };
 }
 
 /**
@@ -189,6 +227,10 @@ export interface MemberRunInput {
   budgetMinutes?: number;
   /** 任务工作区：成员一切文件活动的边界（绝对路径） */
   workdir: string;
+  /** 任务 id（GUI 窗口授权按任务隔离；缺省 = 不给 gui_* 工具） */
+  taskId?: string;
+  /** 数据根（GUI 授权与 harness profile 落盘用） */
+  dataRoot?: string;
   /** 项目名（2026-11-12）：成员要知道自己动的是哪个项目，回报里也得说清 */
   projectName?: string;
   /** 过程文件目录（永远在数据根内，可被清理）；缺省不提示 */
@@ -354,7 +396,7 @@ const POST_MESSAGE_SCHEMA: ToolSchema = {
   function: {
     name: "post_message",
     description:
-      "在群里说一句（中途发言，不是回报）：update=进展（做完哪块、下一步）；finding=已确认的结论/推理结果（带一句依据）；question=有疑问，需要风铃答复（她在你下一轮前回）；risk=发现前提不成立、按简报做不下去、或你前面的结论错了（写清错在哪、改成怎么做）。一次只说一件事、1~3 句，只在有信息量时用。",
+      "在群里说一句（中途发言，不是回报）：update=推进式进度（用 progress 四格：已完成/下一步/预计/困难，风铃据此掌控全局，不必追问）；finding=已确认的结论/推理结果（带一句依据）；question=有疑问，需要风铃答复（她在你下一轮前回）；risk=发现前提不成立、按简报做不下去、或你前面的结论错了（写清错在哪、改成怎么做）。只在有信息量时用，别刷屏。",
     parameters: {
       type: "object",
       required: ["kind", "text"],
@@ -362,7 +404,17 @@ const POST_MESSAGE_SCHEMA: ToolSchema = {
         kind: { type: "string", enum: [...MEMBER_POST_KINDS] },
         text: {
           type: "string",
-          description: `1~3 句人话，≤${POST_MAX_CHARS} 字：结论 / 状态 / 问题本身（不要贴命令输出或整段报告）`,
+          description: `一句话概括（≤${POST_MAX_CHARS} 字）；update 时请配合 progress 四格（不要贴命令输出或整段报告）`,
+        },
+        progress: {
+          type: "object",
+          description: "仅 update：推进式进度四格（尽量都填，风铃靠它判断谁卡住、下一步偏没偏）",
+          properties: {
+            done: { type: "string", description: "已完成什么（一句话）" },
+            next: { type: "string", description: "下一步做哪 1~2 件" },
+            eta: { type: "string", description: "预计多久交付（如：约 8 分钟）" },
+            blockedBy: { type: "string", description: "困难/风险；没有就不要填" },
+          },
         },
         needAnswer: {
           type: "boolean",
@@ -458,6 +510,7 @@ export function memberSystemPrompt(input: MemberRunInput): string {
   const canRun = has("run_command");
   const canOffice = input.tools.some((t) => t.startsWith("office_"));
   const canExt = has("app_api") || has("ssh_run");
+  const canGui = has("gui_windows");
   return [
     `你是「${p.name}」，岗位：${p.role}。你只对风铃（Lynn）负责，不直接面对用户。`,
     `你的单一目标：${p.goal}`,
@@ -474,6 +527,13 @@ export function memberSystemPrompt(input: MemberRunInput): string {
           clipText(p.body, BODY_BUDGET),
         ]
       : []),
+    // 功能验收：模板在 prompts/local，但运行时靠这段把硬纪律带进来（2026-11-20 P0）
+    // 说话的样子（2026-11-20）：只影响腔调，不影响交付结构。
+    // 放在 system 里是安全的——voice 是档案级、跨任务不变的；每单才变的东西都在首条 user 里。
+    ...(() => {
+      const block = voicePromptBlock(p.voice);
+      return block ? ["", block] : [];
+    })(),
     "",
     "【你的工具】",
     // 具体工具清单不写进 system（2026-11-19 C2 缓存修复）：工具集随单变，写进 system 会让
@@ -504,6 +564,18 @@ export function memberSystemPrompt(input: MemberRunInput): string {
       ? [
           // 外部应用（2026-11-15）：凭据在核心里，成员只给 app id + 路径/命令
           "- 外部应用：`app_api` 调已连接的 GitHub / Gitee / AtomGit / 网盘（只给 app id 与路径，令牌由内核带上）；`ssh_run` 跑只读排查命令。两者以只读为主，写操作前先说清对象与影响。",
+        ]
+      : []),
+    ...(canGui
+      ? [
+          "",
+          "【桌面 GUI 验收（功能验收专用）】",
+          "- **先绑定再操作**：gui_windows 列出窗口 → 带 hwnd 再调一次绑定。一个任务只能绑一个窗口；窗口关了就失败，不要换别的窗口硬试。",
+          "- **先截图再断言**：gui_screenshot 存 PNG（路径+hash）。截图为空/全白 = 渲染失败；能看到界面才继续点。",
+          "- **点击用窗口相对坐标**（截图上的 x/y），不是屏幕坐标；每次点击后看返回的 changed。changed=false 先核对坐标/窗口是否前台，不要直接判产品失败。",
+          "- **原生文件对话框用 gui_uia**（ValuePattern 填完整路径 + Invoke 打开），不要 SendKeys 盲打；页面内控件 UIA 读不到时，才走截图+相对坐标。",
+          "- **等待用 gui_wait**（window/stable/change/file/text），不要固定 sleep 后盲点。",
+          "- 同一动作/同一路径失败 2 次就停：按【受阻】回报，写清试过哪几层、缺什么，不要在同一层换参数重试。",
         ]
       : []),
     ...(canOffice
@@ -583,6 +655,11 @@ export function memberSystemPrompt(input: MemberRunInput): string {
  */
 export function memberTaskIntro(input: MemberRunInput): string {
   const parts: string[] = [`【本次任务简报（截止：${input.deadline}）】\n${input.brief}`];
+  // 功能验收的硬纪律放首条 user（不进 system）：它随岗位变，但只在验收类任务出现，
+  // 不该让所有成员每轮都付这段固定成本（2026-11-20 P0）。
+  const acceptanceRole =
+    input.profile.roleId === "functional-tester" || /功能测试|功能验收|验收员|黑盒/.test(input.profile.role);
+  if (acceptanceRole) parts.push(FUNCTIONAL_ACCEPTANCE_GUIDE);
   if (input.forbidden?.length) {
     parts.push(
       [
@@ -693,6 +770,8 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
     signal: () => input.signal,
     writableRoots: input.writableRoots,
     onBeforeCommand: input.onBeforeCommand,
+    // GUI 驱动只在“任务 + 数据根”都给了时才挂：没给的白名单里也不会有 gui_*。
+    ...(input.taskId && input.dataRoot ? { gui: { taskId: input.taskId, dataRoot: input.dataRoot } } : {}),
   });
   const maxTurns = Math.max(1, Math.min(input.maxTurns ?? input.profile.limits?.maxTurns ?? 12, 40));
   /**
@@ -850,7 +929,8 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
       if (!(MEMBER_POST_KINDS as readonly string[]).includes(kind)) {
         return `kind 只能是 ${MEMBER_POST_KINDS.join(" / ")}（收到：${kind || "空"}）。`;
       }
-      const text = String(args.text ?? "").trim().replace(/\n{3,}/g, "\n\n");
+      const scrubbed = scrubProfanity(String(args.text ?? "").trim().replace(/\n{3,}/g, "\n\n"));
+      const text = scrubbed.text;
       if (!text) return "发言正文不能为空：一句话说清结论 / 状态 / 问题。";
       if (text.length > POST_MAX_CHARS) {
         return `太长（${text.length} 字）：群里的发言压到 ${POST_MAX_CHARS} 字内，细节留给回报与交付物。`;
@@ -864,11 +944,29 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
       postedKeys.add(text);
       postedCount += 1;
       lastPostTurn = turns;
-      const receipt = input.onMessage?.({ kind, text, needAnswer: args.needAnswer === true });
-      return receipt?.trim() || "已记录。";
+      // P1-D：把结构化进度四格带进 MemberPost（缺省不填则回退纯文本）
+      const rawProgress = args.progress && typeof args.progress === "object" ? (args.progress as Record<string, unknown>) : null;
+      const progress = rawProgress
+        ? {
+            done: String(rawProgress.done ?? "").trim() || undefined,
+            next: String(rawProgress.next ?? "").trim() || undefined,
+            eta: String(rawProgress.eta ?? "").trim() || undefined,
+            blockedBy: String(rawProgress.blockedBy ?? "").trim() || undefined,
+          }
+        : undefined;
+      const receipt = input.onMessage?.({
+        kind,
+        text,
+        needAnswer: args.needAnswer === true,
+        ...(progress && (progress.done || progress.next || progress.eta || progress.blockedBy) ? { progress } : {}),
+      });
+      const note = scrubbed.hit ? "（脏话已替换成※：说话可以冲，别用脏字）" : "";
+      return `${receipt?.trim() || "已记录。"}${note}`;
     }
     if (name === "submit_report") {
-      const text = String(args.text ?? "").trim();
+      // 回报正文同样过一遍脏话替换（2026-11-20）：允许难听、不允许脏字。
+      const scrubbed = scrubProfanity(String(args.text ?? "").trim());
+      const text = scrubbed.text;
       const evidence = (Array.isArray(args.evidence) ? args.evidence : []).map(String).filter(Boolean);
       if (!text) return "回报正文不能为空。";
       // 证据必须在「工作区 ∪ 用户授权的只读根」里真实存在。
@@ -935,7 +1033,9 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
         : text;
       finalEvidence = evidence;
       finalDeliverables = deliverables;
-      return "回报已收下，本轮执行结束。";
+      return scrubbed.hit
+        ? "回报已收下（正文里的脏话已替换成※：说话可以冲、可以难听，别用脏字）。本轮执行结束。"
+        : "回报已收下，本轮执行结束。";
     }
     if (!(MEMBER_EXEC_TOOLS as readonly string[]).includes(name)) {
       // 只说"没有这个工具"会让它接着猜下一个名字（实测出现 read_dir 这种凭印象拼的名字）。

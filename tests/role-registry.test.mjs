@@ -50,9 +50,9 @@ const member = (over = {}) => ({
   ...over,
 });
 
-test("注册表：11 个成员角色，id 唯一，不含 orchestrator", () => {
-  assert.equal(ROLE_REGISTRY.length, 11, "07 章 §3 的枚举是 11 项");
-  assert.equal(new Set(MEMBER_ROLE_IDS).size, 11, "roleId 不得重复");
+test("注册表：12 个成员角色，id 唯一，不含 orchestrator", () => {
+  assert.equal(ROLE_REGISTRY.length, 12, "07 章 §3 原枚举 11 项 + 功能验收 1 项");
+  assert.equal(new Set(MEMBER_ROLE_IDS).size, 12, "roleId 不得重复");
   assert.ok(!MEMBER_ROLE_IDS.includes("orchestrator"), "orchestrator 是风铃自己，成员不该占这个岗位");
   assert.ok(MEMBER_ROLE_IDS.includes(FALLBACK_ROLE), "兜底角色必须在注册表里");
   for (const r of ROLE_REGISTRY) {

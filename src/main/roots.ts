@@ -217,10 +217,3 @@ export function rootDirError(p: string): string | null {
   }
 }
 
-/** 界面短名：客户资料 · D 盘根 · LynnWorkspace */
-export function rootLabel(p: string): string {
-  const abs = asAbs(p);
-  if (!abs) return "无工作区";
-  if (isDriveRoot(abs)) return `${path.parse(abs).root.replace(/[\\/]/g, "") || abs} 盘`;
-  return path.basename(abs) || abs;
-}

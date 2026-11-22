@@ -385,7 +385,13 @@ export class L1Host {
     for (const entry of this.deps.listEntries()) {
       if (!entry.enabled) continue;
       try {
-        await this.activate(entry.id);
+        const r = await this.activate(entry.id);
+        /**
+         * 2026-11-20：activate 的失败是**返回 ok:false**，不是抛异常。
+         * 早先这里只接住了抛出的错误，于是"启用着但没加载起来"在日志里完全看不见——
+         * 用户看到工作台提示"请去能力中心打开开关"，可那个开关本来就是开的。
+         */
+        if (!r.ok) this.lastErrors.push(`${entry.id}: ${r.detail}`);
       } catch (err) {
         this.lastErrors.push(`${entry.id}: ${err instanceof Error ? err.message : String(err)}`);
       }

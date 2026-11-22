@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8">
+  <title>示例舞台视图</title>
+  <style>
+    /* 数据桥下发的主题令牌（stage-init）。画布底色 --bg 必须由你自己涂满：
+       iframe 默认白底，深色主题下会露出一块惨白板。 */
+    :root { --ink:#e6ebee; --ink-3:#8c979d; --ink-4:#5e6a72; --bg:#141c1c; --desk2:#101a1a; --sheet:#182624; --rule:rgba(127,127,127,.25); --ok:#6fa892; --warn:#c9a35c; }
+    html, body { margin:0; padding:0; height:100%; background:var(--bg); }
+    body { font:13px/1.5 system-ui,"Segoe UI","PingFang SC",sans-serif; color:var(--ink); display:flex; flex-direction:column; }
+    header { display:flex; align-items:baseline; gap:16px; padding:10px 16px; background:var(--desk2);
+             box-shadow:inset 0 -1px 0 var(--rule); flex:none; }
+    header b { font-size:15px; }
+    header .sub { color:var(--ink-3); font-size:12px; }
+    main { flex:1; min-height:0; display:grid; grid-template-columns:minmax(280px,1fr) minmax(280px,1fr); gap:12px; padding:12px 16px; overflow:hidden; }
+    section { background:var(--sheet); border-radius:8px; padding:12px 14px; overflow:auto; min-height:0; }
+    section h2 { margin:0 0 8px; font-size:12px; font-weight:600; color:var(--ink-3); letter-spacing:.06em; }
+    .row { display:flex; justify-content:space-between; gap:12px; padding:6px 0; border-bottom:1px solid var(--rule); font-size:12px; }
+    .row:last-child { border-bottom:0; }
+    .row .t { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .row .s { flex:none; color:var(--ink-3); }
+    .row .s.running { color:var(--ok); }
+    .msg { padding:8px 0; border-bottom:1px solid var(--rule); font-size:12px; }
+    .msg:last-child { border-bottom:0; }
+    .msg .who { color:var(--ink-3); font-size:11px; margin-bottom:2px; }
+    .msg.streaming .who::after { content:" ●"; color:var(--warn); }
+    footer { flex:none; display:flex; align-items:center; gap:10px; padding:8px 16px;
+             color:var(--ink-4); font-size:11px;
+             box-shadow:inset 0 1px 0 var(--rule);
+             /* 右下角留给宿主兜底切换器（约 220×32） */ padding-right:240px; }
+    #cmd { flex:1; min-width:0; padding:4px 8px; font:inherit; font-size:12px;
+           color:var(--ink); background:var(--desk-2); border:1px solid var(--rule); outline:none; }
+    #send { flex:none; padding:4px 10px; font:inherit; font-size:12px; cursor:pointer;
+            color:var(--ink); background:var(--sheet-2); border:1px solid var(--rule); }
+    .empty { color:var(--ink-4); font-size:12px; padding:8px 0; }
+    header .sub { margin-right:10px; }
+  </style>
+</head>
+<body>
+  <header>
+    <!-- 2026-11-22：窗口栏（拖动/最小化最大化关闭/回任务台）由宿主 stage.view 窗框栏统一提供，
+         插件内不再自带退出钮与品牌条，只留视图内容。 -->
+    <b id="project">示例舞台视图</b>
+    <span class="sub" id="stat">等待宿主数据…</span>
+  </header>
+  <main>
+    <section>
+      <h2>工单（desk.jobs）</h2>
+      <div id="jobs"><p class="empty">快照还没到。</p></div>
+    </section>
+    <section>
+      <h2>消息流（desk.feed，最近 8 条）</h2>
+      <div id="feed"><p class="empty">快照还没到。</p></div>
+    </section>
+  </main>
+  <footer>
+    <span id="ev">内核事件：0</span>
+    <input id="cmd" placeholder="下令（stage-action: send）…" maxlength="2000">
+    <button id="send">SEND</button>
+    <span>stage.view · 数据桥演示</span>
+  </footer>
+  <script>
+    /**
+     * stage.view 数据桥契约（2026-11-21）—— 只有四条消息，全部带 lynn:true 与 plugin id：
+     *
+     * 收（宿主 → 你）：
+     *   { type:"stage-init",      plugin, theme }        主题令牌整表；主题变化时重发
+     *   { type:"stage-snapshot",  plugin, desk }         Desk 模型整帧（宿主 150ms 合并，结构化克隆）
+     *   { type:"stage-event",     plugin, ev }           内核事件原样转发（流式补字靠它保实时）
+     * 发（你 → 宿主）：
+     *   { type:"stage-ready",     plugin }               脚本就绪；宿主立刻补发 init + 快照
+     *
+     * 纪律：
+     *   - 快照与事件订阅在宿主 App 里已经拉好，你【拿不到 window.lynn，也没有通用 RPC】；
+     *     桥只有读，没有写——要动作（派单/裁决）请走工作台（workbench）模式。
+     *   - 别访问 parent/top 的 DOM（sandbox 没有 allow-same-origin，必抛错）；
+     *   - 别外联（CSP connect-src 'none'）。
+     * 完整字段见 src/renderer/desk/model.ts 的 Desk / DeskJob / FeedCard。
+     */
+    var PLUGIN_ID = "lynn.template.stageview";
+    var evCount = 0;
+
+    function el(id) { return document.getElementById(id); }
+    function esc(s) {
+      return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
+        return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+      });
+    }
+
+    function paintTheme(theme) {
+      if (!theme) return;
+      var root = document.documentElement;
+      for (var k in theme) root.style.setProperty("--" + k, theme[k]);
+    }
+
+    /** Desk 模型整帧重画。示例只用了 jobs / feed / running / project 四个字段——
+        完整清单见 model.ts，你能拿到与任务台、全景台同一份只读数据。 */
+    function paintDesk(desk) {
+      if (!desk) return;
+      el("project").textContent = desk.project || "示例舞台视图";
+      var running = (desk.running || []).length;
+      var jobs = desk.jobs || [];
+      var active = jobs.filter(function (j) { return j.status === "in_progress"; }).length;
+      el("stat").textContent =
+        "成员在跑 " + running + " · 工单 " + active + "/" + jobs.length + " · 团队 " + (desk.teamCount || 0);
+
+      el("jobs").innerHTML = jobs.length
+        ? jobs.slice(0, 40).map(function (j) {
+            var run = j.status === "in_progress";
+            return '<div class="row"><span class="t">' + esc(j.title) +
+                   '</span><span class="s' + (run ? " running" : "") + '">' + esc(j.statusLabel || j.status || "") + "</span></div>";
+          }).join("")
+        : '<p class="empty">这个群眼下没有工单。</p>';
+
+      var feed = (desk.feed || []).filter(function (c) { return c.text || c.title; }).slice(-8).reverse();
+      el("feed").innerHTML = feed.length
+        ? feed.map(function (c) {
+            return '<div class="msg' + (c.streaming ? " streaming" : "") + '"><div class="who">' +
+                   esc(c.kind || "") + (c.title ? " · " + esc(c.title) : "") + "</div>" +
+                   esc((c.text || "").slice(0, 200)) + "</div>";
+          }).join("")
+        : '<p class="empty">还没有往来。</p>';
+    }
+
+    addEventListener("message", function (e) {
+      var d = e.data;
+      if (!d || d.lynn !== true || d.plugin !== PLUGIN_ID) return;
+      if (d.type === "stage-init") paintTheme(d.theme);
+      if (d.type === "stage-snapshot") paintDesk(d.desk);
+      if (d.type === "stage-event") {
+        evCount++;
+        el("ev").textContent = "内核事件：" + evCount + "（最近：" + esc(d.ev && d.ev.type) + "）";
+        /* 增量已由宿主合并进下一帧快照；要自己画流式正文就直接读 d.ev */
+      }
+      if (d.type === "stage-action-result") onActionResult(d);
+    });
+
+    /* 功能通道：stage-action（申报制）——manifest 里 contributes.actions 逐项申报
+       （本模板申报了 ["send"]），宿主只放行「已申报 ∧ 在注册表里」的动作。
+       回执按 requestId 对应；发出去的消息会经快照回到你的消息流里。 */
+    var reqSeq = 0;
+    function sendCmd() {
+      var input = document.getElementById("cmd");
+      var text = input.value.trim();
+      if (!text) return;
+      reqSeq += 1;
+      parent.postMessage({
+        lynn: true, type: "stage-action", plugin: PLUGIN_ID,
+        action: "send", requestId: "cmd-" + reqSeq, params: { text: text, mode: "queue" },
+      }, "*");
+      input.value = "";
+      el("ev").textContent = "已发 #" + reqSeq + " · 等回执";
+    }
+    document.getElementById("send").addEventListener("click", sendCmd);
+    document.getElementById("cmd").addEventListener("keydown", function (e) {
+      if (e.key === "Enter") sendCmd();
+    });
+
+    function onActionResult(d) {
+      el("ev").textContent = d.ok ? "已发 ✓（宿主已入队）" : "动作被拒：" + (d.error || "?");
+    }
+
+    /* 脚本晚于 onLoad 注册监听也没关系：宿主收到 stage-ready 会立刻补发 init + 快照 */
+    parent.postMessage({ lynn: true, type: "stage-ready", plugin: PLUGIN_ID }, "*");
+  </script>
+</body>
+</html>

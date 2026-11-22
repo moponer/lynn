@@ -56,6 +56,27 @@ test("第三方 UI 插件必须 sandbox=true", () => {
   assert.equal(checkUiPlugin({ ...base, source: "third-party", sandbox: true }).ok, true);
 });
 
+test("stage.view 一律 sandbox=true（整屏舞台只有 iframe 呈现，2026-11-21 做实）", () => {
+  const ok = checkUiPlugin({ ...base, slots: ["stage.view"], source: "third-party", sandbox: true });
+  assert.equal(ok.ok, true, ok.issues.join("；"));
+  // 官方也一样：stage.view 没有"宿主内组件"形态，要宿主组件请走 stage.console
+  const bad = checkUiPlugin({ ...base, slots: ["stage.view"], sandbox: false });
+  assert.equal(bad.ok, false);
+  assert.ok(bad.issues.some((i) => i.includes("stage.view")), bad.issues.join("；"));
+});
+
+test("contributes.actions：U 档专属，逐项对注册表校验（申报制，2026-11-21）", () => {
+  const ok = checkUiPlugin({ ...base, tier: "U", source: "third-party", sandbox: true, actions: ["send", "abort"] });
+  assert.equal(ok.ok, true, ok.issues.join("；"));
+
+  const unknown = checkUiPlugin({ ...base, tier: "U", actions: ["send", "wipeDisk"] });
+  assert.equal(unknown.ok, false, "注册表之外的动作必须拒——这是申报制的全部意义");
+  assert.ok(unknown.issues.some((i) => i.includes("wipeDisk")), unknown.issues.join("；"));
+
+  const notU = checkUiPlugin({ ...base, tier: "L0", slots: ["stage.console"], view: "console", actions: ["send"] });
+  assert.equal(notU.ok, false, "L0 是声明式产物，没有运行时去执行动作");
+});
+
 test("id / version / slots 不合法都拒绝", () => {
   assert.equal(checkUiPlugin({ ...base, id: "myplugin" }).ok, false);
   assert.equal(checkUiPlugin({ ...base, version: "1" }).ok, false);

@@ -11,12 +11,9 @@ import { endpointRiskLevel } from "../shared/endpoint-risk";
 import { redactSecrets } from "../shared/redact";
 export { redactSecrets };
 
-/**
- * 端点错误响应体脱敏（2026-11-13 审计 #16）：非 2xx 响应体原文会进错误消息 → feed 卡、
- * agent.log、系统通知。部分网关的 4xx 会回显请求内容（含 Authorization 头或 key 片段）。
- * 截断只是限长不是脱敏——统一规则在 src/shared/redact.ts（2026-11-16 与 memory 合并，
- * 此前两处各写一份、覆盖的令牌形态不同）；上面已 import + re-export。
- */
+// 端点错误响应体脱敏（2026-11-13 审计 #16）：非 2xx 响应体原文会进错误消息 → feed 卡、
+// agent.log、系统通知；部分网关的 4xx 会回显请求内容（含 Authorization 头或 key 片段）。
+// 截断只是限长不是脱敏——统一规则在 src/shared/redact.ts（与 memory 共用一份）。
 
 /**
  * 携带 API Key 的出站探测统一风险闸（2026-11-13 审计 #6）：

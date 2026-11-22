@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { normalizeRoots, primaryOf, type RootSet } from "./roots";
 
+
 /**
  * 团队存储（§4.10.7）—— 成员 = 书面岗位（Markdown + YAML frontmatter）。
  * 用户可直接打开改；我们只定义 v1 的字段与往返，不做 YAML 通用解析。
@@ -45,6 +46,12 @@ export interface MemberProfile {
   escalateWhen: string;
   /** 头像库 id（见 shared/avatars）：用户可在设置→团队里改，招募时自动分配 */
   avatarId?: string;
+  /**
+   * 说话的样子（2026-11-20，见 shared/member-voice）：一句自由文本，≤40 字，
+   * 由风铃按岗位挑种子或自己写。只影响他**怎么说**，不影响干什么、
+   * 也不影响四态/结论/产物这套结构。缺省 = 随岗位。
+   */
+  voice?: string;
   /** 常驻验收员岗位（2026-11-15）：只做验收、不参与执行；风铃据此把验收下沉给成员 */
   acceptor?: boolean;
   /** 正文：这个岗位怎么做事的说明（由风铃写，可迭代） */
@@ -88,6 +95,7 @@ export function serializeMemberProfile(p: MemberProfile): string {
     ...(p.memberId ? [`member_id: ${JSON.stringify(p.memberId)}`] : []),
     ...(p.acceptor ? [`acceptor: true`] : []),
     ...(p.avatarId ? [`avatar_id: ${JSON.stringify(p.avatarId)}`] : []),
+    ...(p.voice?.trim() ? [`voice: ${JSON.stringify(p.voice.trim())}`] : []),
   ].join("\n");
   return `---\n${fm}\n---\n\n${p.body.trim()}\n`;
 }
@@ -174,6 +182,9 @@ export function parseMemberProfile(md: string): MemberProfile {
     escalateWhen: str("escalate_when"),
     ...(lines.some((l) => l.startsWith("avatar_id:"))
       ? { avatarId: JSON.parse(lines.find((l) => l.startsWith("avatar_id:"))!.slice(10).trim()) as string }
+      : {}),
+    ...(lines.some((l) => l.startsWith("voice:"))
+      ? { voice: JSON.parse(lines.find((l) => l.startsWith("voice:"))!.slice(6).trim()) as string }
       : {}),
     ...(lines.some((l) => l.startsWith("acceptor:"))
       ? { acceptor: (() => {
@@ -438,7 +449,7 @@ export class TeamStore {
   updateMember(
     teamId: string,
     name: string,
-    patch: { role?: string; goal?: string; body?: string; avatarId?: string },
+    patch: { role?: string; goal?: string; body?: string; avatarId?: string; voice?: string },
   ): MemberProfile {
     const p = this.readMember(teamId, name);
     const next: MemberProfile = {
@@ -447,6 +458,7 @@ export class TeamStore {
       ...(patch.goal !== undefined ? { goal: patch.goal.trim() } : {}),
       ...(patch.body !== undefined ? { body: patch.body } : {}),
       ...(patch.avatarId !== undefined ? { avatarId: patch.avatarId } : {}),
+      ...(patch.voice !== undefined ? { voice: patch.voice.replace(/\s+/g, " ").trim().slice(0, 40) } : {}),
     };
     if (!next.role) throw new Error("角色不能为空（这一列是成员卡上显示的身份）");
     if (!next.goal) throw new Error("单一目标不能为空（成员据此收敛行为）");

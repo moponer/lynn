@@ -291,6 +291,39 @@ if (process.env.LYNN_PREVIEW_TABLEREPORT) {
   });
 }
 
+
+// 长回复走查（LYNN_PREVIEW_LONGOUTPUT=1）：照实机那条巡检结论造一遍，
+// 专门看「**小节名** / 列表 / 长路径」在中间栏里的层次。
+if (process.env.LYNN_PREVIEW_LONGOUTPUT) {
+  feed.push({
+    id: "c-longoutput",
+    kind: "lynn",
+    createdAt: "18:37",
+    author: { kind: "lynn", name: "风铃" },
+    text: [
+      "巡检结论：两张单都还没验收，我把验收报告正文读完了（10629 字，全文），构建诊断员的回报只拿到截断摘要（4564 字，产物清单里没找到可读的报告文件），所以下面把「已核实」和「只有摘要」分开写。",
+      "",
+      "**已核实的硬事实**",
+      "",
+      "- exe 在：`F:\\cleanking\\build\\bin\\CleanKing.exe`，11,380,736 字节，mtime 2026-11-20 18:33。工程根无 exe、无 `dist\\`，`build\\windows\\` 只有 icon.ico/info.json/wails.exe.manifest——工程内唯一一份。",
+      "- 它能真跑：stdout 只有一行 `2026/11/20 18:35:46 [WebView2] Environment created successfully`，18 秒时 tasklist 仍查到 PID 7984 / 25,564 K，无报错。退出原因没抓到，GUI 界面和删除主流程一次都没验。",
+      "- go.mod 没被降级：仍锁 `github.com/wailsapp/wails/v2 v2.17.1`。",
+      "",
+      "**两处不通过，我认可验收员的判断**",
+      "",
+      "1. 构建留痕断了。工作区里唯一一份 wails 日志 `wails_build2.txt` 是失败的（EXIT=1，CLI v2.11.0 试图改 go.mod 被 ACL 拒）。现存 exe 的 mtime 比所有失败日志晚约一天——成功构建确实发生过，但命令和输出一个字都没落盘。",
+      "2. 改动边界越界。`go env` 默认仍是 `GOPATH=C:\\Users\\Administrator\\go`、`GOCACHE=C:\\Users\\Administrator\\AppData\\Local\\go-build`，构建期临时目录落在 `F:\\TMP-RU~1\\go-build`（F:\\ 根，不在工程内）。",
+      "",
+      "**这轮没做完的**（工具轮次用尽，我没有发出任何验收/返工动作）",
+      "",
+      "- 两张单都还没 `review_result` / `accept_or_reject`，返工单也还没派。",
+      "- 待派原单返工给构建诊断员：补 `docs\\wails_build_success.txt`（CLI 版本、编译器绝对路径、EXIT=0、产物绝对路径+字节+mtime、GOPATH/GOMODCACHE/GOCACHE/TMPDIR 取值）。",
+      "",
+      "说「继续」我就把上面三张单（两张返工 + 验收登记）发出去，并把工具链那块的只读授权一起给。",
+    ].join("\n"),
+  });
+}
+
 const avatarPicks = {};
 const snapshot = {
   workspace: {
@@ -867,6 +900,46 @@ if (process.env.LYNN_PREVIEW_OUT) {
   }
 }
 
+
+// 交付箱多任务走查（LYNN_PREVIEW_OUTMULTI=1）：一张单多文件 + 多张单各一个文件，
+// 专门看窄栏里卡片会不会挤、长标题会不会溢出。
+if (process.env.LYNN_PREVIEW_OUTMULTI) {
+  const base = snapshot.board.track.find((t) => t.id === "WO-2418");
+  if (base) {
+    base.deliverables = [
+      { path: "F:\\cleanking\\build\\bin\\CleanKing.exe", ref: "artifacts/CleanKing.exe", bytes: 22528 },
+      { path: "F:\\cleanking\\docs\\构建日志.md", ref: "artifacts/构建日志.md", bytes: 12000 },
+      { path: "F:\\cleanking\\frontend\\npm_build.log", ref: "artifacts/npm_build.log", bytes: 8000 },
+      { path: "F:\\cleanking\\frontend\\npm_install.log", ref: "artifacts/npm_install.log", bytes: 6000 },
+    ];
+  }
+  const extras = [
+    ["cleanking 工程结构与构建断点勘察", "F:\\cleanking\\docs\\勘察报告.md", "artifacts/勘察报告.md", 28000],
+    ["CleanKing exe 独立验收", "F:\\cleanking\\docs\\acceptance.md", "artifacts/acceptance.md", 17000],
+    ["CleanKing.exe 核心功能独立验证（GUI 启动 + 强制删除）", "F:\\cleanking\\docs\\acceptance_function.md", "artifacts/acceptance_function.md", 9000],
+    ["ForceDelete 后端链路验证（脱离 GUI）", "F:\\cleanking\\docs\\acceptance_backend.md", "artifacts/acceptance_backend.md", 900],
+  ];
+  extras.forEach(([title, p, ref, bytes], i) => {
+    snapshot.board.track.push({
+      id: "WO-91" + i,
+      teamId: "t1",
+      title,
+      status: "done",
+      statusNote: "done · 顾明 · 证据 1",
+      member: "顾明",
+      at: now,
+      threadId: "t-main",
+      evidenceCount: 1,
+      evidence: [],
+      version: 1,
+      rejectRounds: 0,
+      reviewer: "user",
+      verdict: "pass",
+      deliverables: [{ path: p, ref, bytes }],
+    });
+  });
+}
+
 // 卡住（blocked）：连续两个节点没交新证据。默认就挂一张——
 // 走查要能看见「卡住 2 时 41 分」转红 + 卡上的「停掉止损」。
 snapshot.board.track.push({
@@ -944,6 +1017,19 @@ if (process.env.LYNN_PREVIEW_EMPTY) {
       m.lastStep = undefined;
     }
   }
+}
+
+// 走查「正在输入」（2026-11-22）：最后一条是你刚发的话，回合 busy 但风铃还没开口。
+// 渲染层应只画一枚三点气泡，不应该再出现第二条「风铃」消息或重复头像。
+if (process.env.LYNN_PREVIEW_TYPING) {
+  snapshot.feed.push({
+    id: "c-typing",
+    kind: "user",
+    createdAt: "14:41",
+    text: "好，那三家下期一起补。",
+    author: { kind: "user" },
+  });
+  snapshot.turn = { phase: "accepted", busy: true, pending: 0, taskId: "WO-2418" };
 }
 
 contextBridge.exposeInMainWorld("lynn", {
@@ -1404,7 +1490,28 @@ contextBridge.exposeInMainWorld("lynn", {
                 enabled: true,
               },
             ]
-          : [];
+          : [
+              // 工作台插件（2026-11-20）：左栏底部「插件」组是这次重做的界面面，
+              // 走查夹具里必须有一条，否则这组永远不出现、截图也看不到。
+              {
+                id: "lynn.core.junk-cleaner.ui",
+                name: "风铃清理台",
+                version: "1.0.0",
+                slots: [],
+                source: "official",
+                sandbox: true,
+                tier: "U",
+                enabled: true,
+                description: "扫描数据目录占用、预览可清理项、执行清理。",
+                workbench: {
+                  title: "资源清理",
+                  icon: "broom",
+                  entry: "workbench.html",
+                  sidebar: true,
+                  html: "<p>preview</p>",
+                },
+              },
+            ];
       return { plugins, errors: [] };
     }
     if (method === "plugins.list") {
@@ -1420,6 +1527,25 @@ contextBridge.exposeInMainWorld("lynn", {
             description: "整屏控制台视图：态势球 + 双流 + 军印",
             slots: ["stage.console"],
             view: "console",
+          },
+          // 同名两包（2026-11-20）：列表要合并成一张卡——走查必须能看见这个合并
+          {
+            id: "lynn.core.junk-cleaner",
+            name: "风铃清理台",
+            version: "1.0.0",
+            tier: "L1",
+            enabled: true,
+            loadable: true,
+            description: "扫描数据目录的后台任务 / 会话 / 日志 / 临时文件 / 插件残留，给出占用与可清理清单，并执行清理。",
+          },
+          {
+            id: "lynn.core.junk-cleaner.ui",
+            name: "风铃清理台",
+            version: "1.0.0",
+            tier: "U",
+            enabled: true,
+            loadable: true,
+            description: "资源清理工作台：扫描数据目录占用、预览可清理项、执行清理；从左侧栏「插件」进入。",
           },
           {
             id: "lynn.theme.console",
@@ -1437,6 +1563,63 @@ contextBridge.exposeInMainWorld("lynn", {
           },
         ],
         errors: [],
+      };
+    }
+    // 插件详情（2026-11-20）：文件树 + 源码 + README。走查里给一份真实感的清单，
+    // 否则详情页只能看到空态，没法检查排版。
+    if (method === "plugins.files") {
+      return {
+        ok: true,
+        files: [
+          { path: "README.md", bytes: 1744 },
+          { path: "index.ts", bytes: 14624 },
+          { path: "lang-zh.json", bytes: 539 },
+          { path: "plugin.json", bytes: 715 },
+          { path: "style.css", bytes: 543 },
+          { path: "ui/README.md", bytes: 708 },
+          { path: "ui/plugin.json", bytes: 511 },
+          { path: "ui/workbench.html", bytes: 6149 },
+        ],
+        truncated: false,
+      };
+    }
+    if (method === "plugins.file") {
+      const rel = String((params && params.path) || "");
+      if (rel === "README.md") {
+        return {
+          ok: true,
+          bytes: 1744,
+          truncated: false,
+          text: "# 风铃清理台（L1 + U 组合插件）\n\n风铃的「资源管理器 + 大扫除」：\n\n- **L1 工具**（`index.ts`）：扫描 `~/.lynn` 数据目录，按后台任务 / 会话 / 日志 / 临时 / 检查点 / 插件残留分类。\n- **U 档界面**（`ui/`）：从左侧栏「插件」进入的独立工作台。\n- **形态层**（`style.css`）：颜色走宿主令牌。\n\n## 工具清单\n\n| 工具 | 作用 |\n|---|---|\n| `junk_scan` | 扫描数据目录，按规则分类 |\n| `junk_clean` | 清理可清理文件（默认 dryRun） |\n| `resource_report` | 读进程内存 / 运行时长 / 数据目录占用 |\n\n> 删东西前先看清单：`junk_clean` 默认 `dryRun=true`。\n",
+        };
+      }
+      if (rel === "plugin.json") {
+        return {
+          ok: true,
+          bytes: 715,
+          truncated: false,
+          text: JSON.stringify(
+            {
+              id: "lynn.core.junk-cleaner",
+              name: "风铃清理台",
+              version: "1.0.0",
+              tier: "L1",
+              entry: "index.ts",
+              permissions: { fs: ["$HOME/.lynn/**"], net: [], proc: false, secrets: [] },
+              contributes: { tools: ["junk_scan", "junk_clean", "resource_report", "junk_categories"] },
+            },
+            null,
+            2,
+          ),
+        };
+      }
+      return {
+        ok: true,
+        bytes: 1200,
+        truncated: false,
+        text: "// 走查夹具：这里只放一小段占位源码，真实内容由主进程按插件目录读出\n" +
+          "import type { LynnPlugin } from '@lynn/sdk';\n\nexport default function plugin(): LynnPlugin {\n" +
+          "  return {\n    tools: ['junk_scan', 'junk_clean', 'resource_report'],\n    async scan(root) {\n      return { categories: [] };\n    },\n  };\n}\n",
       };
     }
     if (method === "plugins.status") {

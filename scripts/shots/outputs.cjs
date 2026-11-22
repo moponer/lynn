@@ -8,11 +8,12 @@ module.exports = {
     );
     await new Promise((r) => setTimeout(r, 400));
     const info = await win.webContents.executeJavaScript(`(() => ({
-      rows: [...document.querySelectorAll('.out-row')].map(r => ({
-        name: r.querySelector('b')?.textContent.trim(),
-        who: r.querySelector('small')?.textContent.trim(),
-        meta: r.querySelector('.out-meta')?.textContent.trim() ?? null,
+      rows: [...document.querySelectorAll('.out-card')].map(r => ({
+        name: r.querySelector('.out-card-name')?.textContent.trim(),
+        job: r.querySelector('.out-card-job')?.textContent.trim(),
+        meta: r.querySelector('.out-card-meta')?.textContent.trim() ?? null,
         h: Math.round(r.getBoundingClientRect().height),
+        overflow: r.scrollWidth > r.clientWidth + 1,
       })),
       badge: [...document.querySelectorAll('.rail-seg-item')].find(x=>(x.textContent||'').includes('交付箱'))?.textContent.trim(),
     }))()`);

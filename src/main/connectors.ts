@@ -728,6 +728,3 @@ export const CONNECTOR_CATALOG: ConnectorSpec[] = [
   },
 ];
 
-export function connectorSpec(id: string): ConnectorSpec | null {
-  return CONNECTOR_CATALOG.find((s) => s.id === id) ?? null;
-}

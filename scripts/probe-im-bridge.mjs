@@ -135,7 +135,12 @@ try {
   const bad = await call(bridge.baseUrl, "wrong", "host.describe", {});
   check("错误 token 被拒", bad.status === 401);
   const unsupported = await call(bridge.baseUrl, bridge.token, "session.fork", {}, 8);
-  check("不支持的方法明确拒绝", unsupported.ok === false && /不支持|分叉/.test(String(unsupported.body?.result?.error ?? "")));
+  const unsupportedError = unsupported.body?.result?.error;
+  check(
+    "不支持的方法明确拒绝",
+    unsupported.ok === false
+      && /不支持|分叉/.test(String(unsupportedError?.message ?? unsupportedError ?? "")),
+  );
 
   // 5) 关闭后端口释放
   console.log("\n=== 5) 关闭 ===");

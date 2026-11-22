@@ -1,103 +1,474 @@
-<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<!doctype html>
+<html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>资源清理工作台</title>
 <style>
-:root{--ink:#37352F;--ink-3:#63625E;--ink-4:#8A8884;--bg:#F7F7F5;--sheet:#FFFFFF;--rule:#E9E9E7;--ok:#0F7B6C;--warn:#CB912F;--danger:#D44C47}
-html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font:13px/1.6 "Microsoft YaHei","PingFang SC",system-ui,sans-serif}
-body{padding:20px;overflow:auto;height:100%;box-sizing:border-box}
-h2{font-size:16px;margin:0 0 14px}
-.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
-button{font:inherit;padding:6px 12px;border:0;border-radius:6px;background:#fff;color:var(--ink);box-shadow:inset 0 0 0 1px var(--rule);cursor:pointer}
-button:hover{background:var(--bg)}
-button.p{background:var(--ok);color:#fff;font-weight:600}
-button.d{color:var(--danger)}
-.summary{display:flex;gap:18px;flex-wrap:wrap;padding:12px 14px;background:var(--sheet);border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05);margin-bottom:14px}
-.summary b{display:block;font-size:18px;font-variant-numeric:tabular-nums}
-.summary span{font-size:12px;color:var(--ink-3)}
-table{width:100%;border-collapse:collapse;background:var(--sheet);border-radius:8px;overflow:hidden}
-th,td{text-align:left;padding:8px 10px;font-size:12px;border-bottom:1px solid var(--rule)}
-th{color:var(--ink-3);font-weight:500}
-td.n{text-align:right;font-variant-numeric:tabular-nums}
-.note{margin-top:12px;font-size:12px;color:var(--ink-3);white-space:pre-wrap}
-.disabled-banner{display:none;margin:0 0 12px;padding:12px 14px;border-radius:8px;background:var(--warn-bg,rgba(203,145,47,.12));border:1px solid var(--warn, #CB912F)}
-.disabled-banner.show{display:block}
-.disabled-banner b{display:block;font-size:13px;color:var(--ink);margin-bottom:4px}
-.disabled-banner p{margin:0 0 8px;font-size:12px;color:var(--ink-3);line-height:1.5}
-.disabled-banner button{padding:6px 12px;border:0;border-radius:6px;background:var(--warn,#CB912F);color:#fff;font:inherit;font-size:12px;font-weight:600;cursor:pointer}
-.err{color:var(--danger)}
-.busy{opacity:.55;pointer-events:none}
+:root{
+  --ink:#2b2a26; --ink-2:#4d4b45; --ink-3:#6f6d66; --ink-4:#96938a;
+  --bg:#f6f4ef; --desk:#eae6dc; --desk-2:#f0ede5; --desk-3:#e2ddd1;
+  --sheet:#fffdf8; --sheet-2:#fbf8f0; --sheet-3:#f0ece2;
+  --rule:rgba(55,53,47,.12); --rule-soft:rgba(55,53,47,.06);
+  --ok:#1f7a63; --warn:#b07b24; --danger:#b84a3f; --blue:#4f7396;
+  --bar-tasks:var(--ok); --bar-logs:var(--warn); --bar-sessions:var(--blue); --bar-other:var(--ink-4);
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;color:var(--ink);font:13px/1.6 "Microsoft YaHei","PingFang SC",system-ui,sans-serif}
+html{background:transparent}
+body{background:var(--bg)}
+body{min-height:100%;overflow:auto;padding-bottom:76px}
+.wrap{max-width:1040px;margin:0 auto;padding:28px 32px 40px}
+.head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin-bottom:20px}
+.eyebrow{font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-4);font-weight:650}
+h1{font-size:25px;line-height:1.15;margin:6px 0 6px;font-weight:650;letter-spacing:-.02em}
+.sub{margin:0;font-size:12.5px;color:var(--ink-3)}
+.head-actions{display:flex;align-items:center;gap:14px;flex:none}
+.status{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--ink-3);background:var(--sheet-3);border-radius:999px;padding:4px 10px;white-space:nowrap}
+.status::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ok)}
+.status.busy::before{background:var(--warn)}
+.status.err::before{background:var(--danger)}
+.link{flex:none;border:0;background:transparent;color:var(--ink-3);font:inherit;font-size:12px;padding:4px 0;cursor:pointer}
+.link:hover{color:var(--ink);text-decoration:underline}
+button{font:inherit;font-size:12px;height:32px;padding:0 14px;border:0;border-radius:8px;background:var(--sheet);color:var(--ink);box-shadow:inset 0 0 0 1px var(--rule);cursor:pointer;transition:background .15s,transform .15s,filter .15s}
+button:hover{background:var(--sheet-2)}
+button:active{transform:translateY(1px)}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--ok);outline-offset:2px}
+button.primary{background:var(--ok);color:#fff;box-shadow:none;font-weight:600}
+button.primary:hover{filter:brightness(.94)}
+button.danger{background:var(--danger);color:#fff;box-shadow:none;font-weight:600}
+button.danger:hover{filter:brightness(.94)}
+button:disabled{opacity:.45;cursor:not-allowed}
+button:disabled:hover{background:var(--sheet)}
+button.primary:disabled:hover,button.danger:disabled:hover{filter:none}
+.banner{display:none;margin:0 0 16px;padding:14px 16px;border-radius:12px;background:var(--sheet-3);box-shadow:inset 0 0 0 1px var(--warn)}
+.banner.show{display:block}
+.banner b{display:block;font-size:13px;margin-bottom:4px}
+.banner p{margin:0 0 10px;font-size:12px;color:var(--ink-3)}
+.hero{position:relative;background:var(--sheet);border-radius:16px;padding:22px 24px 18px;box-shadow:0 1px 2px rgba(0,0,0,.04),inset 0 0 0 1px var(--rule-soft);margin-bottom:12px;overflow:hidden}
+.hero::after{content:"";position:absolute;inset:0 0 auto;height:3px;background:linear-gradient(90deg,var(--ok),var(--warn),var(--blue));opacity:.8}
+.hero-top{display:flex;justify-content:space-between;gap:24px;align-items:flex-start}
+.hero-label{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-4);font-weight:650}
+.hero-total{font-size:42px;line-height:1.02;font-weight:650;letter-spacing:-.035em;font-variant-numeric:tabular-nums;margin:6px 0 4px}
+.hero-meta{font-size:12px;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:560px}
+.hero-meta b{font-weight:600;color:var(--ink-2)}
+.hero-side{text-align:right;flex:none;padding-top:2px}
+.hero-clean{font-size:23px;font-weight:650;color:var(--ok);font-variant-numeric:tabular-nums;line-height:1.2}
+.hero-hint{font-size:11.5px;color:var(--ink-4);margin-top:2px}
+.stack{display:flex;height:10px;border-radius:999px;overflow:hidden;background:var(--sheet-3);margin:20px 0 10px;gap:2px}
+.stack i{display:block;height:100%;min-width:2px;transition:width .4s ease}
+.stack i:first-child{border-radius:999px 0 0 999px}
+.stack i:last-child{border-radius:0 999px 999px 0}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:11.5px;color:var(--ink-3);min-height:17px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend b{width:7px;height:7px;border-radius:2px;display:inline-block}
+.legend em{font-style:normal;color:var(--ink-4);font-variant-numeric:tabular-nums}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:12px}
+.stat{background:var(--sheet);border-radius:12px;padding:12px 14px;box-shadow:inset 0 0 0 1px var(--rule-soft);min-width:0}
+.stat span{display:block;font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-4);font-weight:600}
+.stat b{display:block;font-size:16px;font-weight:650;font-variant-numeric:tabular-nums;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stat em{display:block;font-size:11px;color:var(--ink-3);font-style:normal;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.panel{background:var(--sheet);border-radius:14px;box-shadow:inset 0 0 0 1px var(--rule-soft);margin-bottom:12px;overflow:hidden}
+.panel-h{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 18px;border-bottom:1px solid var(--rule-soft)}
+.panel-h b{font-size:13px;font-weight:650}
+.panel-h span{font-size:11px;color:var(--ink-4)}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:11px 18px;font-size:12px;border-bottom:1px solid var(--rule-soft)}
+th{color:var(--ink-4);font-weight:600;font-size:10.5px;letter-spacing:.05em;text-transform:uppercase;white-space:nowrap}
+tr:last-child td{border-bottom:0}
+tbody tr:hover{background:var(--sheet-2)}
+td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--ink-2)}
+.cat-cell{display:flex;align-items:center;gap:10px}
+.cat-dot{width:8px;height:8px;border-radius:2px;flex:none}
+.cat-name{font-weight:500;color:var(--ink)}
+.meter{height:4px;background:var(--sheet-3);border-radius:999px;overflow:hidden;margin-top:6px;width:128px}
+.meter i{display:block;height:100%;border-radius:999px}
+.tag{display:inline-block;font-size:10.5px;padding:2px 8px;border-radius:999px;background:var(--sheet-3);color:var(--ink-3);white-space:nowrap}
+.tag.ok{color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,transparent)}
+.tag.warn{color:var(--warn);background:color-mix(in srgb,var(--warn) 14%,transparent)}
+details{border-top:1px solid var(--rule-soft)}
+summary{padding:10px 18px;font-size:11.5px;color:var(--ink-4);cursor:pointer}
+pre.json{margin:0;padding:14px 18px;max-height:320px;overflow:auto;background:var(--sheet-3);font:12px/1.55 ui-monospace,Consolas,"Cascadia Code",monospace;white-space:pre;tab-size:2;color:var(--ink-2)}
+.j-key{color:var(--ok)} .j-str{color:var(--ink)} .j-num{color:var(--danger)} .j-bool{color:var(--warn)}
+.plan{padding:14px 18px}
+.plan-row{display:flex;justify-content:space-between;gap:12px;padding:5px 0;font-size:12px}
+.plan-row span:last-child{font-variant-numeric:tabular-nums;color:var(--ink-3)}
+.notes{margin:10px 0 0;padding-left:18px;font-size:12px;color:var(--ink-3)}
+.notes li{margin:2px 0}
+.deep{border-left:3px solid var(--warn)}
+.deep-stats{display:flex;gap:34px;margin-bottom:10px}
+.deep-stats span{display:block;font-size:10.5px;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-4);font-weight:600}
+.deep-stats b{display:block;font-size:18px;font-weight:650;font-variant-numeric:tabular-nums;margin-top:2px}
+.deep-note{margin:10px 0 0;font-size:12px;color:var(--danger);line-height:1.6}
+.deep-note code{font:11.5px/1.4 ui-monospace,Consolas,monospace;background:var(--sheet-3);padding:1px 5px;border-radius:4px}
+.ack{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-3);cursor:pointer}
+.plan-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:14px;padding-top:12px;border-top:1px solid var(--rule-soft)}
+.empty{background:var(--sheet);border-radius:16px;box-shadow:inset 0 0 0 1px var(--rule-soft);padding:40px 24px;text-align:center;margin-bottom:12px}
+.empty-mark{width:44px;height:44px;margin:0 auto 14px;border-radius:12px;background:var(--sheet-3);display:flex;align-items:center;justify-content:center;font-size:20px;color:var(--ink-4)}
+.empty b{display:block;font-size:15px;font-weight:650;margin-bottom:6px}
+.empty p{max-width:560px;margin:0 auto 16px;font-size:12px;color:var(--ink-3);line-height:1.65}
+.bar{position:fixed;left:0;right:0;bottom:0;display:flex;align-items:center;gap:9px;padding:12px 32px;background:color-mix(in srgb,var(--sheet) 92%,transparent);backdrop-filter:blur(10px);border-top:1px solid var(--rule-soft);box-sizing:border-box}
+.bar .spacer{flex:1}
+.hint{font-size:11.5px;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:46%}
+.hint.err{color:var(--danger)}
+.busy .bar button{opacity:.55;pointer-events:none}
+[hidden]{display:none!important}
+@media (max-width:720px){
+  .wrap{padding:20px 18px 32px}
+  .head{align-items:flex-start;flex-direction:column;gap:10px}
+  .hero-top{flex-direction:column;gap:10px}
+  .hero-side{text-align:left}
+  .hero-total{font-size:34px}
+  .stats{grid-template-columns:1fr}
+  .bar{padding:10px 18px}
+  .hint{display:none}
+  th,td{padding:9px 12px}
+}
 </style></head><body>
-<h2>资源清理</h2>
-<div class="disabled-banner" id="disabledBanner">
-  <b>清理工具还没启用</b>
-  <p id="disabledMsg">这个工作台需要配套的清理工具才能扫描和执行。启用后回来点「扫描占用」即可。</p>
-  <button type="button" id="btnEnable">去启用 →</button>
+<div class="wrap">
+  <header class="head">
+    <div>
+      <div class="eyebrow">风铃 · 数据维护</div>
+      <p class="sub">扫描数据目录，先看清单，再决定删什么。</p>
+    </div>
+    <div class="head-actions">
+      <span class="status" id="statusChip">正在连接…</span>
+      <button type="button" class="link" id="report">进程资源</button>
+    </div>
+  </header>
+
+  <div class="banner" id="banner">
+    <b>清理工具还没启用</b>
+    <p id="bannerMsg">工作台需要配套的 L1 清理工具才能扫描和执行。启用后回来重新扫描即可。</p>
+    <button type="button" id="enable">去启用 →</button>
+  </div>
+
+  <section class="hero" id="hero" hidden>
+    <div class="hero-top">
+      <div>
+        <div class="hero-label">数据目录占用</div>
+        <div class="hero-total" id="heroTotal">—</div>
+        <div class="hero-meta"><b id="heroFiles">—</b> · <span id="heroRoot">—</span></div>
+      </div>
+      <div class="hero-side">
+        <div class="hero-label">可安全清理</div>
+        <div class="hero-clean" id="heroClean">—</div>
+        <div class="hero-hint" id="heroCleanHint">按年龄规则</div>
+      </div>
+    </div>
+    <div class="stack" id="stack"></div>
+    <div class="legend" id="legend"></div>
+  </section>
+
+  <div class="stats" id="stats" hidden></div>
+
+  <section class="empty" id="emptyState" hidden>
+    <div class="empty-mark">∅</div>
+    <b>没有扫到文件</b>
+    <p id="emptyMsg">数据目录里没有可统计的文件。</p>
+    <button type="button" class="primary" id="emptyScan">重新扫描</button>
+  </section>
+
+  <section class="panel" id="scanPanel" hidden>
+    <div class="panel-h"><b>占用分类</b><span id="scanAt"></span></div>
+    <table><thead><tr><th>类别</th><th>占用</th><th>可清理</th><th>文件数</th><th>判定</th></tr></thead><tbody id="rows"></tbody></table>
+    <details><summary>查看原始 JSON</summary><pre class="json" id="scanJson"></pre></details>
+  </section>
+
+  <section class="panel deep" id="deepPanel" hidden>
+    <div class="panel-h"><b>任务产物</b><span>默认策略保留 7 天内</span></div>
+    <div class="plan">
+      <div class="deep-stats">
+        <div><span>后台任务占用</span><b id="deepBytes">—</b></div>
+        <div><span>可安全清理（&gt;7 天）</span><b id="deepSafe">—</b></div>
+      </div>
+      <p class="deep-note">默认只清理 7 天前的任务文件。下面的按钮会清理 <code>tasks/*/artifacts</code> 下 1 小时前的构建产物（不删任务记录），可能包含交付物，删除不可撤销。</p>
+      <div class="plan-foot">
+        <label class="ack"><input type="checkbox" id="deepAck"> 我确认清理任务产物</label>
+        <button type="button" class="danger" id="deepClean" disabled>清理任务产物</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="planPanel" hidden>
+    <div class="panel-h"><b>清理预览</b><span>不会删除任何文件</span></div>
+    <div class="plan">
+      <div class="plan-row"><span>预计释放</span><span id="planBytes">—</span></div>
+      <div class="plan-row"><span>涉及文件</span><span id="planFiles">—</span></div>
+      <div class="plan-row"><span>保留未动</span><span id="planKept">—</span></div>
+      <div class="plan-row"><span>分类明细</span><span id="planCats">—</span></div>
+      <ul class="notes" id="planNotes"></ul>
+      <div class="plan-foot">
+        <label class="ack"><input type="checkbox" id="ack"> 我已核对上面的清理清单（删除不可撤销）</label>
+        <button type="button" class="danger" id="clean" disabled>确认清理</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="reportPanel" hidden>
+    <div class="panel-h"><b>进程资源</b><span id="reportAt"></span></div>
+    <pre class="json" id="reportJson"></pre>
+  </section>
 </div>
-<div class="toolbar">
-<button id="scan" class="p">扫描占用</button>
-<button id="dry">清理预览</button>
-<button id="clean" class="d">执行清理</button>
-<button id="report">进程资源</button>
+
+<div class="bar">
+  <button type="button" class="primary" id="scan">重新扫描</button>
+  <button type="button" id="dry" disabled>清理预览</button>
+  <span class="spacer"></span>
+  <span class="hint" id="hint">正在连接内核…</span>
 </div>
-<div class="summary" id="sum"></div>
-<table><thead><tr><th>类别</th><th>占用</th><th>可清理</th><th>文件数</th></tr></thead><tbody id="rows"></tbody></table>
-<div class="note" id="note">点「扫描占用」开始；删除前务必先看「清理预览」。</div>
+
 <script>
 (function(){
-  const send=(action,extra)=>{
-    const id=Math.random().toString(36).slice(2);
-    parent.postMessage(Object.assign({lynn:true,type:"action",plugin:"lynn.core.junk-cleaner.ui",action:action,requestId:id},extra||{}),"*");
-    document.body.classList.add("busy");
-    window.__pending=id;
-  };
-  const fmt=(n)=>{if(!n)return "0 B";if(n<1024)return n+" B";if(n<1048576)return (n/1024).toFixed(1)+" KB";if(n<1073741824)return (n/1048576).toFixed(1)+" MB";return (n/1073741824).toFixed(2)+" GB"};
-  const note=(t,bad)=>{const n=document.getElementById("note");n.textContent=t;n.className="note"+(bad?" err":"")};
-  function renderScan(s){
-    const sum=document.getElementById("sum"),rows=document.getElementById("rows");
-    sum.innerHTML="";rows.innerHTML="";
-    if(!s){note("没有扫描结果",true);return}
-    [["总占用",fmt(s.totalBytes)],["可清理",fmt((s.categories||[]).reduce((a,c)=>a+(c.cleanableBytes||0),0))],["文件数",String(s.totalFiles||0)]].forEach(function(x){
-      const d=document.createElement("div");d.innerHTML="<b>"+x[1]+"</b><span>"+x[0]+"</span>";sum.appendChild(d);
-    });
-    (s.categories||[]).forEach(function(c){
-      if(!c.totalBytes&&!c.cleanableBytes)return;
-      const tr=document.createElement("tr");
-      tr.innerHTML="<td>"+c.label+"</td><td class=n>"+fmt(c.totalBytes)+"</td><td class=n>"+fmt(c.cleanableBytes)+"</td><td class=n>"+c.fileCount+"</td>";
-      rows.appendChild(tr);
-    });
-    note("扫描时间："+(s.at?new Date(s.at).toLocaleString():"未知"));
-  }
-  document.getElementById("btnEnable").onclick=function(){
-    parent.postMessage({lynn:true,type:"openSettings",plugin:"lynn.core.junk-cleaner.ui"},"*");
-  };
-  function showDisabled(msg){
-    var b=document.getElementById("disabledBanner");
-    if(msg) document.getElementById("disabledMsg").textContent=msg;
-    b.classList.add("show");
-  }
-  function hideDisabled(){document.getElementById("disabledBanner").classList.remove("show")}
-  addEventListener("message",function(e){
-    const d=e.data||{};if(d.lynn!==true)return;
-    if(d.type==="init"){
-      if(d.theme){const r=document.documentElement;Object.keys(d.theme).forEach(function(k){if(typeof d.theme[k]==="string")r.style.setProperty("--"+k,d.theme[k])})}
-      hideDisabled();send("scan");return;
+  "use strict";
+  var PLUGIN = "lynn.core.junk-cleaner.ui";
+  var labels = {};
+  var pendingAction = "";
+
+  function $(id){ return document.getElementById(id); }
+  function esc(s){ return String(s).replace(/[&<>"']/g,function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
+  function fmt(n){ n = Number(n) || 0; if(!n) return "0 B"; if(n<1024) return n+" B"; if(n<1048576) return (n/1024).toFixed(1)+" KB"; if(n<1073741824) return (n/1048576).toFixed(1)+" MB"; return (n/1073741824).toFixed(2)+" GB"; }
+  function pct(a,b){ return b > 0 ? Math.max(0, Math.min(100, a / b * 100)) : 0; }
+
+  function jsonHtml(value){
+    var raw;
+    try { raw = JSON.stringify(value, null, 2) || "null"; } catch(e){ raw = String(value); }
+    var re = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
+    var out = "", last = 0, m;
+    while((m = re.exec(raw))){
+      out += esc(raw.slice(last, m.index));
+      if(m[1]) out += '<span class="' + (m[2] ? "j-key" : "j-str") + '">' + esc(m[1]) + "</span>" + esc(m[2] || "");
+      else if(m[3]) out += '<span class="j-bool">' + m[3] + "</span>";
+      else out += '<span class="j-num">' + m[4] + "</span>";
+      last = re.lastIndex;
     }
-    if(d.type==="action-result"){
-      document.body.classList.remove("busy");
-      if(!d.ok){
-        if(d.errorCode==="tool_disabled"){showDisabled(d.error||undefined);note("");return}
-        note("失败："+(d.error||"未知原因"),true);return
+    return out + esc(raw.slice(last));
+  }
+
+  function status(text, kind){
+    var n = $("statusChip"); if(!n) return;
+    n.textContent = text;
+    n.className = "status" + (kind ? " " + kind : "");
+  }
+  function hint(text, bad){
+    var n = $("hint"); if(!n) return;
+    n.textContent = text; n.className = "hint" + (bad ? " err" : "");
+  }
+  function busy(on){ document.body.classList.toggle("busy", !!on); }
+  function send(action){
+    pendingAction = action;
+    var id = Math.random().toString(36).slice(2);
+    parent.postMessage({lynn:true,type:"action",plugin:PLUGIN,action:action,requestId:id},"*");
+    busy(true); status("正在执行", "busy");
+    hint("正在执行：" + ({scan:"扫描",dryRun:"预览",clean:"清理",deepClean:"清理任务产物",report:"读取资源"}[action] || action));
+  }
+  function showBanner(msg){
+    $("bannerMsg").textContent = msg || "工作台需要配套的 L1 清理工具才能扫描和执行。启用后回来重新扫描即可。";
+    $("banner").classList.add("show");
+  }
+  function hideBanner(){ $("banner").classList.remove("show"); }
+
+  function catColor(key){
+    if(key === "tasks") return "var(--bar-tasks)";
+    if(key === "logs") return "var(--bar-logs)";
+    if(key === "sessions") return "var(--bar-sessions)";
+    return "var(--bar-other)";
+  }
+
+  function groups(cats, total){
+    var by = { tasks:0, logs:0, sessions:0, other:0 };
+    (cats || []).forEach(function(c){
+      if(c.key === "tasks") by.tasks += Number(c.totalBytes)||0;
+      else if(c.key === "logs") by.logs += Number(c.totalBytes)||0;
+      else if(c.key === "sessions") by.sessions += Number(c.totalBytes)||0;
+      else by.other += Number(c.totalBytes)||0;
+    });
+    var named = [["tasks","后台任务"],["logs","日志"],["sessions","会话"],["other","其它"]];
+    var sum = by.tasks + by.logs + by.sessions + by.other;
+    if(sum < total) by.other += total - sum;
+    return named.map(function(x){ return { key:x[0], label:x[1], bytes:by[x[0]] }; }).filter(function(x){ return x.bytes > 0; });
+  }
+
+  function renderHero(v){
+    var total = Number(v.totalBytes)||0;
+    var cleanable = (v.categories||[]).reduce(function(a,c){ return a + (Number(c.cleanableBytes)||0); }, 0);
+    $("heroTotal").textContent = fmt(total);
+    $("heroFiles").textContent = (Number(v.totalFiles)||0) + " 个文件";
+    $("heroRoot").textContent = v.dataRoot || "—";
+    $("heroClean").textContent = fmt(cleanable);
+    $("heroCleanHint").textContent = cleanable > 0 ? "按年龄规则可清" : "没有按安全策略可清的项";
+    $("hero").hidden = false;
+
+    var gs = groups(v.categories, total);
+    $("stack").innerHTML = gs.map(function(g){
+      return '<i style="width:' + pct(g.bytes,total).toFixed(2) + '%;background:' + catColor(g.key) + '"></i>';
+    }).join("");
+    $("legend").innerHTML = gs.map(function(g){
+      return '<span><b style="background:' + catColor(g.key) + '"></b>' + esc(g.label) + ' <em>' + esc(fmt(g.bytes)) + '</em></span>';
+    }).join("") || '<span><em>无可统计分类</em></span>';
+
+    var max = (v.categories||[]).reduce(function(a,c){ return (Number(c.totalBytes)||0) > (Number(a.totalBytes)||0) ? c : a; }, {label:"—",totalBytes:0});
+    $("stats").innerHTML = [
+      ["最大占用", fmt(max.totalBytes), max.label || "—"],
+      ["可安全清理", fmt(cleanable), cleanable > 0 ? "按 7/14/30 天规则" : "暂无"],
+      ["文件总数", String(Number(v.totalFiles)||0) + " 个", "本次扫描"]
+    ].map(function(x){ return '<div class="stat"><span>' + esc(x[0]) + '</span><b>' + esc(x[1]) + '</b><em>' + esc(x[2]) + '</em></div>'; }).join("");
+    $("stats").hidden = false;
+  }
+
+  function renderRows(v){
+    var cats = v.categories || [];
+    var max = cats.reduce(function(a,c){ return (Number(c.totalBytes)||0) > (Number(a.totalBytes)||0) ? c : a; }, {totalBytes:0});
+    labels = {};
+    $("rows").innerHTML = cats.filter(function(c){ return (Number(c.totalBytes)||0) > 0; }).map(function(c){
+      labels[c.key] = c.label || c.key;
+      var total = Number(c.totalBytes)||0, can = Number(c.cleanableBytes)||0;
+      var ratio = can / Math.max(1,total);
+      var tag = !can ? '<span class="tag">保留</span>'
+        : ratio >= .8 ? '<span class="tag ok">建议清理</span>'
+        : ratio >= .05 ? '<span class="tag warn">部分可清</span>'
+        : '<span class="tag warn">少量可清</span>';
+      return "<tr>" +
+        '<td><div class="cat-cell"><b class="cat-dot" style="background:' + catColor(c.key) + '"></b><div><div class="cat-name">' + esc(c.label || c.key) + '</div>' +
+        '<div class="meter"><i style="width:' + pct(total, max.totalBytes).toFixed(2) + '%;background:' + catColor(c.key) + '"></i></div></div></div></td>' +
+        '<td class="n">' + fmt(total) + '</td>' +
+        '<td class="n">' + fmt(can) + '</td>' +
+        '<td class="n">' + (Number(c.fileCount)||0) + '</td>' +
+        '<td>' + tag + '</td></tr>';
+    }).join("") || '<tr><td colspan="5">没有可统计的文件。</td></tr>';
+  }
+
+  function renderScan(v){
+    var cats = v.categories || [];
+    var totalFiles = Number(v.totalFiles)||0;
+    var cleanable = cats.reduce(function(a,c){ return a + (Number(c.cleanableBytes)||0); }, 0);
+    var tasksCat = null;
+    cats.forEach(function(c){ if(c.key === "tasks") tasksCat = c; });
+
+    $("planPanel").hidden = true;
+    $("ack").checked = false; $("clean").disabled = true;
+    $("deepPanel").hidden = true;
+    $("deepAck").checked = false; $("deepClean").disabled = true;
+
+    if(totalFiles === 0){
+      $("hero").hidden = true; $("stats").hidden = true;
+      $("scanPanel").hidden = true; $("deepPanel").hidden = true;
+      $("emptyState").hidden = false;
+      var notes = (v.notes || []).filter(Boolean);
+      $("emptyMsg").textContent = notes.length ? notes.join("；") : "数据目录里没有可统计的文件。";
+      $("dry").disabled = true;
+      status("没有扫到文件", "err");
+      hint(notes.length ? "扫描失败：" + notes[0] : "这个目录是空的。", notes.length > 0);
+      return;
+    }
+
+    $("emptyState").hidden = true;
+    renderHero(v);
+    $("stats").hidden = false;
+    renderRows(v);
+    $("scanAt").textContent = v.at ? "扫描于 " + new Date(v.at).toLocaleString() : "";
+    $("scanJson").innerHTML = jsonHtml(v);
+    $("scanPanel").hidden = false;
+    $("dry").disabled = cleanable <= 0;
+
+    if(tasksCat && Number(tasksCat.totalBytes) > 0){
+      $("deepBytes").textContent = fmt(tasksCat.totalBytes);
+      $("deepSafe").textContent = fmt(tasksCat.cleanableBytes);
+      $("deepPanel").hidden = false;
+    }
+
+    status("已扫描", "ok");
+    hint(
+      cleanable > 0
+        ? "已扫描，下一步点「清理预览」看将删什么。"
+        : tasksCat && Number(tasksCat.totalBytes) > 0
+          ? "没有按安全策略可清理的文件；任务产物可在下方单独清理。"
+          : "没有可清理的文件。"
+    );
+  }
+
+  function renderPlan(v){
+    $("planBytes").textContent = fmt(v.freedBytes);
+    $("planFiles").textContent = String(v.freedCount||0) + " 个";
+    $("planKept").textContent = String(v.keptCount||0) + " 个";
+    $("planCats").textContent = (v.perCategory || []).filter(function(c){ return c.freedBytes > 0; })
+      .map(function(c){ return (labels[c.key] || c.key) + " " + fmt(c.freedBytes); }).join(" · ") || "—";
+    $("planNotes").innerHTML = (v.notes || []).map(function(n){ return "<li>" + esc(n) + "</li>"; }).join("");
+    $("planPanel").hidden = false;
+    $("planPanel").scrollIntoView({behavior:"smooth", block:"nearest"});
+    status("预览完成", "ok");
+    hint("预览完成。核对后勾选确认，才会真正删除。");
+  }
+
+  function renderReport(v){
+    $("reportAt").textContent = v.at ? new Date(v.at).toLocaleString() : "";
+    $("reportJson").innerHTML = jsonHtml(v);
+    $("reportPanel").hidden = false;
+    $("reportPanel").scrollIntoView({behavior:"smooth", block:"nearest"});
+    status("已读取", "ok");
+    hint("已读取主进程资源与数据目录占用。");
+  }
+
+  $("enable").onclick = function(){ parent.postMessage({lynn:true,type:"openSettings",plugin:PLUGIN},"*"); };
+  $("scan").onclick = function(){ send("scan"); };
+  $("emptyScan").onclick = function(){ send("scan"); };
+  $("dry").onclick = function(){ send("dryRun"); };
+  $("clean").onclick = function(){
+    if(!$("ack").checked) return;
+    // iframe 是 sandbox="allow-scripts"（没有 allow-modals），confirm() 会被忽略
+    // 并返回 false；确认只由上面的复选框负责。
+    send("clean");
+  };
+  $("deepClean").onclick = function(){
+    if(!$("deepAck").checked) return;
+    send("deepClean");
+  };
+  $("report").onclick = function(){ send("report"); };
+  $("ack").onchange = function(){ $("clean").disabled = !$("ack").checked; };
+  $("deepAck").onchange = function(){ $("deepClean").disabled = !$("deepAck").checked; };
+
+  addEventListener("message", function(e){
+    var d = e.data || {};
+    if(d.lynn !== true) return;
+    if(d.type === "init"){
+      if(d.theme){
+        var aliases = {ink2:"--ink-2",ink3:"--ink-3",ink4:"--ink-4",sheet2:"--sheet-2",sheet3:"--sheet-3",desk2:"--desk-2",desk3:"--desk-3",ruleSoft:"--rule-soft"};
+        var r = document.documentElement;
+        Object.keys(d.theme).forEach(function(k){
+          if(typeof d.theme[k] !== "string") return;
+          r.style.setProperty(aliases[k] || ("--" + k), d.theme[k]);
+        });
       }
-      hideDisabled();
-      const v=d.value||{};
-      if(v.ok===false){note("失败："+(v.error||"未知原因"),true);return}
-      if(v.categories||v.totalBytes!==undefined){renderScan(v);return}
-      if(v.note){note(v.note);return}
-      note(JSON.stringify(v));
+      hideBanner(); send("scan"); return;
     }
+    if(d.type !== "action-result") return;
+    busy(false);
+    if(!d.ok){
+      status("执行失败", "err");
+      if(d.errorCode === "tool_disabled"){
+        showBanner(d.error || undefined);
+        $("hero").hidden = true; $("stats").hidden = true;
+        $("scanPanel").hidden = true; $("deepPanel").hidden = true;
+        $("emptyState").hidden = true;
+        $("dry").disabled = true;
+        hint("清理工具未启用。", true);
+      } else hint("失败：" + (d.error || "未知原因"), true);
+      return;
+    }
+    var v = d.value || {};
+    if(v.ok === false){ status("执行失败", "err"); hint("失败：" + (v.error || "未知原因"), true); return; }
+    hideBanner();
+    if(pendingAction === "scan") renderScan(v);
+    else if(pendingAction === "dryRun") renderPlan(v);
+    else if(pendingAction === "clean" || pendingAction === "deepClean"){
+      $("planPanel").hidden = true;
+      $("ack").checked = false; $("clean").disabled = true;
+      $("deepPanel").hidden = true;
+      $("deepAck").checked = false; $("deepClean").disabled = true;
+      status("清理完成", "ok");
+      hint("清理完成，已释放 " + fmt(v.freedBytes) + "。正在重新扫描…");
+      send("scan");
+    }
+    else if(pendingAction === "report") renderReport(v);
+    else { status("已返回", "ok"); hint("收到未知结果。", true); }
   });
-  document.getElementById("scan").onclick=function(){send("scan")};
-  document.getElementById("dry").onclick=function(){send("dryRun")};
-  document.getElementById("clean").onclick=function(){if(!confirm("确定执行清理？这会删除标记可清理的文件。"))return;send("clean")};
-  document.getElementById("report").onclick=function(){send("report")};
 })();
 </script></body></html>

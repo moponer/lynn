@@ -123,7 +123,15 @@ export interface TaskRecord {
    * 只有分开才知道"是系统崩了"还是"用户自己停的"还是"质量不达标"，不能一锅算"卡住 N"。
    * 离开 blocked 时清空，避免陈旧的成因跟着工单走。
    */
-  blockedReason?: "user_stop" | "no_report" | "reject_limit" | "reconcile" | "crash";
+  blockedReason?:
+    | "user_stop"
+    | "no_report"
+    | "reject_limit"
+    | "same_blocker"
+    | "reconcile"
+    | "crash"
+    /** 成员自己报【受阻】/【缺上下文】（2026-11-22）：待风铃补料/重派/关单，不是验收对象 */
+    | "member_stuck";
   /**
    * 证据策略（2026-11-11）：
    * - optional（缺省）：无证据也能进审查/归档，只标注「无证据回报」——避免小任务被证据卡死；
@@ -182,6 +190,11 @@ export interface TaskRecord {
    * 没有它，打回就变成"再改改"——成员不知道改哪、把已过的部分推翻重做。
    */
   reworkFocus?: { round: number; items: string[]; at: string };
+  /**
+   * 卡点指纹（2026-11-20 P2）：同一失败点连续出现两次 → 禁止再返工。
+   * 只留最近 6 条；sig 是去掉编号/路径差异后的稳定文本，避免"同一堵墙换个说法"逃过。
+   */
+  blockerHistory?: { sig: string; at: string }[];
 }
 
 export class TaskConflictError extends Error {
@@ -642,6 +655,60 @@ export class TaskStore {
       return this.commit(rec);
     }
     rec.reworkFocus = { round: round ?? rec.rejectRounds, items: list, at: new Date().toISOString() };
+    return this.commit(rec);
+  }
+
+  /**
+   * 记一次卡点（2026-11-20 P2）：同一 sig 连续出现时返回连续次数。
+   *
+   * 去重语义（2026-11-22 修）：默认 5 分钟内完全相同的 sig 只算一次——用于**风铃打回**
+   * 路径（同一轮里成员报受阻 + 风铃打回会各记一笔，不能算两轮）。
+   * 但**成员自己每次回报受阻**是本轮独立的失败，必须累计——否则"重做后再次同样受阻"
+   * 会因 5 分钟窗口被吞、永远触发不了"同一卡点连续 2 次就停手"（实测缺陷）。
+   * 故新增 `dedupe` 开关：report 路径传 false（每次都算一次尝试），reject 路径保持 true。
+   */
+  noteBlocker(id: string, sig: string, at?: string, dedupe = true): { count: number; repeated: boolean } {
+    const value = String(sig ?? "").trim();
+    if (!value) return { count: 0, repeated: false };
+    const rec = this.mustGet(id);
+    const history = rec.blockerHistory ?? [];
+    const last = history[history.length - 1];
+    const atISO = at ?? new Date().toISOString();
+    const now = Date.parse(atISO);
+    const withinWindow = last && last.sig === value && now - Date.parse(last.at) < 5 * 60_000;
+    // dedupe=true 时，窗口内同 sig 视为同一轮；dedupe=false（成员受阻）时每次都记一次尝试
+    if (!(dedupe && withinWindow)) {
+      history.push({ sig: value, at: atISO });
+      rec.blockerHistory = history.slice(-6);
+      this.commit(rec);
+    }
+    const list = rec.blockerHistory ?? [];
+    let count = 0;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i].sig !== value) break;
+      count += 1;
+    }
+    return { count, repeated: count >= 2 };
+  }
+
+  /** 这张单末尾连续同一卡点几次（0 = 没有卡点记录） */
+  blockerStreak(id: string): number {
+    const rec = this.get(id);
+    const list = rec?.blockerHistory ?? [];
+    if (!list.length) return 0;
+    const sig = list[list.length - 1].sig;
+    let count = 0;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i].sig !== sig) break;
+      count += 1;
+    }
+    return count;
+  }
+
+  /** 用户/风铃明确换了方法后再开：清掉卡点历史（只由显式动作调用） */
+  clearBlockers(id: string): TaskRecord {
+    const rec = this.mustGet(id);
+    delete rec.blockerHistory;
     return this.commit(rec);
   }
 

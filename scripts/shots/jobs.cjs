@@ -7,6 +7,19 @@ module.exports = {
       `(() => { const b=[...document.querySelectorAll('.rail-seg-item')][1]; if (b) b.click(); return !!b; })()`,
     );
     await new Promise((r) => setTimeout(r, 600));
+    if (process.env.LYNN_PREVIEW_FOCUS_SEARCH) {
+      const info = await win.webContents.executeJavaScript(
+        `(() => {
+          const input = document.querySelector('.search input');
+          if (input) input.focus();
+          const shell = document.querySelector('.search');
+          const cs = shell ? getComputedStyle(shell) : null;
+          return { focused: document.activeElement === input, shadow: cs?.boxShadow ?? null };
+        })()`,
+      );
+      console.log("SEARCH_FOCUS", JSON.stringify(info));
+      await new Promise((r) => setTimeout(r, 200));
+    }
     console.log("JOBS", ok, "rows:", await win.webContents.executeJavaScript(`document.querySelectorAll('.job').length`));
   },
 };

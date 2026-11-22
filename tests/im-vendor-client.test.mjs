@@ -238,6 +238,55 @@ test("安全：不带 token 的 WebSocket 被拒", async () => {
   }
 });
 
+/**
+ * 真实事故（2026-11-22，参考号 MF-516D9333）：飞书聊天绑定的会话被删掉后，
+ * 每条消息都报「任务未完成，暂时无法确定原因」，而且**永远不会自愈**。
+ *
+ * 根因有两层，这里守第二层：
+ *  - 桥把错误降级成裸字符串 → vendor 的 `error.code` 恒为 `'internal'`（桥测试守）；
+ *  - `session.history` 对**不存在的会话**也返回 `{ events: [] }`，于是
+ *    `sessionExists()` 判定"还在"，重建绑定的正路永远走不到。
+ *
+ * vendor 认的是 `session-not-found`（session-error.mjs:2），必须原样传到它手上。
+ */
+test("会话已被删除：session.history / session.prompt 抛 session-not-found（vendor 靠它重建绑定）", async () => {
+  const h = buildChannelHandlers({
+    listThreads: () => [{ id: "alive", title: "还在的会话" }],
+    currentThreadId: () => "alive",
+    createThread: () => "alive",
+    switchThread: () => {},
+    renameThread: () => {},
+    threadHistory: () => [],
+    submitTurn: () => {},
+    waitTurn: async () => {},
+    abortTurn: () => {},
+    listModels: () => [],
+    currentModelId: () => "",
+    selectModel: () => {},
+    listWorkspaces: () => [{ path: WS_PATH, name: "ws" }],
+    createWorkspace: () => {},
+    version: () => "t",
+  });
+
+  // 存在但没跑过轮次：空账本才是正确答案
+  assert.deepEqual(h["session.history"]({ sessionId: "alive" }), { events: [] });
+
+  for (const [method, payload] of [
+    ["session.history", { sessionId: "gone" }],
+    ["session.prompt", { sessionId: "gone", content: [{ type: "text", text: "在吗" }] }],
+    ["session.rename", { sessionId: "gone", title: "新名字" }],
+  ]) {
+    let thrown = null;
+    try {
+      await h[method](payload);
+    } catch (error) {
+      thrown = error;
+    }
+    assert.ok(thrown, `${method} 对已删除的会话必须抛错，不能静默成功`);
+    assert.equal(thrown.code, "session-not-found", `${method} 的 code 必须是 session-not-found，实际 ${thrown.code}`);
+  }
+});
+
 test("vendor 目录仍是 MIT 且未改一行（source 里没有我们的注释）", () => {
   const vendor = path.join(process.cwd(), "src", "main", "im", "vendor");
   const meta = JSON.parse(fs.readFileSync(path.join(vendor, "UPSTREAM.json"), "utf8"));

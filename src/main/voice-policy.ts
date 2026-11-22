@@ -6,11 +6,11 @@ import { parseMemberReportState } from "../shared/member-report";
  *
  * 设计红线（用户 2026-11-13）：所有播出去的内容都是给用户听的，必须有效、有意义。
  *
- * 关于「值台 / 控制台」：两者共用同一份内核 feed、同一份快照、同一份 settings.json
- * 偏好；区别只在呈现层（值台是 feed 全字段投影，控制台是易失的事件增量归约，
+ * 关于「任务台 / 全景台」：两者共用同一份内核 feed、同一份快照、同一份 settings.json
+ * 偏好；区别只在呈现层（任务台是 feed 全字段投影，全景台是易失的事件增量归约，
  * 切走即清空、丢字段）。播报在内核落卡时判定，App 根只订阅一次 onVoice，
  * 所以**档位与视图无关**：切视图不会重播、漏播，也不该按视图分叉。
- * 下面说的「留在界面」= 值台与控制台都能看到文字，只是不念出来。
+ * 下面说的「留在界面」= 任务台与全景台都能看到文字，只是不念出来。
  *
  * 两档：
  *  - brief（简洁，默认）：结论 / 进度节点 / 需要行动 / 提醒 / 异常。
@@ -73,8 +73,6 @@ export const VOICE_OPTIONS: VoiceOption[] = [
   { id: "zh-HK-HiuMaanNeural", label: "曉曼 · 粤语女声", locale: "zh-HK" },
 ];
 
-export const VOICE_RATES = ["-10%", "+0%", "+10%", "+20%"] as const;
-export const VOICE_VOLUMES = ["-30%", "+0%", "+20%"] as const;
 export const VOICE_SCOPES: VoiceScope[] = ["brief", "detail"];
 
 /** 上一版有 key / all / alerts 三档，读旧 settings.json 时统一回落到简洁。 */

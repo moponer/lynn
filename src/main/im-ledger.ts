@@ -317,14 +317,6 @@ export function historyEvents(sessionId: string, afterSeq = -1): { seq: number; 
     .sort((a, b) => a.seq - b.seq);
 }
 
-/** 一轮的最终回答（给不需要轮询的调用方用） */
-export function answerOf(sessionId: string, promptRpcId: string): string | null {
-  const list = ledger.get(sessionId) ?? [];
-  for (let i = list.length - 1; i >= 0; i -= 1) {
-    if (list[i]!.promptRpcId === promptRpcId) return list[i]!.answer;
-  }
-  return null;
-}
 
 /** 清空（测试与重启用） */
 export function resetLedger(): void {

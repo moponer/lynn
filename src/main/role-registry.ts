@@ -6,7 +6,7 @@
  * 该岗位既没有专门的做事纪律，也没法按角色统计成功率（G4 无从下手）。
  *
  * 这里做三件事，顺序就是闸门的顺序：
- *  1. **注册表**：11 个成员角色（+ 风铃自己）各自的能力域、模板出处、选择指引；
+ *  1. **注册表**：12 个成员角色（+ 风铃自己）各自的能力域、模板出处、选择指引；
  *  2. **混合检测**：一眼能看出「一个人干两份活」的直接拒，并把最贴近的角色推回去；
  *  3. **解析**：声明了 roleId 就用它；没声明但自由文本能读出来就推断（记 confidence）；
  *     都读不出来才 fallback 到 implementer，并打 `promptFallback` 标记供界面提示。
@@ -34,8 +34,8 @@ export interface RoleSpec {
 }
 
 /**
- * 11 个成员角色。**不含 orchestrator**——那是风铃自己，成员永远不该占这个岗位
- * （07 章 §3 的枚举同样只有 11 项，与这里一一对应）。
+ * 12 个成员角色。**不含 orchestrator**——那是风铃自己，成员永远不该占这个岗位
+ * （07 章 §3 原枚举 11 项，另加一个「功能验收」角色，专门跑黑盒/GUI 验收）。
  */
 export const ROLE_REGISTRY: readonly RoleSpec[] = [
   {
@@ -82,6 +82,15 @@ export const ROLE_REGISTRY: readonly RoleSpec[] = [
     strong: ["测试工程", "测试用例", "自动化测试", "qa"],
     weak: ["测试", "用例", "验证", "断言", "回归"],
     template: "vendor/superpowers/skills/test-driven-development/SKILL.md",
+  },
+  {
+    roleId: "functional-tester",
+    name: "功能验收",
+    domains: ["general"],
+    desc: "黑盒功能验收：按验收阶梯在真实界面/端到端流程上取证，判 PASS/FAIL_PRODUCT/BLOCKED；不改源码、不写单测、不拿推断代替证据",
+    strong: ["功能测试", "功能验收", "验收员", "黑盒", "端到端验收", "GUI验收", "界面验收", "验收测试"],
+    weak: ["验收", "黑盒", "端到端", "界面", "实测"],
+    template: "local/functional-acceptance.md",
   },
   {
     roleId: "researcher",

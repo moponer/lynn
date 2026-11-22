@@ -34,48 +34,54 @@ test("ThreadStore：RootSet 落盘；旧 projectRoot 兼容；无主根时镜像
   assert.equal(s.get(a.id).roots.primary, undefined);
 });
 
-test("Kernel：隔离环境默认工作区在数据根内；删光会话后直接发消息沿用默认根", async () => {
+test("Kernel：默认工作区仍按设置建出来，但新会话默认不占用它（2026-11-20）", async () => {
   const root = tmp("lynn-roots-k-");
   const k = new Kernel(root);
   try {
     await k.init();
     const defaultRoot = path.join(root, "workspace");
-    assert.equal(k.handle("session.snapshot").project.root, defaultRoot);
+    // 默认工作区目录仍然准备着（设置页/工作区菜单要用），但会话不再默认绑定它
     assert.ok(fs.existsSync(defaultRoot), "默认工作区要真的建出来");
+    assert.equal(k.handle("session.snapshot").project.root, "", "新会话默认无工作区");
 
-    // 删掉唯一会话 → 空场；此时直接发消息（不点新建）要就地开一条且落默认根
+    // 删掉唯一会话 → 空场；此时直接发消息（不点新建）要就地开一条，且不偷偷绑目录
     const first = k.handle("session.snapshot").thread.id;
     k.handle("thread.remove", { id: first });
     assert.equal(k.handle("session.snapshot").thread.id, "");
     k.handle("feed.send", { text: "在吗" });
     const snap = k.handle("session.snapshot");
     assert.ok(snap.thread.id, "第一句话要能直接说，不被'先建会话'拦住");
-    assert.equal(snap.project.root, defaultRoot);
+    assert.equal(snap.project.root, "", "空场里开的新会话也不该隐式继承默认目录");
+
+    // 用户如果想用默认工作区，从菜单显式选（这里等价于 project.setRoot）
+    assert.equal(k.handle("project.setRoot", { root: defaultRoot }).ok, true);
+    assert.equal(k.handle("session.snapshot").project.root, defaultRoot);
   } finally {
     await k.dispose();
   }
 });
 
-test("Kernel：新会话继承当前根；换一个会话的根不会串到别的会话", async () => {
+test("Kernel：新会话不继承当前根；换一个会话的根不会串到别的会话", async () => {
   const root = tmp("lynn-roots-k2-");
   const k = new Kernel(root);
   const dirA = tmp("lynn-roots-a-");
   try {
     await k.init();
     const first = k.handle("session.snapshot").thread.id;
-    const defaultRoot = k.handle("session.snapshot").project.root;
+    const firstRoot = k.handle("session.snapshot").project.root;
+    assert.equal(firstRoot, "", "初始会话默认无工作区");
 
-    // 新会话不传根 = 继承当前（默认工作区）
+    // 新会话不再继承当前根（2026-11-20）：要目录就显式选
     const created = k.handle("session.new", {});
-    assert.equal(k.handle("session.snapshot").project.root, defaultRoot);
+    assert.equal(k.handle("session.snapshot").project.root, "");
 
     // 只改新会话的根
     assert.equal(k.handle("project.setRoot", { root: dirA }).ok, true);
     assert.equal(k.handle("session.snapshot").project.root, path.resolve(dirA));
 
-    // 切回旧会话 → 回到它自己的根，不被新会话带走
+    // 切回旧会话 → 还是它自己的（无）根，不被新会话带走
     k.handle("thread.switch", { id: first });
-    assert.equal(k.handle("session.snapshot").project.root, defaultRoot, "旧会话不能被新会话的目录污染");
+    assert.equal(k.handle("session.snapshot").project.root, firstRoot, "旧会话不能被新会话的目录污染");
     assert.ok(created.threadId);
   } finally {
     await k.dispose();
@@ -201,7 +207,11 @@ test("会话附加根：addRoot 进可读列表；removeRoot 撤掉；主根不�
   const ro = tmp("lynn-roots-ro3-");
   try {
     await k.init();
-    const primary = k.handle("session.snapshot").project.root;
+    // 默认无工作区：先显式选一个主根，再验证附加根不会和主根重复
+    const primaryDir = path.join(root, "proj");
+    fs.mkdirSync(primaryDir, { recursive: true });
+    assert.equal(k.handle("project.setRoot", { root: primaryDir }).ok, true);
+    const primary = path.resolve(primaryDir);
     const added = k.handle("workspace.addRoot", { path: ro, mode: "ro" });
     assert.equal(added.ok, true);
     const got = k.handle("workspace.get");

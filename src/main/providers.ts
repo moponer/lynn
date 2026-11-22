@@ -15,47 +15,61 @@ export interface ProviderPreset {
   pricing?: { input: number | null; output: number | null; note?: string };
 }
 
-/** 内置预设（§4.4：DeepSeek/GLM/Kimi/Qwen/MiniMax，均 OpenAI-compatible） */
+/**
+ * 内置预设（2026-11-22 按 pi-ai@1.6.0 + 各厂商官方文档核对更新）。
+ *
+ * 数据源：
+ *  · DeepSeek  — api-docs.deepseek.com/zh-cn/quick_start/pricing（base_url 无 /v1 后缀）
+ *  · GLM       — pi-ai zai-coding-cn.json + docs.bigmodel.cn/cn/guide/start/model-overview
+ *                base_url 用 coding 端点（与 pi-ai 一致），模型已迭代到 GLM-5.x
+ *  · Kimi      — pi-ai moonshotai-cn.json + platform.kimi.com/docs/models
+ *                旧 moonshot-v1-* / kimi-latest 已下线，现为 kimi-k3.1-pro / kimi-k3
+ *  · Qwen      — help.aliyun.com/zh/model-studio/getting-started/models
+ *                DashScope 兼容端点不变，模型已迭代到 qwen4-max / qwen3.8-flash
+ *  · MiniMax   — pi-ai minimax-cn.json + platform.minimax.cn/docs/guides/models-intro
+ *                base_url 改为 api.minimaxi.com/v1（OpenAI 兼容），旧 api.minimax.chat 已弃用；
+ *                旧 abab6.5s-chat / MiniMax-Text-01 已下线，现为 MiniMax-M3.1-Flash / M3
+ */
 export const PRESETS: ProviderPreset[] = [
   {
     id: "deepseek",
     name: "DeepSeek（深度求索）",
-    baseUrl: "https://api.deepseek.com/v1",
-    models: ["deepseek-chat", "deepseek-reasoner"],
-    contextWindow: 128000,
+    baseUrl: "https://api.deepseek.com",
+    models: ["deepseek-flash", "deepseek-v4-pro"],
+    contextWindow: 1000000,
     pricing: { input: null, output: null, note: "价格随峰谷浮动，以官网为准" },
   },
   {
     id: "glm",
     name: "GLM（智谱）",
-    baseUrl: "https://open.bigmodel.cn/api/paas/v4",
-    models: ["glm-4-plus", "glm-4-air", "glm-4-flash"],
-    contextWindow: 128000,
+    baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
+    models: ["glm-5.3", "glm-5.3-flash", "glm-5.2"],
+    contextWindow: 1000000,
     pricing: { input: null, output: null, note: "以 open.bigmodel.cn 为准" },
   },
   {
     id: "kimi",
     name: "Kimi（月之暗面）",
     baseUrl: "https://api.moonshot.cn/v1",
-    models: ["moonshot-v1-32k", "moonshot-v1-128k", "kimi-latest"],
-    contextWindow: 131072,
-    pricing: { input: null, output: null, note: "以 platform.moonshot.cn 为准" },
+    models: ["kimi-k3.1-pro", "kimi-k3", "kimi-k2.6"],
+    contextWindow: 1048576,
+    pricing: { input: null, output: null, note: "以 platform.kimi.com 为准" },
   },
   {
     id: "qwen",
     name: "Qwen（通义千问）",
     baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    models: ["qwen-plus", "qwen-max", "qwen-turbo"],
-    contextWindow: 131072,
+    models: ["qwen4-max", "qwen3.8-flash", "qwen3.7-plus"],
+    contextWindow: 1000000,
     pricing: { input: null, output: null, note: "以阿里云百炼为准" },
   },
   {
     id: "minimax",
     name: "MiniMax",
-    baseUrl: "https://api.minimax.chat/v1",
-    models: ["abab6.5s-chat", "MiniMax-Text-01"],
-    contextWindow: 1000190,
-    pricing: { input: null, output: null, note: "以 platform.minimaxi.com 为准" },
+    baseUrl: "https://api.minimaxi.com/v1",
+    models: ["MiniMax-M3.1-Flash", "MiniMax-M3"],
+    contextWindow: 1000000,
+    pricing: { input: null, output: null, note: "以 platform.minimax.cn 为准" },
   },
 ];
 

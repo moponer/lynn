@@ -22,10 +22,15 @@
  * 否则"已验证安全"会变成一句谎话，而谎话比缺口更危险。
  */
 
+import * as fs from "node:fs";
+import * as path from "node:path";
+
 /** manifest 里的权限声明（与 plugin-manifest.ts 同形） */
 export interface L1Permissions {
   /** 允许读的路径 glob（`$HOME` 前缀会展开） */
   fs?: string[];
+  /** 允许写的路径 glob（显式声明；不写 = 只读） */
+  fsWrite?: string[];
   /** 允许出站的域名（Node 权限模型挡不住，见文件头） */
   net?: string[];
   /** 是否允许起子进程（L1 一律 false，要子进程请用 L2） */
@@ -43,14 +48,59 @@ export interface SandboxPlan {
   note: string;
 }
 
-/** 把 `$HOME` / `~` 前缀展开成真实路径 */
+/** 把 `$HOME` / `~` / `$LYNN_HOME` 前缀展开成真实路径 */
 function expandHome(p: string): string {
   const home = process.env.HOME ?? process.env.USERPROFILE ?? "";
+  const lynnHome = process.env.LYNN_HOME ?? "";
+  /**
+   * 展开时一并归一分隔符。
+   *
+   * 2026-11-20 的坑：`$HOME/.lynn-plugins-trash/**` 被拼成
+   * `C:\Users\Administrator/.lynn-plugins-trash`（混合分隔符）。Node 的权限
+   * 模型遇到这种路径会**整表失效**——连 `C:\Users\...\.lynn` 的读也一起
+   * 拒绝，于是 scan 永远 0，而 planSandbox 打印出来的参数看起来完全正常。
+   */
+  const join = (base: string, rest: string) => path.join(base, rest.replace(/^[\\/]+/, ""));
+  if (lynnHome && (p === "$LYNN_HOME" || p.startsWith("$LYNN_HOME/") || p.startsWith("$LYNN_HOME\\"))) {
+    return join(lynnHome, p.slice("$LYNN_HOME".length));
+  }
   if (!home) return p;
   if (p === "~") return home;
-  if (p.startsWith("~/") || p.startsWith("~\\")) return `${home}${p.slice(1)}`;
-  if (p.startsWith("$HOME")) return `${home}${p.slice(5)}`;
+  if (p.startsWith("~/") || p.startsWith("~\\")) return join(home, p.slice(2));
+  if (p.startsWith("$HOME")) return join(home, p.slice(5));
   return p;
+}
+
+/** 路径落成 realpath；Windows 8.3 短路径与长路径在权限模型里必须统一 */
+function canonical(p: string): string {
+  // Windows 8.3 短路径（F:\TMP-RU~1\...）与长路径在 Node 权限模型里是两个字符串：
+  // 只允许短路径时，fs 内部把短路径规范化成长路径再比对，结果仍然拒绝。
+  // 两边都先落成 realpath，才能真的对上。
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return p;
+  }
+}
+
+/**
+ * 把声明里的 glob 收成"路径前缀"。
+ *
+ * Node 的权限模型是按路径前缀判定的：`$HOME/.lynn/**` 直接传进去只会匹配一个
+ * 名字里带 `**` 的路径（不存在），于是插件读不到自己的数据目录——2026-11-20
+ * 工作台 scan 一直是 0 就是这里。收掉尾缀后 `$HOME/.lynn` 才是真正的根。
+ */
+function normalizeRoot(p: string, canonicalize = true): string | null {
+  const expanded = expandHome(p).trim();
+  if (!expanded) return null;
+  const stripped = expanded.replace(/[\\/]\*\*?$/, "");
+  if (stripped === "*" || stripped === "**" || stripped === "/**") return null;
+  // 再归一一次：即使调用方给了混合分隔符，传给 Node 权限模型的也必须是平台写法。
+  const normalized = path.normalize(stripped);
+  // 基础路径（worker / 插件目录 / dataDir）保持调用方给的原样：worker 读的就是
+  // 这些字符串，canonical 成另一种写法反而对不上。只有用户声明根与 LYNN_HOME
+  // 需要 canonical（插件自己会 realpath 它们）。
+  return canonicalize ? canonical(normalized) : normalized;
 }
 
 /**
@@ -85,17 +135,23 @@ export function planSandbox(
    * 这不是"给插件放权"，是"让进程能启动"。
    */
   const readRoots = new Set<string>();
-  const addRead = (p: string | undefined) => {
+  const addRead = (p: string | undefined, canonicalize = true) => {
     if (!p) return;
-    const abs = expandHome(p);
-    if (abs && abs.trim()) readRoots.add(abs);
+    const abs = normalizeRoot(p, canonicalize);
+    // 只允许**存在**的路径。2026-11-20 实测：Node 的 --allow-fs-read 只要有一个
+    // 不存在的路径，整个允许列表就失效（连存在的数据目录也一起 ERR_ACCESS_DENIED）。
+    // manifest 里 `$HOME/.lynn-plugins-trash/**` 这种没建过的目录不能进参数。
+    if (abs && fs.existsSync(abs)) readRoots.add(abs);
   };
-  addRead(opts.workerEntry);
-  addRead(opts.pluginDir);
-  addRead(opts.dataDir);
+  addRead(opts.workerEntry, false);
+  addRead(opts.pluginDir, false);
+  addRead(opts.dataDir, false);
+  // 测试/隔离环境（LYNN_HOME）也要能读：插件自己按 LYNN_HOME 找数据根，
+  // 这里不补就会"插件认为数据在 A、沙箱只允许 B"。
+  addRead(process.env.LYNN_HOME);
   // node 安装目录（execPath 的 dirname 的上一级通常是安装根）
-  addRead(process.execPath);
-  addRead(process.execPath.replace(/[\\/][^\\/]+$/, ""));
+  addRead(process.execPath, false);
+  addRead(process.execPath.replace(/[\\/][^\\/]+$/, ""), false);
   /**
    * 内核的 `node_modules`：jiti 要从这里加载 TypeScript 转译器。
    * 不给它，插件**连加载都做不到**——报错是 "Access to this API has been restricted"。
@@ -103,7 +159,7 @@ export function planSandbox(
    * 这是"让进程能启动"的基础权限，不是给插件放权：
    * 插件读 `node_modules` 只能看到依赖包源码，看不到用户数据。
    */
-  if (opts.kernelModules) addRead(opts.kernelModules);
+  if (opts.kernelModules) addRead(opts.kernelModules, false);
   for (const p of perms?.fs ?? []) addRead(p);
   for (const p of opts.extraRead ?? []) addRead(p);
 
@@ -117,17 +173,45 @@ export function planSandbox(
   if (wildcardRead) {
     args.push("--allow-fs-read=*");
   } else {
-    for (const p of readRoots) args.push(`--allow-fs-read=${p}`);
+    /**
+     * 必须**父目录在前、子目录在后**。
+     *
+     * Electron 24（应用实际运行时）的 Node 权限实现会按顺序收窄允许列表：
+     * 先给了 `...\.lynn\plugins\junk-cleaner`，再给父目录 `...\.lynn`，
+     * 整张表就会失效，连父目录也读不了；系统 Node 26 没有这个顺序问题，
+     * 所以单测/命令行复现都正常，只有真机 App 里 scan 是 0（2026-11-20 定位）。
+     */
+    for (const p of [...readRoots].sort((a, b) => canonical(a).length - canonical(b).length)) {
+      args.push(`--allow-fs-read=${p}`);
+    }
   }
   enforced.fsRead = true;
 
   /**
-   * 写权限：**只给 dataDir**。
+   * 写权限：dataDir + manifest 声明的 fs 根。
    *
-   * 插件不该写自己的安装目录（重装会覆盖，状态会丢），也不该写别处。
+   * 为什么要有 fsWrite：清理插件要删 `~/.lynn/tasks` 下的产物，只给读权限时
+   * scan 能看到、clean 却每个文件都报"删不掉"——这正是 2026-11-20 之前
+   * "清理没用"的另一半原因。写权限必须与读分开声明，读权限不能顺手变成删除权。
+   *
+   * 通配 `*` / `**` 只用于读，不扩成写：那等于把整台机器交给插件。
    * 注意 Node 要求目标路径**预先存在**才会生效——所以调用方要保证 dataDir 已建。
    */
-  args.push(`--allow-fs-write=${opts.dataDir}`);
+  const dataWrite = normalizeRoot(opts.dataDir, false);
+  const writeRoots = new Set<string>(dataWrite && fs.existsSync(dataWrite) ? [dataWrite] : []);
+  // 隔离/测试环境：插件按 LYNN_HOME 找数据根，清理插件要能删那里的文件
+  const lynnHomeWrite = normalizeRoot(process.env.LYNN_HOME ?? "", true);
+  if (lynnHomeWrite && fs.existsSync(lynnHomeWrite)) writeRoots.add(lynnHomeWrite);
+  for (const p of perms?.fsWrite ?? []) {
+    if (p === "*" || p === "**" || p === "/**") continue;
+    const abs = normalizeRoot(p);
+    // 写白名单同样只收存在的路径（Node 要求目标预先存在，否则会静默失效）
+    if (abs && fs.existsSync(abs)) writeRoots.add(abs);
+  }
+  // 写白名单同理：父目录排在子目录前（排序键用 realpath，兼容 8.3 短路径）
+  for (const p of [...writeRoots].sort((a, b) => canonical(a).length - canonical(b).length)) {
+    args.push(`--allow-fs-write=${p}`);
+  }
   enforced.fsWrite = true;
 
   /**
@@ -151,7 +235,7 @@ export function planSandbox(
 
   const note = [
     `读：${wildcardRead ? "全部（插件声明了通配）" : `${readRoots.size} 个根`}`,
-    `写：仅 dataDir`,
+    `写：${writeRoots.size} 个根（dataDir + LYNN_HOME + 声明的 fsWrite）`,
     `子进程：禁止`,
     `网络：**未强制**（Node 权限模型不支持；需靠出站闸与审计）`,
   ].join(" · ");

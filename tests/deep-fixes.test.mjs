@@ -157,3 +157,43 @@ test("check_progress 能列出子单（不再出现'我没派过的单'）", asy
     await kernel.dispose();
   }
 });
+
+// ---------- 2026-11-22：probe_path 浅层列举（派单前看清"这是什么项目"） ----------
+
+test("probe_path：目录返回一层条目名与栈标记", async () => {
+  const { root, kernel } = setup();
+  try {
+    await kernel.init();
+    const dir = path.join(root, "repo");
+    fs.mkdirSync(path.join(dir, "crates"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "apps"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "Cargo.toml"), "[workspace]");
+    fs.writeFileSync(path.join(dir, "pnpm-workspace.yaml"), "packages: []");
+    fs.writeFileSync(path.join(dir, "package.json"), "{}");
+    fs.writeFileSync(path.join(dir, "README.md"), "# x");
+    const r = JSON.parse(kernel.runTool("probe_path", { path: dir }));
+    assert.deepEqual(r.stack, ["cargo", "pnpm-workspace"], "栈标记要认得出 Cargo / pnpm workspace");
+    assert.ok(r.entries.includes("crates/"), "目录带斜杠，一眼分清文件与目录");
+    assert.ok(r.entries.includes("Cargo.toml"));
+    assert.equal(r.childCounts.crates, 0, "空目录也给出条目数");
+    // list:false 只看体量，不列名
+    const quiet = JSON.parse(kernel.runTool("probe_path", { path: dir, list: false }));
+    assert.equal(quiet.entries, undefined);
+    assert.equal(quiet.entryCount, 6, "5 个文件 + 2 个目录里只算直接子项：共 6 项");
+  } finally {
+    await kernel.dispose();
+  }
+});
+
+test("probe_path：不可授权的目录只给拒因，不列条目名", async () => {
+  const { kernel } = setup();
+  try {
+    await kernel.init();
+    const sys = process.env.SystemRoot || "C:\\Windows";
+    const r = JSON.parse(kernel.runTool("probe_path", { path: sys }));
+    assert.equal(r.canAuthorizeReadonly, false);
+    assert.equal(r.entries, undefined, "边界目录不泄露内容清单");
+  } finally {
+    await kernel.dispose();
+  }
+});

@@ -16,10 +16,22 @@ import { loadModule, render, textOf, countOf } from "./helpers/render-ssr.mjs";
 const feedMod = await loadModule("src/renderer/desk/Feed.tsx");
 const avatarMod = await loadModule("src/renderer/desk/MemberAvatar.tsx");
 const iconMod = await loadModule("src/renderer/components/Icon.tsx");
+const richMod = await loadModule("src/renderer/components/RichText.tsx");
+const stageMod = await loadModule("src/renderer/components/StageSwitch.tsx");
 
 const card = (over) => ({ id: `c-${Math.random().toString(36).slice(2, 7)}`, kind: "lynn", text: "好", ...over });
 const errCard = (id, code) => ({ id, kind: "system", code, action: "retry", title: `${code} 出错了` });
 const userCard = (id, text, mentions) => ({ id, kind: "user", text, ...(mentions ? { mentions } : {}) });
+
+// ---------- 0. RichText：长回复的节标题 ----------
+test("长回复：单独一行的粗体抬成节标题，列表仍是列表", () => {
+  const html = render(richMod.RichText, {
+    text: "**已核实的硬事实**\n\n- 第一条\n- 第二条\n\n普通正文",
+  });
+  assert.match(html, /<p class="md-section"><strong>已核实的硬事实<\/strong><\/p>/, "粗体小节要抬成 md-section");
+  assert.match(html, /<ul>/, "列表要保留 ul 结构");
+  assert.match(html, /普通正文/);
+});
 
 // ---------- 1. FeedView：空态 ----------
 test("FeedView：没有往来时给空态，不渲染空列表", () => {
@@ -43,7 +55,63 @@ test("FeedView：你 / 风铃 / 系统 / 工具 / 成员进度 五种卡都能�
   }
 });
 
-// ---------- 3. C1 回归：两张错误卡都要在屏上 ----------
+test("FeedView：渠道用带图标的胶囊，桌面端/飞书各一份，不再重复「你」", () => {
+  const cards = [
+    { id: "d1", kind: "user", text: "本地输入的", author: { kind: "user" } },
+    { id: "f1", kind: "user", text: "手机上发的", author: { kind: "user", source: "飞书" } },
+  ];
+  const html = render(feedMod.FeedView, { cards });
+  const text = textOf(html);
+  // SSR 测试没有 i18n Provider，useT 返回 key；断言 key 而不是中文
+  assert.equal(countOf(text, "feed.you"), 2, `「你」应只在每条消息出现一次：${text.slice(0, 160)}`);
+  assert.ok(text.includes("feed.channelDesktop"), "本地消息要标桌面端");
+  assert.ok(text.includes("im.feishuTitle"), "飞书消息要标渠道名");
+  assert.equal((html.match(/class="fv-chan"/g) || []).length, 2, "两条消息各有一个渠道胶囊");
+  assert.equal((html.match(/class="fv-me"/g) || []).length, 2, "「你」应使用头像图标而不是文字方块");
+});
+
+test("群聊分组：同一位成员连说三条（进展 / 结论 / 疑问）只画一次头像与名字", () => {
+  // 这是 2026-11-22 群聊化的核心回归：此前 badge 被编进分组键，
+  // 同一个顾明连说三条就画三次头像、名字、时间，读起来像三份日志。
+  const cards = ["进展", "结论", "疑问"].map((badge, i) => ({
+    id: `g${i}`,
+    kind: "tool",
+    badge,
+    title: "顾明 · WO-1",
+    jobId: "WO-1",
+    body: `第 ${i + 1} 条`,
+    createdAt: `14:3${i}`,
+    author: { kind: "member", name: "顾明", role: "数据分析", avatarId: "a02" },
+  }));
+  const html = render(feedMod.FeedView, { cards });
+  assert.equal(countOf(html, 'class="fv-who member"'), 1, "三条连续发言只应有一行头");
+  assert.equal(countOf(html, 'class="msg-stamp"'), 3, "每条的语义印章都要保留，不能因分组丢失");
+  assert.equal((html.match(/class="mcard-avatar"/g) || []).length, 3, "头像槽仍在（后两条交给 CSS 隐藏）");
+});
+
+test("FeedScroller：回到最新浮钮常驻 DOM，隐藏态对键盘与读屏不可达", () => {
+  const html = render(feedMod.FeedScroller, { children: null });
+  assert.match(html, /class="feed-jump"/, "浮钮要常驻（翻历史时只切可见性）");
+  assert.match(html, /aria-hidden="true"/, "隐藏态不能进读屏树");
+  assert.match(html, /tabindex="-1"/, "隐藏态不能拿到 Tab 焦点");
+});
+
+test("FeedView：飞书 / QQ / 微信 / 钉钉 / 企业微信都映射到各自标签", () => {
+  const sources = ["飞书", "QQ", "微信", "钉钉", "企业微信"];
+  const cards = sources.map((source, i) => ({
+    id: `ch-${i}`,
+    kind: "user",
+    text: `来自 ${source}`,
+    author: { kind: "user", source },
+  }));
+  const text = textOf(render(feedMod.FeedView, { cards }));
+  for (const key of ["im.feishuTitle", "im.qq", "im.weixin", "im.dingtalk", "im.wecom"]) {
+    assert.ok(text.includes(key), `缺少渠道标签 ${key}：${text.slice(0, 200)}`);
+  }
+  assert.equal((text.match(/feed\.you/g) || []).length, 5, "五条消息各只出现一次「你」");
+});
+
+// ---------- 3. C1 回归：两张错误卡都在屏上 ----------
 test("C1 回归：两个可行动错误卡同时存在时，两个「重试」入口都在", () => {
   // 关键：错误卡要落在窗口之外（用户发了新消息 → 历史被折叠），那才是原缺陷的现场
   const cards = [
@@ -94,4 +162,50 @@ test("Icon：常用图标都能渲染出 SVG，未知名字不炸", () => {
   assert.match(html, /<svg/, "图标应是内联 SVG");
   // 未知名字不该抛异常（界面里拼错一个图标名不该让整块白屏）
   assert.doesNotThrow(() => render(iconMod.Icon, { name: "根本不存在的图标" }));
+});
+
+// ---------- 7. StageSwitch：动态档位并列，选中态可读 ----------
+test("StageSwitch：动态档位并列，选中态用 aria-pressed 表达，单视图时整块不出现", () => {
+  const views = [
+    { id: "desk", label: "app.desk" },
+    { id: "console", label: "app.console" },
+  ];
+  const on = render(stageMod.StageSwitch, { views, active: "console", onSelect: () => {} });
+  assert.equal(countOf(on, 'aria-pressed="true"'), 1, "只能有一档是选中态");
+  assert.equal(countOf(on, 'aria-pressed="false"'), 1, "另一档必须明确未选中");
+  assert.ok(on.includes("stage-switch"), "档位要包在同一个切换器里");
+  // label 由调用方传入（desk/console 走 i18n，插件用 name）；SSR 没有 Provider，断言传入的字面量
+  assert.ok(on.includes("app.desk") && on.includes("app.console"));
+
+  // 2026-11-21 契约升级：stage.view 插件视图进列表，第三档同样表达选中态
+  const three = render(stageMod.StageSwitch, {
+    views: [...views, { id: "lynn.demo.stage", label: "示例舞台" }],
+    active: "lynn.demo.stage",
+    onSelect: () => {},
+  });
+  assert.equal(countOf(three, 'aria-pressed="true"'), 1, "插件视图当选时也只能有一档选中");
+  assert.equal(countOf(three, 'aria-pressed='), 3, "三档并列，每档都有明确的按下状态");
+
+  const off = render(stageMod.StageSwitch, {
+    views: [{ id: "desk", label: "app.desk" }],
+    active: "desk",
+    onSelect: () => {},
+  });
+  assert.equal(off, "", "只剩一档时不该留下一个空切换器");
+});
+
+// ---------- 8. HighlightedCode：路径要拆出扩展名才能选语言 ----------
+test("HighlightedCode：传完整路径（插件详情/预览抽屉）也按扩展名高亮", () => {
+  // 插件详情把整个相对路径丢进来（"plugin.json"）；整串喂给 langOf 永远认不出，
+  // 详情页因此一直"没有代码高亮"（2026-11-21 修复：RichText.tsx extOf）。
+  const json = render(richMod.HighlightedCode, { code: '{"name": "风铃"}', path: "plugins/demo/plugin.json" });
+  assert.match(json, /hljs-attr|hljs-string/, "json 路径要出高亮 span");
+  assert.match(json, /data-lang="json"/, "语言角标要从扩展名推导");
+
+  const ts = render(richMod.HighlightedCode, { code: "const n = 1;", path: "index.ts" });
+  assert.match(ts, /hljs-keyword/, "ts 路径要出高亮 span");
+
+  const plain = render(richMod.HighlightedCode, { code: "a < b", path: "assets/logo.xyzzy" });
+  assert.ok(!plain.includes("hljs-"), "认不出的扩展名保持纯文本，绝不猜错语言乱上色");
+  assert.match(plain, /a &lt; b/, "纯文本也要正确转义");
 });

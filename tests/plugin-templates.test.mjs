@@ -36,9 +36,10 @@ function templateDirs() {
     .sort();
 }
 
-test("六个模板都在（覆盖 L0 主题 / L0 语言包 / L1 工具 / U 界面 / L1 组合 / L2 MCP）", () => {
+test("七个模板都在（覆盖 L0 主题 / L0 语言包 / L1 工具 / U 界面 / U 整屏舞台视图 / L1 组合 / L2 MCP）", () => {
   const dirs = templateDirs();
-  assert.deepEqual(dirs, ["combo-l1", "lang-l0", "mcp-l2", "theme-l0", "tool-l1", "ui-u"]);
+  // view-u（2026-11-21）：stage.view 整屏舞台视图模板，契约升级做实该卡槽后加进来的第七个起点
+  assert.deepEqual(dirs, ["combo-l1", "lang-l0", "mcp-l2", "theme-l0", "tool-l1", "ui-u", "view-u"]);
 });
 
 test("每个模板都能过包校验（结构与 manifest 都对）", () => {
@@ -159,7 +160,7 @@ test("模板声明的每种能力都真有加载器", () => {
    * 2026-11-18 设计系统重建：`icons` 进来了 —— 主进程 checkIconsFile 消毒 +
    * plugin-host 读文件 + 渲染层 applyPluginIcons 覆盖内置字形，三段都通了。
    */
-  const HAS_LOADER = new Set(["theme", "icons", "style", "langs", "tools", "slots", "view", "commands", "skills"]);
+  const HAS_LOADER = new Set(["theme", "icons", "style", "langs", "tools", "slots", "view", "commands", "skills", "actions"]);
   for (const name of templateDirs()) {
     const manifest = JSON.parse(fs.readFileSync(path.join(TEMPLATES, name, "plugin.json"), "utf8"));
     for (const field of Object.keys(manifest.contributes ?? {})) {

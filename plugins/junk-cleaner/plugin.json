@@ -6,10 +6,11 @@
   "tier": "L1",
   "engines": { "kernel": ">=0.0.1" },
   "source": "official",
-  "description": "风铃的「资源管理器 + 大扫除」：扫描数据目录的后台任务 / 会话 / 日志 / 临时文件 / 插件残留，给出占用与可清理清单，并执行清理。带顶栏状态胶囊，一键扫描。",
+  "description": "风铃的「资源管理器 + 大扫除」：扫描数据目录的后台任务 / 会话 / 日志 / 临时文件 / 插件残留，给出占用与可清理清单，并执行清理。从左侧栏「插件」进入工作台。",
   "entry": "index.ts",
   "permissions": {
-    "fs": ["$HOME/.lynn/**", "$HOME/.lynn-plugins-trash/**"],
+    "fs": ["$HOME/.lynn/**"],
+    "fsWrite": ["$HOME/.lynn/**"],
     "net": [],
     "proc": false,
     "secrets": []

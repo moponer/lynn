@@ -101,3 +101,23 @@ test("Slot 里每个插件各自套一层边界（结构保证，不是调用处
   const slotBody = src.slice(start, nextTop > 0 ? nextTop : src.length);
   assert.match(slotBody, /PluginBoundary/, "Slot 必须自己套边界——指望 8 个卡槽的调用处都记得套，迟早会漏");
 });
+
+test("stage.view 插件宿主自带窗口栏：可拖动标题栏 + 窗口控制（UI 插件默认必备）", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const src = fs.readFileSync(path.join(here, "..", "src/renderer/desk/ui-host.tsx"), "utf8");
+  const start = src.indexOf("export function StageFrame(");
+  assert.ok(start >= 0, "找不到 StageFrame 定义");
+  const nextTop = src.indexOf("\nexport ", start + 10);
+  const body = src.slice(start, nextTop > 0 ? nextTop : src.length);
+  // 宿主统一提供窗口控制，插件不必各写一遍
+  assert.match(body, /WindowControls/, "StageFrame 必须内置窗口控制（最小化/最大化/关闭）");
+  assert.match(body, /stage-frame-bar/, "StageFrame 必须有可拖动的标题栏容器");
+  assert.match(body, /stage-frame-exit/, "StageFrame 必须有回任务台按钮（窗口栏在顶部，用户不必去角落找）");
+  // 样式侧：拖动区 + 控件 no-drag
+  const css = fs.readFileSync(path.join(here, "..", "src/renderer/styles/components.css"), "utf8");
+  assert.match(css, /\.stage-frame-bar\{[^}]*-webkit-app-region:drag/s, "标题栏必须可拖动");
+  assert.match(css, /\.stage-frame-ctl\{[^}]*-webkit-app-region:no-drag/s, "窗口控件必须 no-drag 才点得动");
+});

@@ -10,23 +10,58 @@
 export type TaskScale = "small" | "medium" | "large";
 export type EvidencePolicy = "required" | "optional";
 
-/** 多阶段/长流程信号：命中就不再当小任务。 */
-const MULTI_STAGE = /阶段|流水线|并行|分别|同时完成|端到端|全流程|验收表|整套|多个子任务/;
-/** 关键任务信号：这些活没有证据就没法判断对错，强制证据。 */
-const EVIDENCE_HINT = /证据|核实|复核|可验证|复跑|复现|对账|审计|安全|合规|留痕|可追溯/;
+/**
+ * 关键任务信号：这些活没有证据就没法判断对错，强制证据。
+ *
+ * 2026-11-22 补：审计类任务在实机里常写成「评估 / 核查 / 审查 / 链路能否跑通」，
+ * 只认「审计」两个字会漏掉一半——而漏掉的正是最需要证据的那种活。
+ */
+const EVIDENCE_HINT = /证据|核实|复核|可验证|复跑|复现|对账|审计|评估|核查|审查|安全|合规|留痕|可追溯/;
 
 /**
- * 粗略规模判定（宁可保守）：
- * - small：简报 ≤400 字、验收项 ≤2、没有多阶段信号
- * - large：简报 ≥1200 字，或多阶段信号，或验收项 ≥4
- * - 其余 medium
+ * 规模判定（P2-C，2026-11-22 复盘 task-mwqheotm-5）——**看难度信号，不看简报字数**。
+ *
+ * 上一版用 `text.length >= 1200` 直接判 large：一次"抄报错原文 + 发一个最小请求"的
+ * 单点诊断活，因为简报把限制/禁区/材料位置写得很细（3173 字）就被套上 4 段 18 轮预算，
+ * 结果风铃空转 29 轮、token 是干活的 2.5 倍。**简报写得细 ≠ 活难**——长简报常是"约束多"，
+ * 难度仍是单点。所以：
+ *   - 真难 = 多产物 / 跨阶段依赖 / 大量写作 / 多子任务并行（难度信号）；
+ *   - 真易 = 单点诊断·定位·复现·抄录·查一个值·回答一个问题·发一个请求（简单信号）；
+ *   - 字数只作**弱**兜底：极长（≥3000）且没有"简单信号"才算 medium 偏上，绝不单独判 large。
+ *
+ * 纯函数、可单测。
  */
+const HARD_SIGNAL = /多个文件|多份|整套|端到端|全流程|流水线|并行|分别|各自|同时完成|多个子任务|各自独立|批量|逐个|建工程|搭框架|完整实现|从零/;
+const DEP_SIGNAL = /先[^。]{0,14}再|拿到[^。]{0,10}后|基于上一步|在上一步|前者[^。]{0,10}后者|依赖[^。]{0,8}产出/;
+const WRITE_HEAVY = /写一篇|写一整套|撰写全文|长文|报告全文|成稿|剧本|小说|方案全文/;
+/** 简单信号：单点诊断/抄录/查值/回答——命中就强烈倾向 small。 */
+const EASY_SIGNAL = /定到一个|定位|排查|根因|复现|抄出|抄下来|逐字|核对一个|查一个|一个值|回答一个|发一个|最小请求|确认一下|看一眼|读一下|解释一下|判断是|三选一|给一句结论/;
+
 export function estimateTaskScale(brief: string, acceptance: readonly string[] = []): TaskScale {
   const text = String(brief ?? "");
-  const multi = MULTI_STAGE.test(text) || acceptance.length >= 4;
-  if (text.length >= 1200 || multi) return "large";
-  if (text.length <= 400 && acceptance.length <= 2) return "small";
-  return "medium";
+  const acc = acceptance.filter((a) => String(a ?? "").trim());
+
+  // 1) 真正的难度信号（"大"只来自这些：多产物 / 跨阶段 / 大量写作）
+  let hard = 0;
+  const hardHit = HARD_SIGNAL.test(text);
+  const depHit = DEP_SIGNAL.test(text);
+  const writeHit = WRITE_HEAVY.test(text);
+  if (hardHit) hard += 2;
+  if (depHit) hard += 1;
+  if (writeHit) hard += 2;
+  const multiStep = hardHit || depHit || writeHit;
+
+  // 2) 简单信号：单点诊断/抄录/查值/回答（命中且没有真难度信号 → 稳判 small）
+  const easy = EASY_SIGNAL.test(text);
+
+  // 3) 判定
+  if (hard >= 2) return "large";
+  // 单点活：即便验收项分成很多条（"抄原文/找配置/发请求"其实是同一目标的细步），也是 small
+  if (easy && !multiStep) return "small";
+  if (hard === 1) return "medium";
+  // 没有难度信号、也不是明确单点活：验收项多说明面散（≥4 才升中档），否则按长度弱兜底
+  if (acc.length >= 4) return "medium";
+  return text.length >= 3000 ? "medium" : "small";
 }
 
 export interface ScaleLimits {

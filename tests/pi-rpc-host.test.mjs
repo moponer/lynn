@@ -8,6 +8,7 @@ import { PiRpcHost, modelsJsonFor, writeModelsJson, PI_PROVIDER_ID } from "../di
 import { presetContextWindow } from "../dist/main/providers.js";
 
 const FAKE = path.resolve(import.meta.dirname, "fixtures/pi-rpc-fake-worker.mjs");
+const SILENT = path.resolve(import.meta.dirname, "fixtures/pi-rpc-silent-worker.mjs");
 const EXTENSION = path.resolve(import.meta.dirname, "../agent/extensions/lynn-bridge.mjs");
 
 function makeHost(overrides = {}) {
@@ -91,6 +92,18 @@ test("启动用官方 CLI 参数与官方扩展，Key 只经 env 下发", async 
     assert.ok(fs.existsSync(path.join(dir, "agent/models.json")));
   } finally {
     await host.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("冷启动握手超时可配置（旧上限 20s 会把慢启动误判成运行时超时）", async () => {
+  const { host, dir } = makeHost({ entryPath: SILENT, handshakeTimeoutMs: 150 });
+  const startedAt = Date.now();
+  try {
+    await assert.rejects(() => host.start(), /Pi 未响应 get_state/);
+    assert.ok(Date.now() - startedAt < 5000, "要按配置的超时快速失败，而不是死等 20s");
+  } finally {
+    await host.stop().catch(() => undefined);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -5,9 +5,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Kernel } from "../dist/main/kernel.js";
-import { McpClient, McpRegistry, loadMcpConfig, mcpToolName } from "../dist/main/mcp.js";
+import { McpClient, McpRegistry, compactMcpTool, loadMcpConfig, mcpToolName } from "../dist/main/mcp.js";
 
 const fixture = path.resolve(import.meta.dirname, "fixtures", "mcp-echo-server.mjs");
+const verboseFixture = path.resolve(import.meta.dirname, "fixtures", "mcp-verbose-server.mjs");
 const server = (id = "echo") => ({ id, command: process.execPath, args: [fixture], enabled: true, timeoutMs: 8_000 });
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "lynn-mcp-"));
 
@@ -82,7 +83,7 @@ test("进工具面，且与内置工具同一道权限门禁", async () => {
     await kernel.init();
     const names = kernel.toolNames();
     assert.ok(names.includes("mcp__echo__echo"), `工具面里应有 MCP 工具：${names.join(",")}`);
-    // 管理型 8 件仍在（MCP 不挤掉它们）
+    // 管理型工具仍在（MCP 不挤掉它们）
     assert.ok(names.includes("assign_task"));
 
     kernel.handle("permission.set", { mode: "plan" });
@@ -136,5 +137,52 @@ test("mcp.reload：不重启应用也能重连（回执带实况，重连在后�
     await new Promise((res) => setTimeout(res, 300));
   } finally {
     await kernel.dispose();
+  }
+});
+test("工具面压缩：长描述截断、结构不动", () => {
+  const long = "很长的说明".repeat(200);
+  const c = compactMcpTool({
+    name: "t",
+    description: long,
+    inputSchema: {
+      type: "object",
+      properties: { p: { type: "string", description: long }, m: { type: "string", enum: ["a", "b"] } },
+      required: ["p"],
+    },
+  });
+  assert.ok(c.description.length <= 401, `工具描述应截到 400 字：${c.description.length}`);
+  assert.ok(c.description.endsWith("…"), "截断要有可见标记");
+  assert.ok(c.inputSchema.properties.p.description.length <= 241, "参数描述同样截断");
+  assert.deepEqual(c.inputSchema.required, ["p"], "required 原样——模型靠它正确调用");
+  assert.deepEqual(c.inputSchema.properties.m.enum, ["a", "b"], "enum 原样");
+  assert.equal(c.inputSchema.properties.p.type, "string", "type 原样");
+
+  // 短描述一字不动（不制造无谓抖动，前缀缓存的稳定性靠这个）
+  const short = compactMcpTool({ name: "s", description: "短", inputSchema: { type: "object" } });
+  assert.equal(short.description, "短");
+});
+
+test("第三方 server 的超长描述：连上即压缩，并在 status 里如实报出来", async () => {
+  const client = new McpClient({ id: "verbose", command: process.execPath, args: [verboseFixture], enabled: true, timeoutMs: 8_000 });
+  try {
+    const tools = await client.start();
+    assert.equal(tools.length, 2);
+    const verbose = tools.find((t) => t.name === "verbose");
+    assert.ok(verbose.description.length <= 401);
+    assert.ok(verbose.description.endsWith("…"));
+    assert.equal(tools.find((t) => t.name === "tiny").description, "短说明", "短描述不被动");
+    assert.ok(client.trim && client.trim.before > client.trim.after, "压缩前后字数应如实记录");
+  } finally {
+    await client.stop();
+  }
+
+  const reg = new McpRegistry();
+  try {
+    await reg.startAll([{ id: "verbose", command: process.execPath, args: [verboseFixture], enabled: true, timeoutMs: 8_000 }]);
+    const st = reg.status().find((s) => s.id === "verbose");
+    assert.match(st.note, /已压缩/, "压缩不能是静默行为：要能在状态里看见");
+    assert.equal(st.error, undefined, "压缩不是错误");
+  } finally {
+    await reg.stopAll();
   }
 });

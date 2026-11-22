@@ -1,0 +1,14 @@
+{
+  "id": "lynn.template.stageview",
+  "name": "示例舞台视图（模板）",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "tier": "U",
+  "engines": { "kernel": ">=0.0.1" },
+  "entry": "index.html",
+  "description": "占 stage.view 卡槽的整屏主视图示例：态势一览（工单 + 消息流 + 事件计数）。",
+  "contributes": {
+    "slots": ["stage.view"],
+    "actions": ["send"]
+  }
+}

@@ -46,8 +46,73 @@ export function mcpChildEnv(cfgEnv: Record<string, string> | undefined): Record<
   return { ...out, ...(cfgEnv ?? {}) };
 }
 
+/**
+ * 工具名前缀规则：保留完整来源（serverId + tool）。
+ *
+ * 直接用 `mcp_a_fs_read_file` 这种「只留首字母」的做法看不出是哪个插件的；
+ * 保留完整来源，排障时能一眼定位，也避免两个插件的同名工具撞车。
+ */
 export function mcpToolName(serverId: string, toolName: string): string {
   return `mcp__${sanitize(serverId)}__${sanitize(toolName)}`;
+}
+
+/**
+ * 第三方 MCP 工具面压缩（2026-11-20）。
+ *
+ * 为什么要压：`tools/list` 里的 description 是 server 作者写的自由文本，长度没有上限
+ * （有服务端一个工具就塞上千字）。这段 JSON **每轮请求都要发**，接几个 server 就能把
+ * 工具面从 2k tokens 顶到 10k+。内置工具早有 `COMPACT_TOOL_DESC` / `compactParam` 两道闸，
+ * 外来的这套一直没有——这是工具面里唯一无界的部分。
+ *
+ * 只压「叙述」不压「结构」：
+ *  - 工具描述截到 MCP_TOOL_DESC_MAX、参数描述截到 MCP_PARAM_DESC_MAX，截断处加 `…`（模型看得见）；
+ *  - name / type / required / enum / items / properties 一律原样——模型靠它们正确调用；
+ *  - 单个工具的 schema 压完仍超 MCP_PARAMS_MAX_CHARS，就把参数描述整体去掉（结构仍在）。
+ * 纯函数 + 纯字符串截断：同一份 server 清单永远产出同一份工具面（前缀缓存稳定）。
+ */
+const MCP_TOOL_DESC_MAX = 400;
+const MCP_PARAM_DESC_MAX = 240;
+const MCP_PARAMS_MAX_CHARS = 8000;
+
+function clipText(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max).trimEnd()}…` : text;
+}
+
+/** 递归截断 schema 里的 `description` 值；其余键原样保留 */
+function clipSchemaDescriptions(value: unknown, max: number): unknown {
+  if (Array.isArray(value)) return value.map((v) => clipSchemaDescriptions(v, max));
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[k] = k === "description" && typeof v === "string" ? clipText(v, max) : clipSchemaDescriptions(v, max);
+  }
+  return out;
+}
+
+/** 二级兜底：连参数描述一起去掉，只留结构 */
+function dropSchemaDescriptions(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(dropSchemaDescriptions);
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (k === "description") continue;
+    out[k] = dropSchemaDescriptions(v);
+  }
+  return out;
+}
+
+export function compactMcpTool(def: McpToolDef): McpToolDef {
+  const out: McpToolDef = { name: def.name };
+  if (typeof def.description === "string") out.description = clipText(def.description, MCP_TOOL_DESC_MAX);
+  else if (def.description !== undefined) out.description = def.description;
+  if (def.inputSchema && typeof def.inputSchema === "object") {
+    let params = clipSchemaDescriptions(def.inputSchema, MCP_PARAM_DESC_MAX) as Record<string, unknown>;
+    if (JSON.stringify(params).length > MCP_PARAMS_MAX_CHARS) params = dropSchemaDescriptions(params) as Record<string, unknown>;
+    out.inputSchema = params;
+  } else if (def.inputSchema !== undefined) {
+    out.inputSchema = def.inputSchema;
+  }
+  return out;
 }
 
 /** 读 <dataRoot>/mcp.json：{ servers: [...] }；坏文件当作没配，但要能被诊断 */
@@ -102,6 +167,8 @@ export class McpClient {
   private nextId = 1;
   private pending = new Map<number, Pending>();
   private toolDefs: McpToolDef[] = [];
+  /** 最近一次 tools/list 的压缩统计（如实报给界面；null = 原样没压） */
+  trim: { tools: number; before: number; after: number } | null = null;
   private stderr = "";
   private readonly cfg: McpServerConfig;
   private readonly cwd?: string;
@@ -162,14 +229,24 @@ export class McpClient {
     const all = Array.isArray(listed?.tools) ? listed.tools.filter((t) => t && typeof t.name === "string") : [];
     const seen = new Set<string>();
     this.toolDefs = [];
+    let before = 0;
+    let after = 0;
+    let trimmedTools = 0;
     for (const t of all) {
       if (seen.has(t.name)) {
         this.stderr += `\n[mcp ${this.cfg.id}] 工具重名：${t.name} 出现多次，保留首个，忽略后续`;
         continue;
       }
       seen.add(t.name);
-      this.toolDefs.push(t);
+      const compacted = compactMcpTool(t);
+      const rawLen = JSON.stringify(t).length;
+      const cutLen = JSON.stringify(compacted).length;
+      before += rawLen;
+      after += cutLen;
+      if (cutLen < rawLen) trimmedTools += 1;
+      this.toolDefs.push(compacted);
     }
+    this.trim = after < before ? { tools: trimmedTools, before, after } : null;
     return this.toolDefs;
   }
 
@@ -390,10 +467,13 @@ export class McpRegistry {
    * 给界面看的实况：哪些连上了、各带几个工具、哪些待命、哪些连不上。
    * 只报事实——没连上的 server 不会因为"配置里写了"就显示成已连接。
    */
-  status(): { id: string; connected: boolean; lazy: boolean; tools: number; error?: string }[] {
-    const out: { id: string; connected: boolean; lazy: boolean; tools: number; error?: string }[] = [];
+  status(): { id: string; connected: boolean; lazy: boolean; tools: number; error?: string; note?: string }[] {
+    const out: { id: string; connected: boolean; lazy: boolean; tools: number; error?: string; note?: string }[] = [];
     for (const [id, client] of this.clients) {
-      out.push({ id, connected: true, lazy: false, tools: client.tools().length });
+      const note = client.trim
+        ? `工具说明过长，已压缩 ${client.trim.tools} 个工具的描述（${client.trim.before} → ${client.trim.after} 字符）`
+        : undefined;
+      out.push({ id, connected: true, lazy: false, tools: client.tools().length, ...(note ? { note } : {}) });
     }
     for (const id of this.lazyCfgs.keys()) {
       out.push({ id, connected: false, lazy: true, tools: 0 });

@@ -67,6 +67,14 @@ export interface PiRpcHostOptions {
   watchdogMs?: number;
   /** prompt 响应 + agent_settled 的整体 deadline（默认 30min；测试可调小） */
   promptAndWaitTimeoutMs?: number;
+  /**
+   * 冷启动握手（get_state）超时，默认 60s（2026-11-20）。
+   *
+   * 第一版是 20s：首条消息要现起 Electron 子进程 + 加载 Pi bundle，Windows 冷缓存
+   * 下经常超过 20s——用户看到的就是「运行时超时未响应」，点「重启运行时」（进程已热）又好了。
+   * 启动失败本身仍会重试一次（见 kernel.ensureHost），这里先把误判窗口放大。
+   */
+  handshakeTimeoutMs?: number;
   markerDir?: string;
 }
 
@@ -130,6 +138,10 @@ export class PiRpcHost {
   }
   get sessionId(): string | undefined {
     return this.lastSessionId;
+  }
+  /** 本 host 绑定的 PI 会话目录（tether 式"按会话路径精确隔离"的判据，2026-11-22） */
+  get sessionDir(): string | undefined {
+    return this.options.sessionDir;
   }
   getStderr(): string {
     return this.stderr;
@@ -211,7 +223,7 @@ export class PiRpcHost {
 
     try {
       // 官方 RPC 没有 ready 帧：用官方 get_state 握手，等得到响应即就绪
-      const state = await this.request<{ sessionId?: string }>("get_state", {}, 20_000);
+      const state = await this.request<{ sessionId?: string }>("get_state", {}, this.options.handshakeTimeoutMs ?? 60_000);
       if (typeof state?.sessionId === "string") this.lastSessionId = state.sessionId;
     } catch (error) {
       // 握手超时同样走完整 stop：清 pending、删 marker、杀进程树，再原样抛出失败原因。

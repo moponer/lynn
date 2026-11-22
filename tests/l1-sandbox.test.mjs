@@ -69,6 +69,97 @@ test("planSandbox：manifest 声明的 fs 白名单会进参数", () => {
   assert.ok(plan.args.some((a) => a.includes(path.basename(extra))), `声明的 fs 白名单没进参数：${plan.args.join(" ")}`);
 });
 
+test("planSandbox：fsWrite 根可写，** 尾缀收成目录（清理插件靠它删文件）", () => {
+  const dir = tmp();
+  const plan = planSandbox({ fs: [path.join(dir, "**")], fsWrite: [path.join(dir, "**")], net: [], proc: false }, {
+    ...BASE,
+    pluginDir: tmp(),
+    dataDir: tmp(),
+  });
+  const real = fs.realpathSync.native(dir);
+  assert.ok(plan.args.includes(`--allow-fs-read=${real}`), `读根没收敛：${plan.args.join(" ")}`);
+  assert.ok(plan.args.includes(`--allow-fs-write=${real}`), `写根没收敛：${plan.args.join(" ")}`);
+
+  // 读权限不能顺手变成写权限：只声明 fs 时不得出现写白名单
+  const readOnly = planSandbox({ fs: [path.join(dir, "**")], net: [], proc: false }, {
+    ...BASE,
+    pluginDir: tmp(),
+    dataDir: tmp(),
+  });
+  assert.ok(
+    !readOnly.args.includes(`--allow-fs-write=${real}`),
+    `fs 不该自动获得写权限：${readOnly.args.join(" ")}`,
+  );
+});
+
+test("planSandbox：父路径必须排在子路径前（Electron 24 的权限列表按顺序收窄）", () => {
+  const parent = tmp();
+  const pluginDir = path.join(parent, "plugins", "probe");
+  const dataDir = path.join(pluginDir, "state");
+  fs.mkdirSync(dataDir, { recursive: true });
+  const plan = planSandbox(
+    { fs: [parent], net: [], proc: false },
+    { ...BASE, pluginDir, dataDir },
+  );
+  const parentArg = `--allow-fs-read=${fs.realpathSync.native(parent)}`;
+  const childArg = `--allow-fs-read=${pluginDir}`;
+  const pi = plan.args.indexOf(parentArg);
+  const ci = plan.args.indexOf(childArg);
+  assert.ok(pi >= 0, `父路径没进参数：${plan.args.join(" ")}`);
+  assert.ok(ci >= 0, `子路径没进参数：${plan.args.join(" ")}`);
+  assert.ok(pi < ci, `父路径必须排在子路径前，实际顺序：${plan.args.join(" ")}`);
+});
+
+test("planSandbox：不存在的声明路径必须跳过（否则整个允许列表失效）", () => {
+  const existing = tmp();
+  const missing = path.join(tmp(), "not-created");
+  const plan = planSandbox({ fs: [existing, missing], net: [], proc: false }, {
+    ...BASE,
+    pluginDir: tmp(),
+    dataDir: tmp(),
+  });
+  const real = fs.realpathSync.native(existing);
+  assert.ok(plan.args.includes(`--allow-fs-read=${real}`), `存在的读根被漏掉：${plan.args.join(" ")}`);
+  assert.ok(
+    !plan.args.some((a) => a.startsWith("--allow-fs-read=") && a.includes("not-created")),
+    `不存在的路径不能进参数（Node 会整表拒绝）：${plan.args.join(" ")}`,
+  );
+});
+
+test("planSandbox：$HOME 展开不能留混合分隔符（会让 Node 权限整表失效）", { skip: process.platform !== "win32" }, () => {
+  const oldHome = process.env.HOME;
+  const home = tmp();
+  fs.mkdirSync(path.join(home, ".lynn"), { recursive: true });
+  fs.mkdirSync(path.join(home, ".lynn-plugins-trash"), { recursive: true });
+  process.env.HOME = home;
+  try {
+    const plan = planSandbox(
+      { fs: ["$HOME/.lynn/**", "$HOME/.lynn-plugins-trash/**"], net: [], proc: false },
+      { ...BASE, pluginDir: tmp(), dataDir: tmp() },
+    );
+    const lynn = fs.realpathSync.native(path.join(home, ".lynn"));
+    const trash = fs.realpathSync.native(path.join(home, ".lynn-plugins-trash"));
+    assert.ok(plan.args.includes(`--allow-fs-read=${lynn}`), `\\.lynn 读根被混合分隔符污染：${plan.args.join(" ")}`);
+    assert.ok(plan.args.includes(`--allow-fs-read=${trash}`), `\\.lynn-plugins-trash 读根被混合分隔符污染：${plan.args.join(" ")}`);
+    assert.ok(
+      !plan.args.some((a) => a.startsWith("--allow-fs-read=") && /^--allow-fs-read=[A-Za-z]:[^\\]/.test(a) && a.includes("/")),
+      `不允许带 / 的 Windows 读根：${plan.args.join(" ")}`,
+    );
+  } finally {
+    if (oldHome === undefined) delete process.env.HOME;
+    else process.env.HOME = oldHome;
+  }
+});
+
+test("planSandbox：fs 通配声明会转成 --allow-fs-read=*，但不扩成写", () => {
+  const plan = planSandbox({ fs: ["*"], net: [], proc: false }, { ...BASE, pluginDir: tmp(), dataDir: tmp() });
+  assert.ok(plan.args.includes("--allow-fs-read=*"), "通配声明应当转成 *");
+  assert.ok(
+    !plan.args.some((a) => a === "--allow-fs-write=*"),
+    "通配读不能顺手扩成通配写",
+  );
+});
+
 test("planSandbox：fs 通配声明会转成 --allow-fs-read=*", () => {
   const plan = planSandbox({ fs: ["*"], net: [], proc: false }, { ...BASE, pluginDir: tmp(), dataDir: tmp() });
   assert.ok(plan.args.includes("--allow-fs-read=*"), "通配声明应当转成 *");

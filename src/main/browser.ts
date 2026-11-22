@@ -3,8 +3,6 @@
 //  - 安全边界（§3.6）：登录/支付/验证码页面**强制 ask**（sensitiveUrl 纯函数，gate 特判，
 //    auto/full 档也拦）；全程留痕（每次动作返回 url+title 摘要）。
 //  - 单页会话：一次只开一个页（可随时接管 = headed + 不屏蔽用户输入）。
-import * as fs from "node:fs";
-import * as path from "node:path";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 
 // ---------- 敏感页判定（纯函数，可测） ----------
@@ -180,11 +178,3 @@ export class BrowserController {
   }
 }
 
-/** 下载到任务卷宗（M2-08 用）：page 内 fetch 简单资源落盘 */
-export function saveText(dataRoot: string, rel: string, content: string): { ok: boolean; file?: string; error?: string } {
-  const full = path.join(dataRoot, "downloads", rel);
-  if (!full.startsWith(path.join(dataRoot, "downloads"))) return { ok: false, error: "路径越界" };
-  fs.mkdirSync(path.dirname(full), { recursive: true });
-  fs.writeFileSync(full, content, "utf-8");
-  return { ok: true, file: full };
-}

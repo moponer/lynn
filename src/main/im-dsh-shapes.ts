@@ -131,6 +131,33 @@ function channelLabel(id?: string): string | undefined {
   }
 }
 
+/**
+ * 「会话不存在」——必须是**带码的错误**，不能是普通 Error。
+ *
+ * ## 为什么（真实事故，2026-11-22，参考号 MF-516D9333）
+ *
+ * 飞书那条 p2p 聊天绑定的会话 id 早被删了（threads/index.json 里已没有它）。
+ * vendor 判断会话是否还在，靠的是 `session.history`（harness-client.mjs:1573-1585
+ * 的 `sessionExists()`）：
+ *
+ * ```js
+ * await this.#sessionRpc('session.history', …);   // 不抛 = 还在
+ * catch (error) { if (isSessionNotFound(error.code)) return false; }
+ * ```
+ *
+ * 我们原来对**任何** id 都返回 `{ events: [] }`，于是 vendor 认为
+ * "会话还在"，**永远不会重建绑定**——每条消息都撞同一堵墙。
+ *
+ * 抛 `session-not-found` 之后，vendor 的 `askInWorkspaceSession`
+ * （workspace-session.mjs:133）会走"重建会话并重新绑定"的正路，
+ * 用户下一条消息就能正常回复，不必手动清 state.json。
+ */
+function sessionNotFound(id: string): Error {
+  const e = new Error(`会话不存在：${id}`);
+  (e as Error & { code?: string }).code = "session-not-found";
+  return e;
+}
+
 export function buildChannelHandlers(deps: ImHostDeps): Record<string, RpcHandler> {
   /**
    * 把 Lynn 的"线程"当 DSH 的"会话"。
@@ -138,6 +165,8 @@ export function buildChannelHandlers(deps: ImHostDeps): Record<string, RpcHandle
    * 概念对应：Lynn thread = 一个对话；DSH session = 一个会话。语义等价。
    */
   const threads = () => deps.listThreads();
+  /** 会话存在性：vendor 的 sessionExists 靠它决定"继续用"还是"重建" */
+  const threadExists = (id: string): boolean => threads().some((t) => t.id === id);
 
   /** 一个工作区（Lynn 只有"当前项目"这一个，没有多工作区概念） */
   const workspaces = (): DshWorkspaceItem[] => {
@@ -295,6 +324,14 @@ export function buildChannelHandlers(deps: ImHostDeps): Record<string, RpcHandle
       if (!text) throw new Error("content 里没有文本");
       const sessionId = p.sessionId ?? deps.currentThreadId();
       /**
+       * 提交前先确认会话还在（2026-11-22，MF-516D9333）。
+       *
+       * 否则会掉进 `switchThread` 的 `会话不存在` 普通 Error，经桥变成
+       * `internal`，再到 vendor 就是那句「任务未完成，暂时无法确定原因」。
+       * 带码的 `session-not-found` 能让 vendor 认出这是可自愈的情形。
+       */
+      if (!threadExists(sessionId)) throw sessionNotFound(sessionId);
+      /**
        * 开轮并记账。
        *
        * `promptRpcId` 就是信封的 rpcId——vendor 用
@@ -348,12 +385,25 @@ export function buildChannelHandlers(deps: ImHostDeps): Record<string, RpcHandle
       const p = (payload ?? {}) as { sessionId?: string; afterSeq?: number };
       const id = p.sessionId ?? deps.currentThreadId();
       void meta;
+      /**
+       * **不存在的会话必须抛，不能返回空账本**（2026-11-22，MF-516D9333）。
+       *
+       * vendor 用这个方法本身判断"会话还在不在"（harness-client.mjs:1573-1585）。
+       * 对未知 id 返回 `{ events: [] }` 等于告诉它"还在，只是没有事件"，
+       * 于是它永远不会重建绑定 —— 那条聊天从此每条消息都失败。
+       *
+       * 空数组只对**确实存在、但还没跑过轮次**的会话是正确的。
+       */
+      if (!threadExists(id)) throw sessionNotFound(id);
       return { events: historyEvents(id, typeof p.afterSeq === "number" ? p.afterSeq : -1) };
     },
 
     "session.rename": (payload) => {
       const p = (payload ?? {}) as { sessionId?: string; title?: string };
       if (!p.sessionId || !p.title) throw new Error("需要 sessionId 与 title");
+      // 改名到不存在的会话同样要如实报码：这是 vendor 建会话后第一步，
+      // 吞掉它会让"新会话没建成"看起来像"建成了但名字没改"。
+      if (!threadExists(p.sessionId)) throw sessionNotFound(p.sessionId);
       deps.renameThread(p.sessionId, p.title);
       return {};
     },

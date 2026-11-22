@@ -1,4 +1,4 @@
-// 任务规模与证据策略（纯函数）：小任务小配置，证据只对关键任务强制。
+// 任务规模与证据策略（纯函数）：规模看**难度信号**不看简报字数（P2-C，2026-11-22）。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -9,7 +9,6 @@ import {
 } from "../dist/main/task-scale.js";
 
 const SMALL = "【目标】整理 9 月订单周报\n【完成标准】产出周报，数字与源表一致\n【材料与位置】工作区 orders.csv\n【限制】只做 9 月";
-const LARGE = `【目标】完成端到端仓库审计\n${"【完成标准】逐阶段可核对；".repeat(90)}\n【限制】只读`;
 
 test("小任务：简报短、验收项少 → small + 8 轮 / 120K / 建议 1 人", () => {
   assert.equal(estimateTaskScale(SMALL, ["数字一致", "结论可核对"]), "small");
@@ -19,15 +18,31 @@ test("小任务：简报短、验收项少 → small + 8 轮 / 120K / 建议 1 �
   assert.equal(l.suggestMembers, 1);
 });
 
-test("多阶段信号 / 长简报 / 验收项多 → large", () => {
+test("真难信号 → large：多产物 / 跨阶段 / 写长文（不再靠字数）", () => {
   assert.equal(estimateTaskScale("【目标】分阶段并行推进整条流水线", []), "large");
-  assert.equal(estimateTaskScale(LARGE, []), "large");
-  assert.equal(estimateTaskScale("中等长度的简报".repeat(30), ["a", "b", "c", "d"]), "large");
+  assert.equal(estimateTaskScale("【目标】完成端到端仓库审计", []), "large");
+  assert.equal(estimateTaskScale("【目标】实现登录模块，包含多个文件：路由/校验/存储", []), "large");
+  assert.equal(estimateTaskScale("【目标】写一篇 3000 字的产品介绍稿", []), "large");
   assert.equal(scaleLimits("large").maxTurns, 18);
 });
 
-test("常规任务 → medium（12 轮 / 200K）", () => {
-  assert.equal(estimateTaskScale("x".repeat(600), ["a"]), "medium");
+test("核心回归（复盘 task-mwqheotm-5）：长简报 + 多条验收，但活是单点诊断 → small", () => {
+  const longSinglePoint =
+    "【目标】把'一发消息就报错'的根因定到一个可执行的下一步，用最小请求复现，抄出报错原文\n" +
+    "【限制】" + "不许改配置；不许动注册表；不许卸载重装；".repeat(60);
+  assert.ok(longSinglePoint.length >= 1200, "前提：简报确实很长");
+  // 即便验收分成 5 条细步（同一目标），也是 small——单点活压过验收项数量
+  assert.equal(
+    estimateTaskScale(longSinglePoint, ["抄出原文", "找配置", "发最小请求", "三选一判定", "3 条下一步"]),
+    "small",
+  );
+});
+
+test("常规任务 → medium：有难度信号但不足 large，或验收项很散", () => {
+  // 单个依赖信号 → medium
+  assert.equal(estimateTaskScale("【目标】先抓取数据，再整理成表", ["表可用"]), "medium");
+  // 无难度信号但验收项 ≥4（面散）→ medium
+  assert.equal(estimateTaskScale("把材料整理成表", ["a", "b", "c", "d"]), "medium");
   assert.equal(scaleLimits("medium").maxTurns, 12);
   assert.equal(scaleLimits("medium").budgetTokens, 200_000);
 });

@@ -98,6 +98,54 @@ export interface BridgeHandle {
   close(): Promise<void>;
 }
 
+/**
+ * 把 handler 抛出的异常变成 vendor 认得的 **错误对象**，而不是一句话。
+ *
+ * ## 为什么必须是对象（真实事故，2026-11-22）
+ *
+ * `HarnessRpcError` 读的是 `error.code`（harness-client.mjs:890-897）：
+ *
+ * ```js
+ * this.code = error?.code ?? 'internal';
+ * ```
+ *
+ * 早先这里发的是 `error: "会话不存在：th-…"` 这样一个字符串，于是
+ * `error?.code` 恒为 undefined → `code='internal'` → vendor 的
+ * `failureCode()` 落到兜底分支 `INTERNAL_UNKNOWN`（message-failure.mjs:189）。
+ * 用户手机上看到的只有「任务未完成，暂时无法确定原因」，
+ * 而真实原因（绑定的会话已被删除）根本没传出去。
+ *
+ * ## 码从哪来
+ *
+ *  - handler 自己带 `code` 的原样透传（例如 session-not-found）；
+ *  - 其余按 `name` 归类，至少让 vendor 能区分"方法不支持"和"内部错误"。
+ *
+ * `details` 只放白名单字段，避免把内部对象结构漏给渠道。
+ */
+function rpcFailure(err: unknown): { code: string; message: string; details?: Record<string, unknown> } {
+  if (!(err instanceof Error)) {
+    return { code: "internal", message: String(err) };
+  }
+  const withCode = err as Error & { code?: unknown; details?: unknown };
+  const code =
+    typeof withCode.code === "string" && /^[A-Za-z0-9_/.-]{1,64}$/.test(withCode.code)
+      ? withCode.code
+      : withCode.name === "UnsupportedMethod"
+        ? "unsupported-method"
+        : withCode.name === "WorkspaceUnavailable"
+          ? "workspace-unavailable"
+          : "internal";
+  const details =
+    withCode.details && typeof withCode.details === "object"
+      ? (withCode.details as Record<string, unknown>)
+      : undefined;
+  return {
+    code,
+    message: err.message,
+    ...(details ? { details } : {}),
+  };
+}
+
 /** 生成本次会话的访问 token */
 function makeToken(): string {
   return crypto.randomBytes(32).toString("hex");
@@ -242,17 +290,19 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
           opts.trace?.("rpc_ok", { method, ms: Date.now() - startedAt, channel });
           reply(200, { type: "server-response", rpcId: msg.rpcId, result: { ok: true, value } });
         } catch (err) {
+          const failure = rpcFailure(err);
           opts.trace?.("rpc_error", {
             method,
             ms: Date.now() - startedAt,
             channel,
             name: err instanceof Error ? err.name : typeof err,
-            message: err instanceof Error ? err.message : String(err),
+            code: failure.code,
+            message: failure.message,
           });
           reply(200, {
             type: "server-response",
             rpcId: msg.rpcId,
-            result: { ok: false, error: err instanceof Error ? err.message : String(err) },
+            result: { ok: false, error: failure },
           });
         }
       })();

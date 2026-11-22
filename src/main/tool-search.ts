@@ -32,6 +32,17 @@ export const HOT_TOOLS: readonly string[] = [
   "glob",
   "grep",
   "run_command",
+  // 功能验收专用（2026-11-20）：GUI 工具必须常驻——它们就是验收的主路径，
+  // 藏到 tool_search 后面会让验收员在一堆工具里找不到"怎么截图/点击"。
+  // 只有派单白名单里真给了这些工具的人才会看见，不增加别的成员的工具面。
+  "gui_windows",
+  "gui_screenshot",
+  "gui_click",
+  "gui_type",
+  "gui_keys",
+  "gui_wait",
+  "gui_uia",
+  "gui_ocr",
 ];
 
 /**

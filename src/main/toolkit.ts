@@ -16,6 +16,7 @@ import { buildDocx, type DocxBlock } from "./docx";
 import { insideBase } from "./path-guard";
 import { langOf, scanSymbols, matchSymbols, isScannable, receipt, type CodeSymbol } from "./symbols";
 import { ToolRegistry, type ToolImpl } from "./tool-registry";
+import { GuiDriver, type GuiDriverOptions } from "./gui-driver";
 import type { ToolSchema } from "./llm";
 
 export interface FileChange {
@@ -138,6 +139,11 @@ export interface ToolkitOptions {
   autoDeleteInWorkspace?: () => boolean;
   /** 中止信号：用户点「停」时连正在跑的命令一起杀（否则最长要等 120s 超时） */
   signal?: () => AbortSignal | undefined;
+  /**
+   * 桌面 GUI 驱动（2026-11-20 P1）：只给有窗口授权的任务。
+   * 缺省不注入 = gui_* 工具如实报「本单没有 GUI 授权」，不会摸到桌面。
+   */
+  gui?: GuiDriverOptions;
 }
 
 /** 删除类命令：一律要用户点头（含"移动/改名"——原位置等于删掉） */
@@ -449,6 +455,7 @@ export class Toolkit {
   private readonly browser?: ToolkitOptions["browser"];
   private readonly kb?: ToolkitOptions["kb"];
   private readonly apps?: ToolkitOptions["apps"];
+  private readonly gui?: GuiDriver;
   private readonly readRootsSource: () => string[];
   private readonly writableRootsSource: () => string[];
   private readonly onBeforeCommand?: ToolkitOptions["onBeforeCommand"];
@@ -471,6 +478,7 @@ export class Toolkit {
     this.browser = opts.browser;
     this.kb = opts.kb;
     this.apps = opts.apps;
+    this.gui = opts.gui ? new GuiDriver(this.root, opts.gui) : undefined;
     const src = opts.readRoots;
     this.readRootsSource = typeof src === "function" ? src : () => src ?? [];
     const wsrc = opts.writableRoots;
@@ -538,6 +546,15 @@ export class Toolkit {
     reg("find_symbol", (a) => this.findSymbol(a));
     reg("read_symbol", (a) => this.readSymbolText(a));
     reg("find_references", (a) => this.findReferences(a));
+    // 桌面 GUI（2026-11-20 P1/P2）：窗口绑定 → 截图/点击/输入/等待/UIA/OCR
+    reg("gui_windows", (a) => this.guiTool("gui_windows", a));
+    reg("gui_screenshot", (a) => this.guiTool("gui_screenshot", a));
+    reg("gui_click", (a) => this.guiTool("gui_click", a));
+    reg("gui_type", (a) => this.guiTool("gui_type", a));
+    reg("gui_keys", (a) => this.guiTool("gui_keys", a));
+    reg("gui_wait", (a) => this.guiTool("gui_wait", a));
+    reg("gui_uia", (a) => this.guiTool("gui_uia", a));
+    reg("gui_ocr", (a) => this.guiTool("gui_ocr", a));
   }
 
   /**
@@ -1578,6 +1595,42 @@ export class Toolkit {
     }
   }
 
+  /**
+   * GUI 工具统一入口：没有窗口授权上下文就如实拒绝（绝不摸桌面）。
+   * 具体实现在 gui-driver.ts；这里只做分发与错误转人话。
+   */
+  private async guiTool(name: string, args: Record<string, unknown>): Promise<string> {
+    if (!this.gui) {
+      throw new Error(
+        "本单没有 GUI 授权上下文：gui_* 只能给「功能验收 / GUI 测试」类任务用，并且要先 gui_windows 绑定目标窗口。",
+      );
+    }
+    try {
+      switch (name) {
+        case "gui_windows":
+          return await this.gui.windowsTool(args);
+        case "gui_screenshot":
+          return await this.gui.screenshotTool(args);
+        case "gui_click":
+          return await this.gui.clickTool(args);
+        case "gui_type":
+          return await this.gui.typeTool(args);
+        case "gui_keys":
+          return await this.gui.keysTool(args);
+        case "gui_wait":
+          return await this.gui.waitTool(args);
+        case "gui_uia":
+          return await this.gui.uiaTool(args);
+        case "gui_ocr":
+          return await this.gui.ocrTool(args);
+        default:
+          throw new Error(`未知 GUI 工具：${name}`);
+      }
+    } catch (err) {
+      throw new Error(`GUI 工具失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   /** browser 工具（M2-07）：全局单例资源；未注入（壳没装配）就如实说 */
   private async browserTool(name: string, args: Record<string, unknown>): Promise<string> {
     if (!this.browser) {
@@ -1993,6 +2046,151 @@ export const TOOLKIT_SCHEMAS = [
           cwd: { type: "string", description: "可选：命令在哪个目录跑（必须在工作区或已授权的可写根里）" },
         },
         required: ["command"],
+      },
+    },
+  },
+  {
+    type: "function" as const,
+    function: {
+      name: "gui_windows",
+      description:
+        "列出可见窗口；带 hwnd（或 pid/title）再调用一次 = 把该窗口绑定为本任务的唯一 GUI 目标。一个任务只能绑一个窗口；绑定后 gui_screenshot/click/type/keys 才可用。",
+      parameters: {
+        type: "object",
+        properties: {
+          hwnd: { type: "number", description: "窗口句柄（从第一次调用的 windows 列表里取）" },
+          pid: { type: "number", description: "按进程 id 绑定（多窗口时还要配 title）" },
+          title: { type: "string", description: "窗口标题包含的文本（不区分大小写）" },
+        },
+      },
+    },
+  },
+  {
+    type: "function" as const,
+    function: {
+      name: "gui_screenshot",
+      description:
+        "截当前绑定窗口（或窗口内指定区域）存 PNG，返回工作区相对路径 + 尺寸 + SHA-256。先截图证明页面渲染，再点击；不要凭想象说界面长什么样。",
+      parameters: {
+        type: "object",
+        properties: {
+          out: { type: "string", description: "可选：工作区内的输出路径（.png）；缺省落 evidence/gui/" },
+          region: {
+            type: "object",
+            description: "可选：窗口相对区域 {x,y,w,h}（像素）",
+            properties: { x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" } },
+            required: ["x", "y", "w", "h"],
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function" as const,
+    function: {
+      name: "gui_click",
+      description:
+        "按窗口相对坐标点击（不是屏幕坐标），自动聚焦窗口；点击前后各截一张图并返回 changed。changed=false 说明这步没发生，先核对坐标，不要直接判产品失败。",
+      parameters: {
+        type: "object",
+        properties: {
+          x: { type: "number", description: "相对窗口左上角的 x" },
+          y: { type: "number", description: "相对窗口左上角的 y" },
+          button: { type: "string", enum: ["left", "right", "middle"], description: "默认 left" },
+          clicks: { type: "number", description: "点击次数 1-3（默认 1）" },
+        },
+        required: ["x", "y"],
+      },
+    },
+  },
+  {
+    type: "function" as const,
+    function: {
+      name: "gui_type",
+      description:
+        "向当前焦点输入文本（走剪贴板粘贴，支持中文/长路径）；submit=true 再按回车。用于原生文件对话框填完整路径等场景。",
+      parameters: {
+        type: "object",
+        properties: {
+          text: { type: "string" },
+          submit: { type: "boolean", description: "输入后是否按 Enter（默认否）" },
+        },
+        required: ["text"],
+      },
+    },
+  },
+  {
+    type: "function" as const,
+    function: {
+      name: "gui_keys",
+      description:
+        "发送按键序列（如 [\"Tab\", \"Enter\", \"Ctrl+A\"]），自动聚焦窗口。用于键盘导航、确认对话框；比盲点坐标稳。",
+      parameters: {
+        type: "object",
+        properties: {
+          keys: { type: "array", items: { type: "string" }, description: "按键数组；支持 Ctrl/Alt/Shift + 单字符/Enter/Tab/Esc/方向键/F1-F12" },
+        },
+        required: ["keys"],
+      },
+    },
+  },
+  {
+    type: "function" as const,
+    function: {
+      name: "gui_wait",
+      description:
+        "条件等待：window（等待窗口出现）、stable（截图连续两帧一致）、change（画面变化）、file（文件出现）、text（OCR 文本出现）。不许用固定 sleep 代替等待。",
+      parameters: {
+        type: "object",
+        properties: {
+          until: { type: "string", enum: ["window", "stable", "change", "file", "text"] },
+          timeoutMs: { type: "number", description: "默认 10000，最大 120000" },
+          intervalMs: { type: "number", description: "轮询间隔，默认 250ms" },
+          titleIncludes: { type: "string", description: "until=window：标题包含" },
+          pid: { type: "number", description: "until=window：进程 id" },
+          path: { type: "string", description: "until=file：工作区相对路径" },
+          text: { type: "string", description: "until=text：OCR 里要出现的文本" },
+        },
+        required: ["until"],
+      },
+    },
+  },
+  {
+    type: "function" as const,
+    function: {
+      name: "gui_uia",
+      description:
+        "UI Automation：dump=读窗口控件树（name/automationId/class/controlType/rect）；invoke=按 name 或 automationId 对控件执行 Invoke/Select/Toggle/SetValue。原生对话框（#32770）优先用这个，不要 SendKeys 盲打。",
+      parameters: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["dump", "invoke"] },
+          name: { type: "string", description: "invoke：控件 Name" },
+          automationId: { type: "string", description: "invoke：控件 AutomationId" },
+          value: { type: "string", description: "invoke：要填入的值（ValuePattern.SetValue）" },
+          maxDepth: { type: "number", description: "dump：最大深度（默认 4，最多 8）" },
+          maxNodes: { type: "number", description: "dump：最多节点（默认 300，最多 800）" },
+        },
+        required: ["action"],
+      },
+    },
+  },
+  {
+    type: "function" as const,
+    function: {
+      name: "gui_ocr",
+      description:
+        "对当前窗口（或窗口内区域）做 Windows 离线 OCR，返回文本与行；截图路径同时返回。OCR 不可用时如实报错并保留截图，不许猜页面文字。",
+      parameters: {
+        type: "object",
+        properties: {
+          region: {
+            type: "object",
+            description: "可选：窗口相对区域 {x,y,w,h}",
+            properties: { x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" } },
+            required: ["x", "y", "w", "h"],
+          },
+        },
       },
     },
   },

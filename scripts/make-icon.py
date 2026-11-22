@@ -1,143 +1,181 @@
-#!/usr/bin/env python3
-"""生成正式应用图标：方案 A「切角撑满」——把 L 当图形做，不是排版字体。
-
-设计（2026-11-15 定稿）：
-  * 所有外凸角统一 45° 切角，字母撑到版面边缘；内凹角不切（保持 L 的结构）
-  * 只用项目 token：底 --desk #0a0d0f、形 --ink #e6ebee。零功能色——
-    黄铜是预算语义、青瓷是结构语义，都不该拿去当品牌主色。
-  * 小尺寸（≤64px）单独一版：切角比例放大到 10%、笔画加粗、留白收窄，
-    否则 16px 缩下去切角会糊成直角、笔画会发虚。
-
-输出：
-    assets/icon-1024.png / assets/icon.png / build/icon.png
-    build/icon.ico        16/24/32/48/64/128/256 七帧（手写多帧，逐帧换版式）
-    assets/tray.png       16×16 托盘图
-    src/main/tray-icon.ts 同步内嵌 base64 兜底
-
-依赖：只要 Pillow。不进构建链，重做图标时手动跑。
+# -*- coding: utf-8 -*-
 """
-from PIL import Image, ImageDraw, ImageFilter
-import base64
-import io
+make-icon.py —— Lynn（风铃）应用图标生成器（终稿设计：白底 + 墨色衬线斜体 L + 朱砂帆）
+
+设计：白卡圆角方 + Book Antiqua Bold Italic 的 "L"（墨色 --ink #37352F）+
+尾部朱砂帆（--seal #D44C47，菱形，沿笔势续在飘尾末端）。配色全部来自
+src/renderer/styles/tokens.css。加 --black 用纯黑字替代墨色。
+
+用法：python scripts/make-icon.py [--black]
+输出（直接写项目）：
+  assets/icon-1024.png / assets/icon.png / assets/tray.png
+  build/icon.png / build/icon.ico / public/favicon.ico
+同时在 %TEMP%/lynn-icon-final/ 留一份镜像，并输出 design-previews/icon-redesign.png。
+所有几何以 1024 视口定义、S=4 超采样渲染后 LANCZOS 缩放。
+"""
+
+import math
 import os
-import re
-import struct
+import shutil
+import sys
+import tempfile
+
+from PIL import Image, ImageDraw, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BUILD = os.path.join(ROOT, "build")
-ASSETS = os.path.join(ROOT, "assets")
-TRAY_ICON_TS = os.path.join(ROOT, "src", "main", "tray-icon.ts")
+S = 4
+CANVAS = 1024 * S
 
-S = 2048          # 4× 超采样
-R = 464           # 圆角（与旧版同比例）
-DESK = (10, 13, 15)
-INK = (230, 235, 238)
+INK = (55, 53, 47, 255)        # --ink
+SEAL = (212, 76, 71, 255)      # --seal
+PAPER = (255, 255, 255, 255)
+DARK = (13, 14, 16, 255)
+WHT = (242, 242, 239, 255)     # 托盘白字
+CORNER = 232
+FONT = "BOOKOSBI.TTF"          # Book Antiqua Bold Italic
+SIZE = 640                     # 字号（pt），字形高约 3/4 画布
+SAIL = 52                      # 朱砂帆半对角
+
+WINS = os.sep.join(["C:", "Windows", "Fonts"])
 
 
-def canvas(radius=R):
-    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(im).rounded_rectangle((0, 0, S - 1, S - 1), radius=radius, fill=DESK + (255,))
+def diamond(half, color):
+    """圆角菱形：圆角方块旋转 45°，内部 2x 抗锯齿"""
+    side = half * 2 / math.sqrt(2)
+    k = 2
+    w = max(2, int(side * k))
+    t = Image.new("RGBA", (w, w), (0, 0, 0, 0))
+    ImageDraw.Draw(t).rounded_rectangle([0, 0, w - 1, w - 1],
+                                        radius=int(w * 0.16), fill=color)
+    return t.rotate(45, expand=True, resample=Image.BICUBIC)
+
+
+def tail_tip(im, exclude=None):
+    """字形下半部最右非背景像素 = 飘尾末端（exclude 排除不透明卡面）"""
+    px = im.load()
+    tip = None
+    for y in range(CANVAS // 2, CANVAS, 4):
+        for x in range(CANVAS - 2, 0, -4):
+            p = px[x, y]
+            is_bg = (exclude is not None and p[3] > 128 and
+                     abs(p[0] - exclude[0]) + abs(p[1] - exclude[1]) +
+                     abs(p[2] - exclude[2]) <= 60)
+            if p[3] > 128 and not is_bg:
+                if tip is None or x > tip[0]:
+                    tip = (x, y)
+                break
+    return tip
+
+
+def render(letter):
+    im = Image.new("RGBA", (CANVAS, CANVAS), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle([0, 0, CANVAS - 1, CANVAS - 1],
+                        radius=CORNER * S, fill=PAPER)
+    f = ImageFont.truetype(local_font, SIZE * S)
+    bb = d.textbbox((0, 0), "L", font=f)
+    ox = (CANVAS - (bb[2] - bb[0])) // 2 - bb[0]
+    oy = (CANVAS - (bb[3] - bb[1])) // 2 - bb[1]
+    d.text((ox, oy), "L", font=f, fill=letter)
+    tip = tail_tip(im, exclude=PAPER)
+    sail = diamond(SAIL, SEAL)
+    sx = tip[0] / S + 62
+    sy = tip[1] / S + 14
+    im.alpha_composite(sail, (int(sx * S - sail.width / 2),
+                              int(sy * S - sail.height / 2)))
     return im
 
 
-def glyph(d, L, T, Rt, B, stem, foot, c, fill=INK):
-    """切角 L：外凸角切 45°，内凹角（stem, foot）不切"""
-    d.polygon(
-        [
-            (L + c, T),          # 顶边（左上切角之后）
-            (stem, T),           # 竖笔右侧、顶
-            (stem, foot - c),    # 内凹角之上
-            (stem + c, foot),    # 内凹角：直接斜过去，不切
-            (Rt, foot),          # 横笔上沿、右
-            (Rt, foot + c),      # 右下切角起点
-            (Rt - c, B),         # 右下切角
-            (L + c, B),          # 底边
-            (L, B - c),          # 左下切角
-            (L, T + c),          # 左上切角
-        ],
-        fill=fill + (255,),
-    )
-
-
-def full():
-    """大尺寸：撑满但留一圈呼吸（约 14%），切角 110/2048 ≈ 5.4%"""
-    im = canvas()
-    glyph(ImageDraw.Draw(im), L=300, T=280, Rt=1830, B=1770, stem=640, foot=1440, c=110)
+def render_tray():
+    """托盘：与应用图标一致的白卡 + 墨色 L + 朱砂帆（16px 下仍可辨）"""
+    im = Image.new("RGBA", (CANVAS, CANVAS), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle([0, 0, CANVAS - 1, CANVAS - 1],
+                        radius=CORNER * S, fill=PAPER)
+    f = ImageFont.truetype(local_font, SIZE * S)
+    bb = d.textbbox((0, 0), "L", font=f)
+    ox = (CANVAS - (bb[2] - bb[0])) // 2 - bb[0]
+    oy = (CANVAS - (bb[3] - bb[1])) // 2 - bb[1]
+    d.text((ox, oy), "L", font=f, fill=INK)
+    tip = tail_tip(im, exclude=PAPER)
+    sail = diamond(SAIL * 1.15, SEAL)
+    sx = tip[0] / S + 62
+    sy = tip[1] / S + 14
+    im.alpha_composite(sail, (int(sx * S - sail.width / 2),
+                              int(sy * S - sail.height / 2)))
     return im
 
 
-def mini():
-    """小尺寸：切角放大到 200/2048 ≈ 10%，笔画加粗、留白收窄，16px 才认得出"""
-    im = canvas(radius=380)
-    glyph(ImageDraw.Draw(im), L=200, T=190, Rt=1870, B=1860, stem=720, foot=1430, c=200)
-    return im
+def down(im, size):
+    return im.resize((size, size), Image.LANCZOS)
 
 
-def scaled(im, n):
-    out = im.resize((n, n), Image.LANCZOS)
-    if n <= 64:
-        out = out.filter(ImageFilter.UnsharpMask(radius=0.6, percent=120, threshold=2))
-    return out
-
-
-def write_ico(frames, path):
-    header = struct.pack("<HHH", 0, 1, len(frames))
-    entries = b""
-    blobs = b""
-    offset = 6 + 16 * len(frames)
-    for n, im in frames:
-        buf = io.BytesIO()
-        im.save(buf, format="PNG")
-        blob = buf.getvalue()
-        dim = 0 if n >= 256 else n
-        entries += struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(blob), offset)
-        blobs += blob
-        offset += len(blob)
-    with open(path, "wb") as f:
-        f.write(header + entries + blobs)
-
-
-def tray_png():
-    """托盘：直接用 mini 版缩到 16×16（同一套形状，不另设计）"""
-    return scaled(mini(), 16)
-
-
-def sync_tray_fallback(png_path):
-    data = base64.b64encode(open(png_path, "rb").read()).decode("ascii")
-    src = open(TRAY_ICON_TS, "r", encoding="utf-8").read()
-    new, n = re.subn(
-        r'(export const TRAY_PNG_BASE64\s*=\s*\n?\s*")[^"]+(")',
-        lambda m: m.group(1) + data + m.group(2),
-        src,
-        count=1,
-    )
-    if n != 1:
-        raise SystemExit("tray-icon.ts 里没找到 TRAY_PNG_BASE64")
-    open(TRAY_ICON_TS, "w", encoding="utf-8", newline="\n").write(new)
+def save_ico(master1024, path, sizes):
+    imgs = [down(master1024, s) for s in sizes]
+    imgs[0].save(path, format="ICO", append_images=imgs[1:])
 
 
 def main():
-    os.makedirs(BUILD, exist_ok=True)
-    big, small = full(), mini()
+    global local_font
+    use_black = "--black" in sys.argv
+    letter = (10, 10, 10, 255) if use_black else INK
 
-    big.resize((1024, 1024), Image.LANCZOS).save(os.path.join(ASSETS, "icon-1024.png"))
-    mid = scaled(big, 512)
-    mid.save(os.path.join(ASSETS, "icon.png"))
-    mid.save(os.path.join(BUILD, "icon.png"))
+    local_font = os.path.join(tempfile.gettempdir(), FONT)
+    if not os.path.exists(local_font):
+        shutil.copyfile(os.path.join(WINS, FONT), local_font)
 
-    sizes = [16, 24, 32, 48, 64, 128, 256]
-    write_ico([(n, scaled(small if n <= 64 else big, n)) for n in sizes], os.path.join(BUILD, "icon.ico"))
+    master = down(render(letter), 1024)
+    tray16 = down(render_tray(), 16)
 
-    tray_path = os.path.join(ASSETS, "tray.png")
-    tray_png().save(tray_path)
-    sync_tray_fallback(tray_path)
+    targets = [
+        (master, os.path.join(ROOT, "assets", "icon-1024.png")),
+        (down(master, 512), os.path.join(ROOT, "assets", "icon.png")),
+        (down(master, 512), os.path.join(ROOT, "build", "icon.png")),
+        (tray16, os.path.join(ROOT, "assets", "tray.png")),
+    ]
+    for im, path in targets:
+        im.save(path)
+        print("png:", path)
 
-    src = open(TRAY_ICON_TS, "r", encoding="utf-8").read()
-    embedded = re.search(r'TRAY_PNG_BASE64\s*=\s*\n?\s*"([^"]+)"', src)
-    expected = base64.b64encode(open(tray_path, "rb").read()).decode("ascii")
-    print("ICO 帧：", sorted(Image.open(os.path.join(BUILD, "icon.ico")).ico.sizes()))
-    print("托盘与 base64 兜底一致：", bool(embedded) and embedded.group(1) == expected)
-    print("色：底 #0a0d0f / 形 #e6ebee；零功能色")
+    save_ico(master, os.path.join(ROOT, "build", "icon.ico"),
+             [256, 128, 64, 48, 32, 16])
+    print("ico:", os.path.join(ROOT, "build", "icon.ico"))
+    save_ico(down(master, 256), os.path.join(ROOT, "public", "favicon.ico"),
+             [48, 32, 16])
+    print("ico:", os.path.join(ROOT, "public", "favicon.ico"))
+
+    # TEMP 镜像（沙箱提权失败时的备份交付物）
+    mirror = os.path.join(tempfile.gettempdir(), "lynn-icon-final")
+    os.makedirs(mirror, exist_ok=True)
+    master.save(os.path.join(mirror, "icon-1024.png"))
+    down(master, 512).save(os.path.join(mirror, "icon.png"))
+    tray16.save(os.path.join(mirror, "tray.png"))
+    save_ico(master, os.path.join(mirror, "icon.ico"), [256, 128, 64, 48, 32, 16])
+    save_ico(down(master, 256), os.path.join(mirror, "favicon.ico"), [48, 32, 16])
+    print("mirror:", mirror)
+
+    # 确认拼版（大图 + 小尺寸阶梯 + 托盘）
+    tile = 340
+    sheet = Image.new("RGB", (tile + 26 + 460, 500), (24, 24, 26))
+    d = ImageDraw.Draw(sheet)
+    big = master.resize((tile, tile), Image.LANCZOS)
+    sheet.paste(big, (26, 30), big)
+    d.text((30, 8), "icon 1024", fill=(235, 235, 235))
+    sx = tile + 46
+    for s in (64, 48, 32, 24, 16):
+        sm = down(master, s)
+        sheet.paste(sm, (sx, 60), sm)
+        sx += s + 12
+    d.text((tile + 46, 38), "64/48/32/24/16", fill=(180, 180, 185))
+    d.rectangle([tile + 46, 150, tile + 46 + 200, 190], fill=(20, 20, 22))
+    t32 = tray16.resize((32, 32), Image.LANCZOS)
+    sheet.paste(t32, (tile + 56, 154), t32)
+    d.rectangle([tile + 46, 200, tile + 46 + 200, 240], fill=(240, 240, 238))
+    sheet.paste(t32, (tile + 56, 204), t32)
+    d.text((tile + 260, 165), "tray 16px x2 (dark/light)", fill=(180, 180, 185))
+    preview = os.path.join(ROOT, "design-previews", "icon-redesign.png")
+    sheet.save(preview)
+    print("preview:", preview)
 
 
 if __name__ == "__main__":

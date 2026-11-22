@@ -87,10 +87,12 @@ export function createSettingsRpc(deps: SettingsRpcDeps): SettingsRpc {
           ? { wallpaperStrength: Math.max(50, Math.min(100, Math.round(Number(p.wallpaperStrength) || 60))) }
           : {}),
         ...(p.wallpaperLayers !== undefined ? { wallpaperLayers: {
-          rail: clampWall(p.wallpaperLayers?.rail, 78, 75, 100),
-          center: clampWall(p.wallpaperLayers?.center, 85, 85, 100),
-          card: clampWall(p.wallpaperLayers?.card, 92, 92, 100),
+          // 下限放到 50（2026-11-20）：75 的下限让浅色壁纸基本看不见，
+          // 遮掩交给"壁纸层磨砂 + 遮罩下限"，不再靠把面板做成实心。
+          rail: clampWall(p.wallpaperLayers?.rail, 65, 50, 100),
           blur: clampWall(p.wallpaperLayers?.blur, 12, 0, 18),
+          // 纸面明暗（2026-11-20）：100 = 原来的纸白，越低越往墨色压
+          paper: clampWall(p.wallpaperLayers?.paper, 80, 1, 100),
         } } : {}),
       });
       if (saved.voiceEnabled === false) deps.stopVoice();

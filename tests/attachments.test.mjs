@@ -96,6 +96,8 @@ test("Kernel：feed.send 带随附 → 用户卡标注随附片；读不到的�
   const kernel = new Kernel(root);
   try {
     await kernel.init();
+    // 2026-11-20：新会话默认无工作区；这个用例验证"随附解析"本身，先显式选目录
+    assert.equal(kernel.handle("project.setRoot", { root: project }).ok, true);
     kernel.handle("feed.send", {
       text: "帮我看看",
       attachments: { files: ["note.md", "ghost.md"] },

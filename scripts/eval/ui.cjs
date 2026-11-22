@@ -109,20 +109,24 @@ async function main() {
   }
 
   const started = Date.now();
+  // 某些宿主会话全局注入 ELECTRON_RUN_AS_NODE=1：不剔掉，electron.exe 以 Node 模式启动、
+  // 拒收 --remote-debugging-port，Playwright 报莫名其妙的 "Process failed to launch!"。
+  const env = {
+    ...process.env,
+    LYNN_HOME: home,
+    LYNN_PROJECT_DIR: project,
+    LYNN_EVAL_USER_DATA: userData,
+    LYNN_LOW_MEMORY: process.env.LYNN_LOW_MEMORY ?? "",
+    LYNN_EVAL_SINGLE_PROCESS: process.env.LYNN_EVAL_SINGLE_PROCESS ?? "",
+    LYNN_EVAL_NO_NETWORK_SERVICE: process.env.LYNN_EVAL_NO_NETWORK_SERVICE ?? "",
+    NODE_TEST_CONTEXT: "eval",
+    LYNN_UPDATE_FEED: "",
+  };
+  delete env.ELECTRON_RUN_AS_NODE;
   const app = await electron.launch({
     args: [path.join(__dirname, "eval-main.cjs")],
     cwd: repo,
-    env: {
-      ...process.env,
-      LYNN_HOME: home,
-      LYNN_PROJECT_DIR: project,
-      LYNN_EVAL_USER_DATA: userData,
-      LYNN_LOW_MEMORY: process.env.LYNN_LOW_MEMORY ?? "",
-      LYNN_EVAL_SINGLE_PROCESS: process.env.LYNN_EVAL_SINGLE_PROCESS ?? "",
-      LYNN_EVAL_NO_NETWORK_SERVICE: process.env.LYNN_EVAL_NO_NETWORK_SERVICE ?? "",
-      NODE_TEST_CONTEXT: "eval",
-      LYNN_UPDATE_FEED: "",
-    },
+    env,
     timeout: 120_000,
   });
   const win = await app.firstWindow({ timeout: 120_000 });

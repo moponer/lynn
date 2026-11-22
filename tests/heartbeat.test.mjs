@@ -160,7 +160,7 @@ test("心跳：有停滞工单才起巡检轮；同批事实 30 分钟内不重�
   const kernel = seedKernel(root);
   try {
     await kernel.init();
-    kernel.taskStore.create({ id: "wo-9", title: "卡住的审查单", teamId: "t1", member: "林工" });
+    kernel.taskStore.create({ id: "wo-9", title: "卡住的审查单", teamId: "t1", member: "林工", threadId: kernel.currentThreadId });
     kernel.taskStore.transition("wo-9", "blocked");
 
     // 间隔闸：刚 init 完（lastHeartbeatAt=now）先静默一个间隔 → 不注入
@@ -202,13 +202,13 @@ test("堆积闸：不再整轮跳过——一轮只交一批真去清，同一�
     await kernel.init();
     // 8 张单：4 待审 + 4 停滞（正是用户截图里那个规模）
     for (let i = 1; i <= 4; i++) {
-      kernel.taskStore.create({ id: `r${i}`, title: `待审 ${i}`, teamId: "t1" });
+      kernel.taskStore.create({ id: `r${i}`, title: `待审 ${i}`, teamId: "t1", threadId: kernel.currentThreadId });
       kernel.taskStore.transition(`r${i}`, "todo");
       kernel.taskStore.transition(`r${i}`, "in_progress");
       kernel.taskStore.transition(`r${i}`, "in_review");
     }
     for (let i = 1; i <= 4; i++) {
-      kernel.taskStore.create({ id: `s${i}`, title: `停滞 ${i}`, teamId: "t1" });
+      kernel.taskStore.create({ id: `s${i}`, title: `停滞 ${i}`, teamId: "t1", threadId: kernel.currentThreadId });
       kernel.taskStore.transition(`s${i}`, "blocked");
     }
 

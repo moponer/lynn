@@ -8,7 +8,6 @@
 
 export type LogCategory = "member" | "tool" | "task" | "heartbeat" | "system";
 
-export const LOG_CATEGORIES: readonly LogCategory[] = ["member", "tool", "task", "heartbeat", "system"];
 
 /** kind 前缀 → 类别。没命中的走 system，保证不会因为新增 kind 就漏记。 */
 export function categoryOf(kind: string): LogCategory {

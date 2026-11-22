@@ -161,11 +161,6 @@ export function assertSha256(buf: Buffer, expected: string): void {
 
 // ---------- 读写表（CSV 永远可用；xlsx 走 LibreOffice 中转） ----------
 
-export interface OfficeBackend {
-  csv: boolean;
-  xlsx: boolean;
-  detail: string;
-}
 
 export function readTable(file: string, health: EngineHealth): { table?: Table; error?: string } {
   const ext = path.extname(file).toLowerCase();

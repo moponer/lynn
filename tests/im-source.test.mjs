@@ -15,7 +15,7 @@
  *   → session.prompt 用 channelLabel() 翻成「飞书」
  *   → deps.submitTurn(text, sessionId, "飞书")
  *   → 内核消息卡 author.source = "飞书"
- *   → Feed 显示「你（飞书）」
+ *   → Feed 显示「你」+「飞书」渠道胶囊
  * ```
  *
  * 六个渠道共用一个桥，payload 由 vendor 生成、插不进字段，

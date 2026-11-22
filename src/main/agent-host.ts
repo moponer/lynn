@@ -104,6 +104,11 @@ export class AgentHost {
     return this.lastSessionId;
   }
 
+  /** 本 host 绑定的 PI 会话目录（tether 式"按会话路径精确隔离"的判据，2026-11-22） */
+  get sessionDir(): string | undefined {
+    return this.options.sessionDir;
+  }
+
   isBusy(): boolean {
     return this.isRunning() && this.busy;
   }

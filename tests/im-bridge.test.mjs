@@ -196,7 +196,51 @@ test("handler 抛错：返回 ok:false 而不是 500（调用方要能读到原�
     });
     assert.equal(r.status, 200, "业务错误用 200 + ok:false，不是 500");
     assert.equal(r.body.result.ok, false);
-    assert.match(r.body.result.error, /模型没配置/);
+    assert.match(r.body.result.error.message, /模型没配置/);
+  } finally {
+    await bridge.close();
+  }
+});
+
+/**
+ * 真实事故（2026-11-22，参考号 MF-516D9333）：这里原来发的是**一句话**，
+ * 于是 vendor 的 `HarnessRpcError` 读到 `error.code === undefined`，
+ * 兜底成 `'internal'`，最终在手机上显示「任务未完成，暂时无法确定原因」——
+ * 真实原因（绑定的会话已被删除）一个字都没传出去。
+ */
+test("handler 抛错：error 必须是对象且带 code（否则 vendor 一律报 INTERNAL_UNKNOWN）", async () => {
+  const bridge = await startBridge({
+    handlers: {
+      "session.prompt": () => {
+        const e = new Error("会话不存在：th-gone");
+        e.code = "session-not-found";
+        throw e;
+      },
+      "session.history": () => {
+        const e = new Error("内部炸了");
+        e.name = "WorkspaceUnavailable";
+        throw e;
+      },
+    },
+  });
+  try {
+    const coded = await post(bridge.baseUrl, bridge.token, "session.prompt", {
+      type: "client-request",
+      rpcId: 1,
+      method: "session.prompt",
+      payload: {},
+    });
+    assert.equal(typeof coded.body.result.error, "object", "error 不能是字符串——vendor 只读 error.code");
+    assert.equal(coded.body.result.error.code, "session-not-found", "自带的 code 要原样透传");
+    assert.match(coded.body.result.error.message, /会话不存在/);
+
+    const uncoded = await post(bridge.baseUrl, bridge.token, "session.history", {
+      type: "client-request",
+      rpcId: 2,
+      method: "session.history",
+      payload: {},
+    });
+    assert.equal(uncoded.body.result.error.code, "workspace-unavailable", "没有 code 时按 name 归类，不能一律 internal");
   } finally {
     await bridge.close();
   }

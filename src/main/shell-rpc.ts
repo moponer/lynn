@@ -418,6 +418,85 @@ rpc("app.pickPluginPackage", async (params, ctx) => {
   });
   return r.canceled || !r.filePaths[0] ? { canceled: true } : { path: r.filePaths[0] };
 });
+/** 壁纸支持的类型（2026-11-20）：图片 + 视频（mp4 / webm；视频只在暗色下显示） */
+const WALL_IMAGE_EXT = ["png", "jpg", "jpeg", "webp", "gif", "avif"] as const;
+const WALL_VIDEO_EXT = ["mp4", "webm"] as const;
+const WALL_IMAGE_MAX = 16 * 1024 * 1024;
+const WALL_VIDEO_MAX = 40 * 1024 * 1024;
+
+/**
+ * 读一个壁纸文件并压成 dataURL（图片与视频共用一条路）。
+ *
+ * 为什么视频也走 dataURL 而不是开一个本地文件协议：
+ *   · CSP 已经允许 media-src data:，不用再给渲染层开一条能读本地文件的通道；
+ *   · 壁纸是"用户私有文件"，协议一旦注册就是全应用可读，范围比这张图大得多。
+ * 代价是一次性把视频读进内存（上限 40MB），换来的是零权限扩张。
+ */
+/** 内置壁纸（2026-11-20）：随应用发布的 4 张图 + 4 个视频，用户可直接选 */
+const BUILTIN_DIR = "builtin-wallpapers";
+const BUILTIN_PREFIX = "builtin:";
+/** 展示顺序与中文名：顺序即设置页里的排列 */
+const BUILTIN_WALLPAPERS: readonly { file: string; label: string }[] = [
+  { file: "ink-brass.png", label: "墨蓝铜光" },
+  { file: "celadon-brass.png", label: "青瓷铜器" },
+  { file: "graphite-grid.png", label: "石墨图纸" },
+  { file: "mist-ridge.png", label: "夜雾山脊" },
+  { file: "aurora-drift.mp4", label: "铜色流光" },
+  { file: "blue-earth-live-wallpaper.mp4", label: "蓝色地球" },
+  { file: "cafe-cozy.mp4", label: "咖啡馆" },
+  { file: "galaxy-home.mp4", label: "星河" },
+];
+
+/** builtin:<文件名> → 应用目录里的真实路径；不是内置或名字不合法就返回 null */
+function builtinWallpaperPath(name: string): string | null {
+  if (!/^[\w.-]+$/.test(name)) return null;
+  const file = path.join(app.getAppPath(), BUILTIN_DIR, name);
+  return fs.existsSync(file) ? file : null;
+}
+
+/** 把 prefs 里存的路径还原成可读的绝对路径（内置壁纸走 builtin: 前缀） */
+function resolveWallpaperPath(raw: string): string | null {
+  if (!raw) return null;
+  if (raw.startsWith(BUILTIN_PREFIX)) return builtinWallpaperPath(raw.slice(BUILTIN_PREFIX.length));
+  return raw;
+}
+
+function readWallpaperFile(file: string, withPath: boolean) {
+  const stat = fs.statSync(file);
+  if (!stat.isFile()) return { ok: false as const, error: "不是文件" };
+  const ext = path.extname(file).toLowerCase().replace(".", "");
+  const isVideo = (WALL_VIDEO_EXT as readonly string[]).includes(ext);
+  const isImage = (WALL_IMAGE_EXT as readonly string[]).includes(ext);
+  if (!isVideo && !isImage) return { ok: false as const, error: "只支持图片或 mp4 / webm 视频" };
+  const cap = isVideo ? WALL_VIDEO_MAX : WALL_IMAGE_MAX;
+  if (stat.size > cap) {
+    return {
+      ok: false as const,
+      error: `${isVideo ? "视频" : "图片"}超过 ${Math.round(cap / 1024 / 1024)}MB，换一个小一点的`,
+    };
+  }
+  const mime = ext === "jpg" ? "jpeg" : ext === "svg" ? "svg+xml" : ext;
+  const b64 = fs.readFileSync(file).toString("base64");
+  const kind = isVideo ? ("video" as const) : ("image" as const);
+  return {
+    ok: true as const,
+    ...(withPath ? { path: file } : {}),
+    kind,
+    dataUrl: `data:${kind}/${mime};base64,${b64}`,
+  };
+}
+
+rpc("app.builtinWallpapers", () => {
+  /** 内置壁纸清单：只读应用目录，不碰用户文件；缺文件就少一项，不编 */
+  const items = BUILTIN_WALLPAPERS.flatMap(({ file, label }) => {
+    const full = builtinWallpaperPath(file);
+    if (!full) return [];
+    const ext = path.extname(file).toLowerCase().replace(".", "");
+    const kind = (WALL_VIDEO_EXT as readonly string[]).includes(ext) ? ("video" as const) : ("image" as const);
+    return [{ id: `${BUILTIN_PREFIX}${file}`, label, kind, bytes: fs.statSync(full).size }];
+  });
+  return { items };
+});
 rpc("app.pickWallpaper", async (params, ctx) => {
   /**
    * 选一张桌面壁纸（2026-11-19）。
@@ -432,19 +511,17 @@ rpc("app.pickWallpaper", async (params, ctx) => {
   const win = ctx.getWin();
   if (!win || win.isDestroyed()) return { canceled: true };
   const r = await dialog.showOpenDialog(win, {
-    title: p?.title ?? "选择桌面壁纸",
+    title: p?.title ?? "选择桌面壁纸（图片 / 视频）",
     properties: ["openFile"],
-    filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "gif", "avif"] }],
+    filters: [
+      { name: "图片与视频", extensions: [...WALL_IMAGE_EXT, ...WALL_VIDEO_EXT] },
+      { name: "视频（mp4 / webm）", extensions: [...WALL_VIDEO_EXT] },
+    ],
   });
   if (r.canceled || !r.filePaths[0]) return { canceled: true };
   const file = r.filePaths[0];
   try {
-    const stat = fs.statSync(file);
-    if (stat.size > 16 * 1024 * 1024) return { ok: false, error: "图片超过 16MB，换一张小一点的" };
-    const ext = path.extname(file).toLowerCase().replace(".", "");
-    const mime = ext === "jpg" ? "jpeg" : ext === "svg" ? "svg+xml" : ext;
-    const b64 = fs.readFileSync(file).toString("base64");
-    return { ok: true, path: file, dataUrl: `data:image/${mime};base64,${b64}` };
+    return readWallpaperFile(file, true) as never;
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
@@ -452,15 +529,10 @@ rpc("app.pickWallpaper", async (params, ctx) => {
 rpc("app.readWallpaper", async (params) => {
   // 重启后按 prefs 里存的路径重新读一次（不把 base64 存进 prefs）
   const p = params as { path?: string };
-  const file = String(p?.path ?? "");
+  const file = resolveWallpaperPath(String(p?.path ?? ""));
   if (!file) return { ok: false };
   try {
-    const stat = fs.statSync(file);
-    if (!stat.isFile() || stat.size > 16 * 1024 * 1024) return { ok: false };
-    const ext = path.extname(file).toLowerCase().replace(".", "");
-    const mime = ext === "jpg" ? "jpeg" : ext === "svg" ? "svg+xml" : ext;
-    const b64 = fs.readFileSync(file).toString("base64");
-    return { ok: true, dataUrl: `data:image/${mime};base64,${b64}` };
+    return readWallpaperFile(file, false) as never;
   } catch {
     return { ok: false };
   }

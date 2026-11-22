@@ -84,7 +84,6 @@ export function parseSkillMd(text: string, dir: string, level: SkillEntry["level
 export interface SkillRoot {
   dir: string;
   level: SkillEntry["level"];
-  /** 目录不存在时跳过 */
   /**
    * 声明式过滤（P12-2）。
    *
@@ -178,56 +177,6 @@ export function discoverSkills(roots: SkillRoot[]): { entries: SkillEntry[]; err
     }
   }
   return { entries, errors };
-}
-
-/**
- * 外部技能的工具名映射（2026-11-17 P2-2）。
- *
- * 社区 SKILL.md 写的是**别的运行时**的工具名（Read/Bash/Write/Edit/Glob/Grep/WebFetch…）。
- * 我们原样收下会出两个事故：
- *  1. `isToolAllowed` 按名单强制——一旦命中，风铃的全部工具都被判为"不在子集"，等于把她锁死；
- *  2. 工具名对不上，模型以为真有个叫 Bash 的工具可调，调了就是未知工具。
- * 所以加载期就翻译成我们的名字；不认识的名字**直接丢弃**（不猜），并留一条告警。
- * 丢弃是安全的：`allowedTools` 为空 = 不限制（见 isToolAllowed）。
- */
-const TOOL_ALIASES: Record<string, string[]> = {
-  Read: ["read_file", "read_artifact", "office_read_table"],
-  Write: ["write_file", "office_write_docx", "office_write_table"],
-  Edit: ["edit_file", "write_file"],
-  MultiEdit: ["edit_file"],
-  Bash: ["run_command"],
-  Shell: ["run_command"],
-  Glob: ["glob", "list_dir"],
-  Grep: ["grep"],
-  LS: ["list_dir"],
-  WebFetch: ["browser_navigate", "browser_extract"],
-  WebSearch: ["browser_navigate", "browser_extract"],
-  Browser: ["browser_navigate", "browser_snapshot", "browser_click", "browser_fill", "browser_extract"],
-  // 成员侧（成员技能同表）
-  read_file: ["read_file"],
-  write_file: ["write_file"],
-  edit_file: ["edit_file"],
-  run_command: ["run_command"],
-  glob: ["glob"],
-  grep: ["grep"],
-  list_dir: ["list_dir"],
-};
-
-/** 把外部工具名翻译成本仓的真实名字；不认识的返回空数组（调用方负责告警） */
-export function mapAllowedTools(names: readonly string[]): { mapped: string[]; unknown: string[] } {
-  const out = new Set<string>();
-  const unknown: string[] = [];
-  for (const raw of names) {
-    const name = raw.trim();
-    if (!name || name === "*") {
-      if (name === "*") out.add("*");
-      continue;
-    }
-    const hit = TOOL_ALIASES[name];
-    if (hit) for (const t of hit) out.add(t);
-    else unknown.push(name);
-  }
-  return { mapped: [...out].sort(), unknown };
 }
 
 /** 命中技能：description/name/body 里的 2-gram 与输入求交，命中 ≥2 才算（宁缺勿滥） */

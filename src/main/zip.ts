@@ -39,12 +39,6 @@ export interface ZipEntry {
   mtime?: Date;
 }
 
-export interface ZipFsEntry {
-  /** 归档内路径 */
-  name: string;
-  /** 源文件绝对路径 */
-  path: string;
-}
 
 /** 收集目录下的文件（含空目录标记），路径用 / 拼，排除太深/隐藏临时文件 */
 export function collectZipEntries(root: string, prefix = ""): ZipEntry[] {

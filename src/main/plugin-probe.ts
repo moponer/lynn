@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import * as path from "node:path";
 
 /**
  * 隔离试装（计划书 §4.11.3）的最小可复用件：
@@ -232,7 +231,3 @@ export function runOnce(opts: {
   });
 }
 
-/** 试装时的默认 cwd：插件目录（避免插件偷偷用宿主 cwd） */
-export function pluginCwd(dir: string): string {
-  return path.resolve(dir);
-}
