@@ -18,8 +18,7 @@ import { deskFromSnapshot, type Desk } from "./desk/model";
 import { startPerfMonitor } from "./desk/perf-monitor";
 import { applyPluginStyle, applyPluginTokens, applyTheme, loadTheme, normalizeThemeId, type ThemeId, type ThemeMode } from "./desk/theme";
 import type { LynnPack } from "./desk/lynnpack";
-import { Wizard, type WizardResult } from "./desk/Wizard";
-import { Standby } from "./desk/Standby";
+import type { WizardResult } from "./desk/Wizard";
 // 桌宠暂时停用（2026-11-15）：素材 20 MB 不入库，渲染一并关掉。
 // 恢复：取消本行注释 + 下方 ?pet=1 分支里的 <Pet /> 注释。
 // import { Pet } from "./desk/Pet";
@@ -61,6 +60,24 @@ import { I18nProvider } from "./i18n";
 const SettingsModal = lazy(() =>
   import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal })),
 );
+
+/**
+ * 引导 / 待机按需加载（P1-#18 续，2026-11-22）：Wizard 只在首启（wizardOpen）渲染，
+ * Standby 只在待机态（Ctrl+. / 顶栏入口）渲染，都不在常驻路径上，此前却静态打进入口 chunk。
+ * 改 lazy 后各自拆成独立块，首次进入对应状态才加载（本地 file://，毫秒级）。
+ * fallback 用 null：两者都是整屏场景、自带入场动效，现有 StageSkeleton 是任务台三栏骨相，
+ * 形状不符，盖上去反而闪两次；块加载的一瞬宁可留白（与 SettingsModal 同一条纪律）。
+ * 竞态语义不变：wizardOpen / standby 仍由 App 状态控制，「模型已配置就自动关向导」的
+ * effect 原样保留——加载期间状态翻回 false，Suspense 边界随之卸载，块晚到也不会再挂出场景。
+ * 已知毫秒级窗口：Standby 的唤醒监听在块内注册，加载期间的输入唤不醒它；本地加载极快，
+ * 与 SettingsModal 加载期间点关闭是同一类取舍，可接受。
+ *
+ * BootScreen **不**懒加载（权衡 2026-11-22）：它是首屏关键路径——窗口打开后的第一帧
+ * 就靠它接住用户，且自身仅 35 行、零额外依赖，拆出去省不了几字节，反而让首屏前多一次
+ * 块请求、闪一帧空白/骨架。收益≈0、代价可见，保持静态 import。
+ */
+const Wizard = lazy(() => import("./desk/Wizard").then((m) => ({ default: m.Wizard })));
+const Standby = lazy(() => import("./desk/Standby").then((m) => ({ default: m.Standby })));
 
 /** 渲染层只认 contract.ts 里的类型化 RPC；不感知内核实现是直连还是 Pi。 */
 async function rpc<M extends RpcMethod>(
@@ -1178,23 +1195,31 @@ export default function App() {
     // 没有 Provider 时字典为空，按钮上会直接露出 "win.minimize" 这种键名
     return (
       <I18nProvider strings={i18nStrings}>
-        <Wizard
-          current={snap.model}
-          theme={theme.id}
-          mode={theme.mode}
-          onTheme={changeTheme}
-          onDone={(r) => void finishWizard(r)}
-          onSkip={() => {
-            localStorage.setItem("lynn.onboarded", "1");
-            setWizardOpen(false);
-          }}
-        />
+        {/* Wizard 是 lazy 块：加载期间留白（整屏场景不叠 desk 骨架，见顶部头注） */}
+        <Suspense fallback={null}>
+          <Wizard
+            current={snap.model}
+            theme={theme.id}
+            mode={theme.mode}
+            onTheme={changeTheme}
+            onDone={(r) => void finishWizard(r)}
+            onSkip={() => {
+              localStorage.setItem("lynn.onboarded", "1");
+              setWizardOpen(false);
+            }}
+          />
+        </Suspense>
       </I18nProvider>
     );
   }
 
   if (standby) {
-    return <Standby desk={desk} ambient={ambient} mode={ambientMode} onExit={() => setStandby(false)} />;
+    // Standby 是 lazy 块：加载期间留白（见顶部头注）；退出仍由 App 的 standby 状态控制
+    return (
+      <Suspense fallback={null}>
+        <Standby desk={desk} ambient={ambient} mode={ambientMode} onExit={() => setStandby(false)} />
+      </Suspense>
+    );
   }
 
   return (

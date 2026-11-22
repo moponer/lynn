@@ -38,11 +38,16 @@ jobs:
           }
       # 干净仓库再覆盖渲染层构建，防止素材或静态资源缺失回潮
       - run: npm run build:renderer
-      # 入口体积闸（P1-#18，2026-11-22）：
+      # 入口体积闸（P1-#18，2026-11-22；续轮 Wizard/Standby 懒加载后复核）：
       # 阈值依据：瘦身前入口 chunk 729 KB；SettingsModal / ConsoleDesk / CaptureOverlay 改
-      # React.lazy 拆出后**实测 519.73 KB**（vite build，2026-11-22）。550 KB = 实测水位 + 约 30 KB
-      # 生长余量：再超就是有人把大组件静态 import 回入口（或新增重依赖），当场拦下。
-      # 下一批候选（Wizard/Standby 懒加载）落地后应把闸收紧回 500。
+      # React.lazy 拆出后 vite 报 519.73 kB；Wizard / Standby 再拆出后 vite 报 506.37 kB。
+      # **单位陷阱（续轮实测钉住）**：vite 报告按 JS 字符数计，中文 UTF-8 一字 3 字节——
+      # 506.37k 字符的入口落盘是 534,589 字节（522.06 KiB）。本闸用 PowerShell 的 KB（1024），
+      # 比的是落盘字节：500KB=512,000 字节，当前水位距 500 闸还差 22,589 字节，故暂留 550KB
+      # （=563,200 字节，余量约 28.6 KB）。再超就是有人把大组件静态 import 回入口（或新增重依赖）。
+      # 收紧到 500 的下一批候选：DeskView 整棵懒加载（desk/* 约 266 KiB，含 avatars.generated
+      # 102.5 KiB / lynn-logo.generated 23.5 KiB；需启动期预载避免默认舞台闪骨架），
+      # 或 i18n-strings 拆分（127.7 KiB，但首屏文案依赖它，动它要另设计）。
       # 注意：assets 里有两个 index-*.js（@js-preview/excel 的按需块也叫 index-，约 1.69 MB），
       # 不能按文件名通配挑——必须从 index.html 的 module script 定位真入口。
       - name: renderer entry size gate

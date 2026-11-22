@@ -40,7 +40,10 @@ export default defineConfig({
      * 头像数据不在其列：运行时走构建期生成的 avatars.generated.ts（约 102 KB，随 MemberAvatar
      * 进 bundle），@dicebear 只在 scripts/gen-avatars.mjs 里用，渲染层零 import。
      * 入口 chunk 瘦身前 729 KB；SettingsModal / ConsoleDesk / CaptureOverlay 改 React.lazy
-     * 后实测 519.73 KB（2026-11-22），由 CI 的 550 KB 闸看住。门槛设 1700 kB 是为让**新增**的大块仍然报出来。
+     * 后 vite 报 519.73 kB；Wizard / Standby 再懒加载后 vite 报 506.37 kB（2026-11-22）。
+     * 注意 vite 报告按字符数计：中文 UTF-8 一字 3 字节，落盘实为 534,589 字节（522.06 KiB），
+     * 由 CI 的 550 KB（=563,200 字节）闸看住；距 500 KB 闸还差约 22.6 KB，下一批候选见 ci.yml 注释。
+     * 门槛设 1700 kB 是为让**新增**的大块仍然报出来。
      */
     chunkSizeWarningLimit: 1700,
     rollupOptions: {
