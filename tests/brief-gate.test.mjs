@@ -42,7 +42,7 @@ function setup() {
 
 // 工单 ID 系统生成（派生单追踪改造）：从 assign_task 返回文案解析真 ID
 const parseTaskId = (out) => {
-  const m = String(out).match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  const m = String(out).match(/任务 ID：([A-Za-z0-9_-]+)/);
   assert.ok(m, `派单要回报系统生成的任务 ID：${String(out).slice(0, 160)}`);
   return m[1];
 };

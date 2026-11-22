@@ -58,7 +58,7 @@ const assign = (kernel, taskId, title = "审一遍") => {
     brief: `【目标】${title}并写报告\n【完成标准】输出 report.md 且结论清楚\n【材料与位置】工作区\n【限制】只读不改源`,
     deadline: "30 分钟",
   }));
-  const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  const m = out.match(/任务 ID：([A-Za-z0-9_-]+)/);
   assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
   return m[1];
 };

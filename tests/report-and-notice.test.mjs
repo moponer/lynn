@@ -84,7 +84,7 @@ const assign = (kernel, taskId, extra = {}) => {
     deadline: "30 分钟",
     ...extra,
   }));
-  const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  const m = out.match(/任务 ID：([A-Za-z0-9_-]+)/);
   assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
   return m[1];
 };

@@ -58,7 +58,7 @@ const tc = (id, name, args) => ({ id, name, arguments: JSON.stringify(args) });
 // 工单 ID 系统生成（派生单追踪改造）：taskId 参数只是标签，返回系统回报的真 ID
 function start(kernel, taskId = "task-1") {
   const out = String(kernel.runTool("assign_task", { teamId: "t1", taskId, member: "林工", brief: `【目标】完成 ${taskId}\n【完成标准】产出结果\n【材料与位置】工作区\n【限制】只处理本单`, deadline: "30 分钟" }));
-  const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  const m = out.match(/任务 ID：([A-Za-z0-9_-]+)/);
   assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
   const id = m[1];
   const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === id);

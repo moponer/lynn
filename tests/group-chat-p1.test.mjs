@@ -72,7 +72,7 @@ const start = (kernel, taskId) => {
 
 // 工单 ID 系统生成（派生单追踪改造）：taskId 参数只是标签，返回系统回报的真 ID
 const parseTaskId = (out) => {
-  const m = String(out).match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  const m = String(out).match(/任务 ID：([A-Za-z0-9_-]+)/);
   assert.ok(m, `派单要回报系统生成的任务 ID：${String(out).slice(0, 160)}`);
   return m[1];
 };

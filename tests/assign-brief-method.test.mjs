@@ -114,7 +114,7 @@ test("派单：禁区/取舍/型态落进工单与契约卡", async () => {
     }));
     assert.doesNotMatch(r, /简报不合格|已退回/, "可选参数不该把简报退回");
     // 工单 ID 系统生成：从返回文案解析真 ID
-    const m = r.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    const m = r.match(/任务 ID：([A-Za-z0-9_-]+)/);
     assert.ok(m, `派单要回报系统生成的任务 ID：${r.slice(0, 160)}`);
     const id1 = m[1];
 

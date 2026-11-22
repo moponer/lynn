@@ -51,7 +51,7 @@ test("自动开工：readRoots 同步落权，授权信息并进派单卡不重�
   });
   assert.match(reply, /按任务契约开工/);
   // 工单 ID 系统生成：从派单回报里解析真 ID
-  const m = String(reply).match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  const m = String(reply).match(/任务 ID：([A-Za-z0-9_-]+)/);
   assert.ok(m, `派单要回报系统生成的任务 ID：${String(reply).slice(0, 160)}`);
   assert.deepEqual(tasks.get(m[1]).readRoots, [path.resolve(grant)], "开工即落权，不用再等人补授权");
   const snap = kernel.handle("session.snapshot");
@@ -69,7 +69,7 @@ test("重派不丢授权：同一会话里用户已批准的只读根自动继�
     teamId: "t1", taskId: "task-a", title: "9月订单周报", member: "林工",
     brief: BRIEF_A, deadline: "周五", readRoots: [grant],
   });
-  const m1 = String(reply1).match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  const m1 = String(reply1).match(/任务 ID：([A-Za-z0-9_-]+)/);
   assert.ok(m1, `派单要回报系统生成的任务 ID：${String(reply1).slice(0, 160)}`);
   const reply2 = kernel.runTool("assign_task", {
     teamId: "t1", taskId: "task-b", title: "10月库存差异表", member: "林工",
@@ -77,7 +77,7 @@ test("重派不丢授权：同一会话里用户已批准的只读根自动继�
   });
   assert.doesNotMatch(reply2, /这活已经派过了/, "不同任务不该被去重闸拦下");
   // 工单 ID 系统生成：从派单回报里解析真 ID
-  const m2 = String(reply2).match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  const m2 = String(reply2).match(/任务 ID：([A-Za-z0-9_-]+)/);
   assert.ok(m2, `派单要回报系统生成的任务 ID：${String(reply2).slice(0, 160)}`);
   assert.deepEqual(tasks.get(m2[1]).readRoots, [path.resolve(grant)], "忘了带 readRoots 也要继承已批准的根");
 });

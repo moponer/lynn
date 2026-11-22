@@ -109,7 +109,7 @@ test("e2e（假桥）：派单 → 成员交付 → 快照 → 派生 → 界面
     }));
     assert.doesNotMatch(assigned, /简报不合格|已退回/);
     // 工单 ID 系统生成：从返回文案解析真 ID
-    const m = assigned.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    const m = assigned.match(/任务 ID：([A-Za-z0-9_-]+)/);
     assert.ok(m, `派单要回报系统生成的任务 ID：${assigned.slice(0, 160)}`);
     const jobId = m[1];
 

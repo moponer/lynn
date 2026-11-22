@@ -90,7 +90,7 @@ test("显式给 teamId 才复用旧班底（同一任务线的后续单）", asy
     assert.equal(teams.listTeams().length, 1, "显式 teamId 时不再新建团队");
     assert.match(msg, /任务契约|计划/, `应出任务契约，实际：${msg}`);
     // 工单 ID 系统生成：从派单回报里解析真 ID
-    const m = String(msg).match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    const m = String(msg).match(/任务 ID：([A-Za-z0-9_-]+)/);
     assert.ok(m, `派单要回报系统生成的任务 ID：${String(msg).slice(0, 160)}`);
     assert.equal(tasks.get(m[1]).teamId, "superstar");
   } finally {

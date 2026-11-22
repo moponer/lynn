@@ -77,7 +77,7 @@ function start(kernel, taskId = "task-1") {
   // 简报带「先…再…」跨阶段信号 → medium（P2-C）：本组测的是巡检**次数上限 3**，
   // 若判 small，P0-A 自主 turn 预算 2 会先于次数上限停手，测不到被测对象。
   const out = String(kernel.runTool("assign_task", { teamId: "t1", taskId, member: "林工", brief: `【目标】完成工单 ${taskId}：先核对材料再产出结果文件\n【完成标准】产出结果文件，内容与源材料核对一致\n【材料与位置】材料文件在工作区\n【限制】只处理本单，不要动其他工单`, deadline: "30 分钟" }));
-  const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  const m = out.match(/任务 ID：([A-Za-z0-9_-]+)/);
   assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
   const id = m[1];
   const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === id);

@@ -81,7 +81,7 @@ test("B 群已收工、A 群还有单：心跳与巡检都不该在 B 群出现"
     }));
     assert.match(assigned, /任务契约|计划|开工/);
     // 工单 ID 系统生成：从返回文案解析真 ID
-    const m = assigned.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    const m = assigned.match(/任务 ID：([A-Za-z0-9_-]+)/);
     assert.ok(m, `派单要回报系统生成的任务 ID：${assigned.slice(0, 160)}`);
     const id1 = m[1];
     // 让这张单离开「等用户确认契约」：契约单不算停滞，巡检本来就该沉默。
@@ -125,7 +125,7 @@ test("A 群成员静默不会在 B 群起「自动巡检」；切回 A 才跟进
       deadline: "30 分钟",
     }));
     // 工单 ID 系统生成：从返回文案解析真 ID
-    const m = assigned.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    const m = assigned.match(/任务 ID：([A-Za-z0-9_-]+)/);
     assert.ok(m, `派单要回报系统生成的任务 ID：${assigned.slice(0, 160)}`);
     const id1 = m[1];
     const b = kernel.handle("session.new", {}).threadId;

@@ -63,7 +63,7 @@ function seedModel(root) {
 // 工单 ID 系统生成（派生单追踪改造）：taskId 参数只是标签，返回系统回报的真 ID
 const assign = (kernel, taskId, extra = {}) => {
   const out = String(kernel.runTool("assign_task", { teamId: "t1", taskId, member: "林工", brief: BRIEF, deadline: "周五", ...extra }));
-  const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  const m = out.match(/任务 ID：([A-Za-z0-9_-]+)/);
   assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
   return m[1];
 };
@@ -125,7 +125,7 @@ test("assign_task：显式轮次低于 8 被抬到下限并说明（3 轮只能�
 
   const reply = String(kernel.runTool("assign_task", { teamId: "t1", taskId: "task-a", member: "林工", brief: BRIEF, deadline: "周五", maxTurns: 3 }));
   assert.match(reply, /下限 8 轮/);
-  const mA = reply.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  const mA = reply.match(/任务 ID：([A-Za-z0-9_-]+)/);
   assert.ok(mA, `派单要回报系统生成的任务 ID：${reply.slice(0, 160)}`);
   const pending = [...kernel.pendingPlans.values()].find((p) => p.taskId === mA[1]);
   assert.equal(pending.maxTurns, 8, "派出去的轮次必须是下限后的值");

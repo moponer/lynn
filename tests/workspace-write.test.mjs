@@ -117,7 +117,7 @@ test("派单：成员工作区 = 会话项目目录（可写），简报不污�
       deadline: "10 分钟",
     }));
     // 工单 ID 系统生成：从派单回报里解析真 ID
-    const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    const m = out.match(/任务 ID：([A-Za-z0-9_-]+)/);
     assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
     const id1 = m[1];
     const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === id1);

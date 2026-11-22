@@ -78,7 +78,7 @@ test("同一卡点连续两次：assign_task 拒绝再次返工", async () => {
     }));
     assert.match(assigned, /任务契约|计划|开工/);
     // 工单 ID 系统生成：从返回文案解析真 ID
-    const m = assigned.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    const m = assigned.match(/任务 ID：([A-Za-z0-9_-]+)/);
     assert.ok(m, `派单要回报系统生成的任务 ID：${assigned.slice(0, 160)}`);
     const id1 = m[1];
 

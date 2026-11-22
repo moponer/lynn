@@ -178,7 +178,7 @@ test("派单落阶段账，开工推进契约，查进度带阶段而不是让�
     await kernel.init();
     const out = String(kernel.runTool("assign_task", { ...ASSIGN_MEDIUM, taskId: "task-s1" }));
     // 工单 ID 系统生成：从派单回报里解析真 ID
-    const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    const m = out.match(/任务 ID：([A-Za-z0-9_-]+)/);
     assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
     const idS1 = m[1];
     const rec = tasks.get(idS1);
@@ -209,7 +209,7 @@ test("成员回报推进产出段；通过后验收段完成；汇报齐了由�
     kernel.memberChatFn = scriptedChat(WORKER_SCRIPT);
     const out = String(kernel.runTool("assign_task", { ...ASSIGN_MEDIUM, taskId: "task-s2" }));
     // 工单 ID 系统生成：从派单回报里解析真 ID
-    const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    const m = out.match(/任务 ID：([A-Za-z0-9_-]+)/);
     assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
     const idS2 = m[1];
     start(kernel, idS2);
@@ -241,7 +241,7 @@ test("打回：产出段拉回执行中，未过项落在单上并进重派简�
     kernel.memberChatFn = scriptedChat(WORKER_SCRIPT);
     const out = String(kernel.runTool("assign_task", { ...ASSIGN_MEDIUM, taskId: "task-s3" }));
     // 工单 ID 系统生成：从派单回报里解析真 ID
-    const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    const m = out.match(/任务 ID：([A-Za-z0-9_-]+)/);
     assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
     const idS3 = m[1];
     start(kernel, idS3);
@@ -290,7 +290,7 @@ test("小任务不另起验收员：判据少的事由风铃看核对清单拍�
       deadline: "10 分钟",
     }));
     // 工单 ID 系统生成：从派单回报里解析真 ID
-    const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    const m = out.match(/任务 ID：([A-Za-z0-9_-]+)/);
     assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
     const idS4 = m[1];
     assert.equal(tasks.get(idS4).scale, "small");

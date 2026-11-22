@@ -134,7 +134,7 @@ test("模拟任务全链路：派单 → 骨架稿被拒 → checks 回报 → �
       deadline: "30 分钟",
     }));
     // 工单 ID 系统生成：从返回文案解析真 ID
-    const m = assigned.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    const m = assigned.match(/任务 ID：([A-Za-z0-9_-]+)/);
     assert.ok(m, `派单要回报系统生成的任务 ID：${assigned.slice(0, 160)}`);
     const simId = m[1];
     const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === simId);

@@ -54,7 +54,7 @@ test("reworkTaskId：重做归并到原单，不新建工单，卷宗记一轮",
   kernel.handle("config.prefs", { autoStart: true });
   const first = String(kernel.runTool("assign_task", base({ taskId: "task-a" })));
   // 工单 ID 系统生成：从派单回报里解析真 ID
-  const m = first.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  const m = first.match(/任务 ID：([A-Za-z0-9_-]+)/);
   assert.ok(m, `派单要回报系统生成的任务 ID：${first.slice(0, 160)}`);
   const idA = m[1];
   const second = kernel.runTool("assign_task", base({
@@ -92,7 +92,7 @@ test("stop_task dismiss=true：风铃自己关单，卷宗写明是她判定", (
   kernel.handle("config.prefs", { autoStart: true });
   const first = String(kernel.runTool("assign_task", base({ taskId: "task-a" })));
   // 工单 ID 系统生成：从派单回报里解析真 ID
-  const m = first.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  const m = first.match(/任务 ID：([A-Za-z0-9_-]+)/);
   assert.ok(m, `派单要回报系统生成的任务 ID：${first.slice(0, 160)}`);
   const idA = m[1];
   // 有交付物才是「正常关单」；无交付物的分支由 reply-guard 测试覆盖（必须报未完成）
@@ -108,7 +108,7 @@ test("同一张单重做超过 4 轮被拦，不无限重派", () => {
   kernel.handle("config.prefs", { autoStart: true });
   const first = String(kernel.runTool("assign_task", base({ taskId: "task-a" })));
   // 工单 ID 系统生成：从派单回报里解析真 ID
-  const m = first.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  const m = first.match(/任务 ID：([A-Za-z0-9_-]+)/);
   assert.ok(m, `派单要回报系统生成的任务 ID：${first.slice(0, 160)}`);
   const idA = m[1];
   let last = "";

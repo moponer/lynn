@@ -118,7 +118,7 @@ test("自动档：只读授权由风铃授予即生效，不再标成「等用�
       readRoots: [grant],
     }));
     // 工单 ID 系统生成：从派单回报里解析真 ID
-    const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    const m = out.match(/任务 ID：([A-Za-z0-9_-]+)/);
     assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
     const id3 = m[1];
     assert.deepEqual(tasks.get(id3).readRoots, [path.resolve(grant)], "她授予的只读要真的落权");
