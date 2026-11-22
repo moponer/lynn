@@ -6,7 +6,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { reapOrphanWorkers, writeWorkerMarker, clearWorkerMarker } from "../dist/main/agent-orphans.js";
 
-const entry = "F:/spiker/lynn/agent/pi-rpc-entry.mjs";
+// legacy 入口已删除（P1-#11）：entry 只是标记匹配键，用官方 RPC 入口路径
+const entry = "F:/spiker/lynn/node_modules/@earendil-works/pi-coding-agent/dist/bundle/rpc-entry.js";
 
 function tmp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "lynn-orphan-"));

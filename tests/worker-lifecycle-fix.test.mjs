@@ -4,7 +4,6 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { AgentHost } from "../dist/main/agent-host.js";
 import { PiRpcHost } from "../dist/main/pi-rpc-host.js";
 import { L1Host } from "../dist/main/plugin-l1.js";
 import { drainUtf8Lines, RpcLineBufferOverflowError } from "../dist/main/rpc-lines.js";
@@ -75,20 +74,6 @@ function silentWorker() {
   return `process.stdin.resume();\nsetInterval(() => {}, 1000);\n`;
 }
 
-function makeAgentHost(entryPath, markerDir, spawnImpl) {
-  return new AgentHost({
-    entryPath,
-    readyTimeoutMs: 120,
-    markerDir,
-    model: { baseUrl: "http://127.0.0.1:1/v1", apiKey: "test", model: "test" },
-    tools: [],
-    onToolCall: async () => "",
-    onEvent: () => undefined,
-    onError: () => undefined,
-    spawnImpl,
-  });
-}
-
 function makePiHost(root, entryPath, spawnImpl, overrides = {}) {
   const extensionPath = writeFile(root, "extension.mjs", "");
   return new PiRpcHost({
@@ -146,20 +131,22 @@ test("半行超限抛专用错误；大块完整 JSONL 不受 maxBuffer 误伤",
   assert.equal(drained.rest.length, 0);
 });
 
-test("Agent ready 超时：杀进程并清 ready 与 marker", async () => {
-  const root = tempRoot("lynn-agent-ready-timeout-");
+// P1-#11（2026-11-22）：legacy AgentHost 已删除，本用例移植到 PiRpcHost——
+// 官方 RPC 没有 ready 帧，就绪判定是 get_state 握手；超时走同一条完整 stop（清 pending/删 marker/杀进程树）。
+test("Pi 握手超时：杀进程并清 ready 与 marker", async () => {
+  const root = tempRoot("lynn-pi-handshake-timeout-");
   const entryPath = writeFile(root, "worker.mjs", silentWorker());
   const markerDir = path.join(root, "markers");
   const { captured, spawnImpl } = captureSpawn();
-  const host = makeAgentHost(entryPath, markerDir, spawnImpl);
+  const host = makePiHost(root, entryPath, spawnImpl, { handshakeTimeoutMs: 120 });
   try {
     const starting = host.start();
     await waitUntil(
       () => captured.child && fs.existsSync(path.join(markerDir, `${captured.child.pid}.json`)),
-      "Agent marker 已写入",
+      "Pi marker 已写入",
     );
     const child = captured.child;
-    await assert.rejects(starting, /RPC worker 启动超时/);
+    await assert.rejects(starting, /Pi 未响应 get_state/);
     await waitForExit(child);
     assert.equal(host.isRunning(), false);
     assert.equal(fs.existsSync(path.join(markerDir, `${child.pid}.json`)), false);

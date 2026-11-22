@@ -193,8 +193,7 @@ import {
 import { InspectionThrottle, INSPECTION_WINDOWS } from "./inspection";
 import { parseMemberReportState, isMemberReportStateStuck, MEMBER_REPORT_MARKERS } from "../shared/member-report";
 import { L1Host, l1ToolFullName } from "./plugin-l1";
-import { AgentHost, type AgentStats, type RpcToolSpec } from "./agent-host";
-import { PiRpcHost } from "./pi-rpc-host";
+import { PiRpcHost, type AgentStats, type RpcToolSpec } from "./pi-rpc-host";
 import { unpackedPath } from "./unpack-path";
 import { execFile, execSync } from "node:child_process";
 
@@ -268,7 +267,7 @@ export function sshReadOnlyCommandError(command: string): string | null {
   return null;
 }
 
-/** 两种运行时宿主都要满足的最小面：官方 RPC 为主，旧自建协议仅作一键回退 */
+/** 运行时宿主的最小面（P1-#11 后唯一实现是 PiRpcHost；旧自建协议 AgentHost 已删除） */
 interface RuntimeHost {
   isRunning(): boolean;
   isBusy(): boolean;
@@ -3647,20 +3646,45 @@ export class Kernel {
       via === "agent" ? (enabled ? "enable-by-agent" : "disable-by-agent") : via === "decision" ? "enable-by-user-decision" : "toggle",
     );
     this.pluginHost.setEnabled(id, enabled);
-    // L1 两级语义（§4.2.3）：停用=反注册（即时、无残留）；启用=/reload（运行中排队到 settled）
-    if (mf?.manifest.tier === "L1") {
-      if (!enabled) {
-        this.l1.deactivate(id);
-      } else if (!this.pluginSet.isSafeMode()) {
-        void this.l1
-          .requestReload(id)
-          .then((msg) => this.emit({ type: "tool", badge: "工具", title: `L1 插件 · ${id}`, body: msg }));
-        void this.resetAgentHost(); // 下一轮对话重建 worker，带上新工具面
-      }
-    }
+    // 运行时停/启统一走两个 helper（P1-#15/#16）：L1 反注册/重载，L2 按前缀摘除/定向启动
+    if (enabled) this.restartPluginRuntime(id);
+    else this.stopPluginRuntime(id);
     if (via === "agent") this.log("plugin_toggled_by_agent", { id, enabled, tier: mf?.manifest.tier });
     else this.log("plugin_toggled", { id, enabled, tier: mf?.manifest.tier, via });
     this.card({ kind: "system", badge: "工具", text: `${enabled ? "启用" : "停用"}了插件 ${id}（${mf?.manifest.tier ?? "未知档"}）。` });
+  }
+
+  /**
+   * 停插件运行时（P1-#15/#16）：卸载/回滚换文件前先停进程——
+   * L1 反注册 + 杀 worker（dispose 有 300ms 钩子宽限，换文件侧有界重试兜底）；
+   * L2 按 server id 前缀精确摘除（杀进程树）。其它插件的 server 一概不碰。
+   */
+  private stopPluginRuntime(id: string): void {
+    if (this.pluginHost.manifestOf(id)?.manifest.tier === "L1") this.l1.deactivate(id);
+    void this.mcp.removeByPlugin(id).catch(() => undefined);
+  }
+
+  /**
+   * 按档位恢复插件运行时（P1-#15/#16）：启用/回滚后调。
+   * L1 走 requestReload（运行中排队到 settled）+ 重建 host 带新工具面；
+   * L2 **只启动该插件的 recipe**（定向 startAll）——不做 stopAll/startAll 全量重载，
+   * 那会把无关 server 全部断连重连：工具面抖动、前缀缓存失效、进行中的调用被打断。
+   * 启用态/安全模式口径与加载器一致（PluginSetStore.enabledOf）。
+   */
+  private restartPluginRuntime(id: string): void {
+    const mf = this.pluginHost.manifestOf(id);
+    if (!mf) return;
+    const official = mf.manifest.tier === "L0" && mf.manifest.source === "official";
+    if (!this.pluginSet.enabledOf(id, mf.manifest.tier, official)) return;
+    if (mf.manifest.tier === "L1") {
+      void this.l1
+        .requestReload(id)
+        .then((msg) => this.emit({ type: "tool", badge: "工具", title: `L1 插件 · ${id}`, body: msg }));
+      void this.resetAgentHost();
+    } else if (mf.manifest.tier === "L2") {
+      const cfgs = scanPluginMcp(this.dataRoot).servers.filter((c) => c.id.startsWith(`${id}:`));
+      if (cfgs.length) void this.mcp.startAll(cfgs).catch(() => undefined);
+    }
   }
 
   /**
@@ -3734,15 +3758,6 @@ export class Kernel {
 
   private get piExtensionPath(): string {
     return unpackedPath(path.join(__dirname, "..", "..", "agent", "extensions", "lynn-bridge.mjs"));
-  }
-
-  /** 旧自建协议：只作为一键回退（LYNN_USE_LEGACY_RPC=1），不再默认使用 */
-  private get legacyEntryPath(): string {
-    return unpackedPath(path.join(__dirname, "..", "..", "agent", "pi-rpc-entry.mjs"));
-  }
-
-  private get useOfficialRpc(): boolean {
-    return process.env.LYNN_USE_LEGACY_RPC !== "1";
   }
 
   /**
@@ -3922,12 +3937,14 @@ export class Kernel {
     // 上次没收尾的单先对账（放在最前：界面一打开就该是真实状态）
     this.reconcileOrphanTasks();
     // 只做「能不能用」的静态判定；真正的子进程在首轮对话时懒启动（启动失败会自动降级直连）
-    const entry = this.useOfficialRpc ? this.rpcEntryPath : this.legacyEntryPath;
+    // P1-#11（2026-11-22）：legacy 自建协议（AgentHost + pi-rpc-entry.mjs）已删除——
+    // 它声明退役后仍留着双份看门狗/帧解析的维护面，回退价值由直连路径覆盖。Pi 官方 RPC 是唯一 RPC 宿主。
+    const entry = this.rpcEntryPath;
     const piPkg = path.join(__dirname, "..", "..", "node_modules", "@earendil-works", "pi-coding-agent");
-    const extensionOk = !this.useOfficialRpc || fs.existsSync(this.piExtensionPath);
+    const extensionOk = fs.existsSync(this.piExtensionPath);
     // 单测（node --test 会给每个测试文件设 NODE_TEST_CONTEXT）不走 Pi worker：
     // 否则每个内核测试都要冷启动一个子进程，并发跑时直接超时（2026-11-10 实测）。
-    // 需要真链路的测试（pi-rpc-smoke）直接用 AgentHost，不经过这里。
+    // 需要真链路的测试（pi-rpc-host.test）直接用 PiRpcHost + fixture worker，不经过这里。
     const inTest = Boolean(process.env.NODE_TEST_CONTEXT) && process.env.LYNN_PI_RPC !== "1";
     this.piReady = !inTest && fs.existsSync(entry) && fs.existsSync(piPkg) && extensionOk;
     if (!this.piReady) {
@@ -8437,7 +8454,7 @@ export class Kernel {
         const dest = path.join(trash, `${id}-${Date.now()}`);
         this.pluginSet.snapshot("uninstall-by-agent");
         this.pluginHost.setEnabled(id, false);
-        if (this.pluginHost.manifestOf(id)?.manifest.tier === "L1") this.l1.deactivate(id);
+        this.stopPluginRuntime(id); // P1-#15：L2 server 也摘掉，不再「卸载后照跑到重启」
         try {
           fs.renameSync(dir, dest);
         } catch (err) {
@@ -8467,10 +8484,13 @@ export class Kernel {
         const pid = String(args.id ?? "").trim();
         const vdir = String(args.versionDir ?? "").trim();
         if (!pid || !vdir) return "要同时给出插件 id 与历史版本目录名（list_plugin_versions 可查）。";
-        const r = rollbackToVersion(this.dataRoot, pid, vdir);
+        // P1-#16：先停进程再换文件（Windows 文件锁）；落点经 dirOf（目录名≠id 也对）；换完按档位恢复
+        this.stopPluginRuntime(pid);
+        const r = rollbackToVersion(this.dataRoot, pid, vdir, { liveDir: this.pluginHost.dirOf(pid) ?? undefined });
         if (!r.ok) {
           return [`回滚失败。原因：`, ...r.issues.map((i) => `- [${i.stage}] ${i.message}`)].join("\n");
         }
+        this.restartPluginRuntime(pid);
         this.pluginSet.snapshot("rollback-by-agent");
         this.log("plugin_rollback_by_agent", { id: pid, to: r.version });
         this.card({ kind: "system", badge: "工具", text: `把插件 ${pid} 回滚到 v${r.version}。` });
@@ -8542,7 +8562,6 @@ export class Kernel {
     const cfg = this.activeModelConfig();
     const apiKey = this.activeApiKey();
     if (!cfg || !apiKey) throw new Error("no-model-config");
-    const official = this.useOfficialRpc;
     // 带上模型 id：两条配置可能只差 Key（同端点同模型），不换 worker 就会用错凭据
     // 根指纹必须进指纹：Pi 的 cwd 只在 spawn 时传入，指纹不含根就会"界面一个目录、命令另一个目录"
     /**
@@ -8555,7 +8574,7 @@ export class Kernel {
      * 把它加进指纹：切群 → stamp 变 → 重建 host（Pi 按新 sessionDir 起新会话），
      * 这才是 PI 基座"每会话一个 SessionManager"原则在 Lynn 里的正确落地。
      */
-    const stamp = `${official ? "official" : "legacy"}@${this.activeModelId() ?? this.settings.getDefaultModelId() ?? "single"}@${cfg.baseUrl}@${cfg.model}@${cfg.updatedAt}@${this.l1.fingerprint()}@${this.mcp.fingerprint()}@root:${this.projectRoot}@thread:${this.currentThreadId}`;
+    const stamp = `pi@${this.activeModelId() ?? this.settings.getDefaultModelId() ?? "single"}@${cfg.baseUrl}@${cfg.model}@${cfg.updatedAt}@${this.l1.fingerprint()}@${this.mcp.fingerprint()}@root:${this.projectRoot}@thread:${this.currentThreadId}`;
     /**
      * 复用判据（2026-11-22 照 tether 加固）：指纹相等 **且** 会话目录精确相等才复用。
      *
@@ -8618,21 +8637,19 @@ export class Kernel {
       onError: (message: string) => this.reportRuntimeError(message),
     };
     const makeHost = (): RuntimeHost =>
-      official
-        ? new PiRpcHost({
-          ...common,
-          entryPath: this.rpcEntryPath,
-          extensionPath: this.piExtensionPath,
-          agentDir: path.join(this.dataRoot, "kernel", "agent"),
-          personaFile: path.join(this.dataRoot, "kernel", "persona-live.md"),
-        })
-        : new AgentHost({ ...common, entryPath: this.legacyEntryPath });
+      new PiRpcHost({
+        ...common,
+        entryPath: this.rpcEntryPath,
+        extensionPath: this.piExtensionPath,
+        agentDir: path.join(this.dataRoot, "kernel", "agent"),
+        personaFile: path.join(this.dataRoot, "kernel", "persona-live.md"),
+      });
     let host = makeHost();
     try {
       await host.start();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.log("host_start_failed", { error: msg.slice(0, 300), official });
+      this.log("host_start_failed", { error: msg.slice(0, 300) });
       await host.stop().catch(() => undefined);
       /**
        * 冷启动失败重试一次（2026-11-20）。
@@ -8644,7 +8661,7 @@ export class Kernel {
       if (/不存在|ENOENT|no-model-config/i.test(msg)) throw err;
       host = makeHost();
       await host.start();
-      this.log("host_start_retry_ok", { official });
+      this.log("host_start_retry_ok", {});
     }
     this.createFreshSession = false;
     this.host = host;
@@ -8817,13 +8834,15 @@ export class Kernel {
         this.lastModelError = m.errorMessage;
       }
     }
-    // 重试状态走状态行；中文「周限额」话术 Pi 内置词表认不出，用官方 abort_retry 立刻止损
+    // 重试状态走状态行；中文额度话术 Pi 内置词表认不出，用官方 abort_retry 立刻止损。
+    // 词表单一来源（P1-#11，2026-11-22）：此前这里另抄一份正则，与 llm.ts 的 QUOTA_HINTS
+    // 漂移过（「周限额」一边认一边不认，成员撞周限额被当瞬时限流重试）——现在共用 isQuotaMessage。
     if (ev.type === "auto_retry_start") {
       const attempt = typeof ev.attempt === "number" ? ev.attempt : 1;
       const max = typeof ev.maxAttempts === "number" ? ev.maxAttempts : 3;
       const detail = typeof ev.errorMessage === "string" ? ev.errorMessage : "";
       this.setTurn({ activity: "model", activityName: `自动重试 ${attempt}/${max}`, activityAt: Date.now() });
-      if (/用量上限|额度不足|配额已用|购买积分|请升级|Token Plan|周限额/i.test(detail) && !this.turnErrorReported) {
+      if (isQuotaMessage(detail) && !this.turnErrorReported) {
         this.turnErrorReported = true;
         void this.host?.request("abort_retry").catch(() => undefined);
         this.card({ kind: "system", text: "端点提示额度/配额已用尽，已停止自动重试。换模型或等额度恢复后再发。" });
@@ -12390,8 +12409,11 @@ export class Kernel {
       /** 回滚到某个历史版本（P12-1）：当前版本会先归档，所以回滚本身也能回滚 */
       case "plugins.rollbackVersion": {
         const p = params as { id: string; versionDir: string };
-        const r = rollbackToVersion(this.dataRoot, p.id, p.versionDir);
+        // P1-#16：停→换→启，与工具面同序列（此前不停进程就换文件，旧代码还在内存跑）
+        this.stopPluginRuntime(p.id);
+        const r = rollbackToVersion(this.dataRoot, p.id, p.versionDir, { liveDir: this.pluginHost.dirOf(p.id) ?? undefined });
         if (r.ok) {
+          this.restartPluginRuntime(p.id);
           this.pluginSet.snapshot("rollback-version");
           this.log("plugin_rollback", { id: p.id, to: r.version });
         }

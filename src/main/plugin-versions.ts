@@ -136,22 +136,27 @@ export function listVersions(dataRoot: string, pluginId: string): VersionEntry[]
   return out.sort((a, b) => (a.dir < b.dir ? 1 : -1));
 }
 
-/** 归档当前版本到 `.versions/<id>/<时间戳>-<版本>/`，返回归档目录名 */
-export function archiveVersion(dataRoot: string, pluginId: string, liveDir: string): string {
+/**
+ * 归档当前版本到 `.versions/<id>/<时间戳>-<版本>/`，返回归档目录名。
+ * exemptDir（P1-#16）：本次归档触发的裁剪要豁免的目录名——回滚时目标版本可能恰好是最旧一份，
+ * 不豁免就会被自己的归档动作挤掉，随后 cpSync(src) 必失败。
+ */
+export function archiveVersion(dataRoot: string, pluginId: string, liveDir: string, exemptDir?: string): string {
   const version = versionOf(liveDir) || "unknown";
   const stamp = `${Date.now()}-${version.replace(/[^0-9A-Za-z.-]/g, "_")}`;
   const dest = path.join(versionsDirOf(dataRoot, pluginId), stamp);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.cpSync(liveDir, dest, { recursive: true });
-  pruneVersions(dataRoot, pluginId);
+  pruneVersions(dataRoot, pluginId, exemptDir);
   return stamp;
 }
 
-/** 只保留最近 KEEP_VERSIONS 个版本 */
-export function pruneVersions(dataRoot: string, pluginId: string): string[] {
+/** 只保留最近 KEEP_VERSIONS 个版本（exemptDir 豁免，见 archiveVersion） */
+export function pruneVersions(dataRoot: string, pluginId: string, exemptDir?: string): string[] {
   const removed: string[] = [];
   const all = listVersions(dataRoot, pluginId);
   for (const old of all.slice(KEEP_VERSIONS)) {
+    if (exemptDir && old.dir === exemptDir) continue;
     try {
       fs.rmSync(old.path, { recursive: true, force: true });
       removed.push(old.dir);
@@ -160,6 +165,31 @@ export function pruneVersions(dataRoot: string, pluginId: string): string[] {
     }
   }
   return removed;
+}
+
+/**
+ * 同步短睡（P1-#16）：回滚/更新换文件时，旧 L1 worker 可能还在被杀的路上（Windows 文件锁）。
+ * 调用方已先 deactivate；这里给换文件一个**有界**重试窗口（最多 ~480ms），而不是失败让用户重试点。
+ * 用 Atomics.wait 而非忙等：不烧 CPU。只在冷路径（回滚/更新）用，热路径绝不许同步睡。
+ */
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** 换文件重试：EBUSY/EPERM/EACCES/ENOTEMPTY 多半是进程还没死透，等一下再来；其它错误直接抛 */
+function retrySwap<T>(fn: () => T): T {
+  let lastErr: unknown;
+  for (let i = 0; i < 8; i += 1) {
+    try {
+      return fn();
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code;
+      if (code !== "EBUSY" && code !== "EPERM" && code !== "EACCES" && code !== "ENOTEMPTY") throw e;
+      lastErr = e;
+      sleepSync(60);
+    }
+  }
+  throw lastErr;
 }
 
 /**
@@ -174,9 +204,16 @@ export function rollbackToVersion(
   dataRoot: string,
   pluginId: string,
   versionDir: string,
+  opts: {
+    /**
+     * 生效目录（P1-#16）：目录名≠manifest.id 时（用户手工改过目录名），
+     * 调用方传 PluginHost.dirOf(id) 的真实落点；不传 = 默认 plugins/<id>（向后兼容）。
+     */
+    liveDir?: string;
+  } = {},
 ): UpdateResult {
   const pluginsRoot = path.join(dataRoot, "plugins");
-  const live = path.join(pluginsRoot, pluginId);
+  const live = opts.liveDir ?? path.join(pluginsRoot, pluginId);
   if (!insideBase(pluginsRoot, live)) {
     return { ok: false, issues: [{ stage: "path", message: `插件落点越界：${pluginId}` }] };
   }
@@ -189,7 +226,8 @@ export function rollbackToVersion(
   let archived: string | undefined;
   if (fs.existsSync(live)) {
     try {
-      archived = archiveVersion(dataRoot, pluginId, live);
+      // 豁免回滚目标：归档触发的裁剪不许把本次要换回来的版本挤掉（P1-#16）
+      archived = archiveVersion(dataRoot, pluginId, live, versionDir);
     } catch (e) {
       return {
         ok: false,
@@ -204,8 +242,11 @@ export function rollbackToVersion(
     // 信任根归一（P0-#3）：归档里可能躺着修复前导入的自报 official——
     // 回滚落盘同样归一，恢复历史版本不能把不可信特权带回来。只改 staging 副本。
     normalizePluginSource(staging);
-    if (fs.existsSync(live)) fs.rmSync(live, { recursive: true, force: true });
-    fs.renameSync(staging, live);
+    // 调用方应先停插件进程；这里仍给有界重试窗口（worker 被杀的路上可能短暂持锁，P1-#16）
+    retrySwap(() => {
+      if (fs.existsSync(live)) fs.rmSync(live, { recursive: true, force: true });
+      fs.renameSync(staging, live);
+    });
     return { ok: true, version: versionOf(live), ...(archived ? { archived } : {}), issues: [] };
   } catch (e) {
     // 失败就把暂存清掉，别在 plugins/ 里留半成品
@@ -236,10 +277,12 @@ export function updatePluginFromDir(
      * 将来随应用分发的可信安装才许传 true）。默认 false：更新落点同样归一信任根。
      */
     official?: boolean;
+    /** 生效目录（P1-#16）：目录名≠id 时传 PluginHost.dirOf(id)；不传 = plugins/<id> */
+    liveDir?: string;
   } = {},
 ): UpdateResult {
   const pluginsRoot = path.join(dataRoot, "plugins");
-  const live = path.join(pluginsRoot, pluginId);
+  const live = opts.liveDir ?? path.join(pluginsRoot, pluginId);
   if (!insideBase(pluginsRoot, live)) {
     return { ok: false, issues: [{ stage: "path", message: `插件落点越界：${pluginId}` }] };
   }
@@ -281,10 +324,12 @@ export function updatePluginFromDir(
    */
   if (!opts.official) normalizePluginSource(staging);
 
-  // 3) 换上去
+  // 3) 换上去（有界重试：旧 worker 被杀的路上可能短暂持锁，P1-#16）
   try {
-    fs.rmSync(live, { recursive: true, force: true });
-    fs.renameSync(staging, live);
+    retrySwap(() => {
+      fs.rmSync(live, { recursive: true, force: true });
+      fs.renameSync(staging, live);
+    });
     return { ok: true, version: versionOf(live), archived, issues: [] };
   } catch (e) {
     // 换失败：尽力把旧版放回去（从刚归档的那份）

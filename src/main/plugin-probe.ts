@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { mcpChildEnv } from "./mcp";
 
 /**
  * 隔离试装（计划书 §4.11.3）的最小可复用件：
@@ -72,10 +73,14 @@ export function probeMcpServer(opts: McpProbeOptions): Promise<McpProbeResult> {
 
     const child = spawn(opts.command, opts.args ?? [], {
       cwd: opts.cwd ?? process.cwd(),
-      env: { ...process.env, ...opts.env },
+      // env 白名单（P1-#16）：与 McpClient 同口径（mcpChildEnv），试装进程不该继承全量父环境
+      env: mcpChildEnv(opts.env),
       stdio: ["pipe", "pipe", "pipe"],
       shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(opts.command),
       windowsHide: true,
+      // POSIX 进程组（P1-#16）：killTree 用 process.kill(-pid) 杀组，不 detached 就没有组，
+      // 超时探针的孙进程会泄漏。Windows 走 taskkill /T，不需要 detached。
+      detached: process.platform !== "win32",
     });
 
     const finish = (ok: boolean, extra: Partial<McpProbeResult> = {}) => {

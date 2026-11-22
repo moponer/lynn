@@ -66,9 +66,11 @@ test("models.json 的 contextWindow 用真实窗口；缺省回落 128K", () => 
 });
 
 test("presetContextWindow：按厂商 ID 或显示名匹配；未知如实 null", () => {
-  assert.equal(presetContextWindow("MiniMax"), 1000190);
-  assert.equal(presetContextWindow("minimax"), 1000190, "大小写不敏感");
-  assert.equal(presetContextWindow("DeepSeek（深度求索）"), 128000);
+  // MiniMax 预设窗口已修订为 1000000（providers.ts PRESETS，随 bc313ee 提交）；
+  // 旧经验值 1000190 的断言同步对齐——预设改值时这条要跟着改。
+  assert.equal(presetContextWindow("MiniMax"), 1000000);
+  assert.equal(presetContextWindow("minimax"), 1000000, "大小写不敏感");
+  assert.equal(presetContextWindow("DeepSeek（深度求索）"), 1000000, "DeepSeek 预设同为百万窗口（PRESETS 修订）");
   assert.equal(presetContextWindow("OFM 自定义网关"), null, "未知厂商不给猜数");
   assert.equal(presetContextWindow(undefined), null);
   assert.equal(presetContextWindow(""), null);

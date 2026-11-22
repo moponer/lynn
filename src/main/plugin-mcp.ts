@@ -35,6 +35,7 @@ import * as path from "node:path";
 import { loadMcpConfigAt, type McpServerConfig } from "./mcp";
 import { checkManifest, type PluginManifest } from "./plugin-manifest";
 import { insideBase } from "./path-guard";
+import { PluginSetStore } from "./plugin-set";
 
 /** 一个插件声明的 MCP server（带来源标记，便于排障） */
 export interface PluginMcpServer extends McpServerConfig {
@@ -60,7 +61,12 @@ export function scanPluginMcp(dataRoot: string): McpScanResult {
   const root = path.join(dataRoot, "plugins");
   if (!fs.existsSync(root)) return { servers, errors };
 
-  const disabled = readDisabled(dataRoot);
+  /**
+   * 启用口径统一（P1-#16）：走 PluginSetStore.enabledOf，与 PluginHost.scan / UI 同源。
+   * 旧 readDisabled 只认 _state.json 里的显式 false、不查安全模式——安全模式下
+   * 第三方 L2 照样起外部进程，"只跑官方核心"的承诺在 MCP 这条路上是空的。
+   */
+  const setStore = new PluginSetStore(dataRoot);
   const seen = new Set<string>();
 
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
@@ -78,7 +84,9 @@ export function scanPluginMcp(dataRoot: string): McpScanResult {
       continue;
     }
     if (manifest.tier !== "L2") continue;
-    if (disabled.has(manifest.id)) continue;
+    // P0-#3 信任钩子：L2 的 official 恒 false（当前无可信 official 分发，与 PluginHost.scan 一致）
+    const official = false;
+    if (!setStore.enabledOf(manifest.id, manifest.tier, official)) continue;
 
     const recipeRel = manifest.mcp?.recipe;
     if (typeof recipeRel !== "string" || !recipeRel.trim()) {
@@ -127,22 +135,6 @@ export function scanPluginMcp(dataRoot: string): McpScanResult {
   // 稳定顺序：id 排序。工具面顺序决定请求前缀，不能随目录遍历顺序漂
   servers.sort((a, b) => a.id.localeCompare(b.id));
   return { servers, errors };
-}
-
-/** 读 `_state.json`（`Record<插件id, boolean>`，与 PluginHost 同一份真相） */
-function readDisabled(dataRoot: string): Set<string> {
-  const file = path.join(dataRoot, "plugins", "_state.json");
-  if (!fs.existsSync(file)) return new Set();
-  try {
-    const raw = JSON.parse(fs.readFileSync(file, "utf-8")) as Record<string, unknown>;
-    const out = new Set<string>();
-    for (const [id, enabled] of Object.entries(raw)) {
-      if (enabled === false) out.add(id);
-    }
-    return out;
-  } catch {
-    return new Set();
-  }
 }
 
 /**

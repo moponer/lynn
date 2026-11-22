@@ -1,10 +1,22 @@
 // 最小 MCP 客户端（M0-07）：stdio + JSON-RPC 2.0（一行一条消息）。
 // 只做三件事：initialize → tools/list → tools/call。工具名映射成 mcp__<server>__<tool>，
 // 执行仍回到壳里的同一道权限门禁（executeToolCall 先 gate 再分派）。
+//
+// P1-#15（2026-11-22）生命周期修复，三个关键决策：
+//  1. stop 杀**整棵进程树**（复用 process-tree.killProcessTree）——MCP server 常自己
+//     再起子进程（npx → node、浏览器驱动等），只 kill 直接子进程会留孤儿；
+//  2. stdout 行切分复用 rpc-lines.drainUtf8Lines——旧实现 chunk.toString 会把跨 chunk
+//     的多字节 UTF-8 字符切裂成乱码，且半行缓冲无上限，恶意/失控 server 能撑爆内存。
+//     现在半行超过 1MB（DEFAULT_RPC_LINE_MAX_BUFFER）即拒绝全部挂起请求并杀树回收；
+//  3. McpRegistry.removeByPlugin：停用/卸载插件时按 server id 的插件前缀精确摘除
+//     （client 杀树 + 工具名映射 + lazy 待命 + 错误记账），不再依赖全量 stopAll/startAll。
+//     kernel 接线由 lead 完成（applyPluginEnabled / uninstall_plugin / plugins.toggle）。
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ToolSchema } from "./llm";
+import { killProcessTree } from "./process-tree";
+import { drainUtf8Lines } from "./rpc-lines";
 
 export interface McpServerConfig {
   id: string;
@@ -54,6 +66,17 @@ export function mcpChildEnv(cfgEnv: Record<string, string> | undefined): Record<
  */
 export function mcpToolName(serverId: string, toolName: string): string {
   return `mcp__${sanitize(serverId)}__${sanitize(toolName)}`;
+}
+
+/**
+ * server id 是否属于某插件（P1-#15）。
+ *
+ * 插件声明的 server id 一律是 `<pluginId>:<serverId>`（见 plugin-mcp.scanPluginMcp）。
+ * 前缀必须**带冒号**精确匹配：插件 `lynn.a` 不能摘掉 `lynn.ab:fs`——
+ * 裸 startsWith(pluginId) 会把兄弟插件误杀。纯函数，便于直测。
+ */
+export function isPluginServerId(serverId: string, pluginId: string): boolean {
+  return serverId.startsWith(`${pluginId}:`);
 }
 
 /**
@@ -163,7 +186,8 @@ interface Pending {
 
 export class McpClient {
   private child?: ChildProcessWithoutNullStreams;
-  private buffer = "";
+  /** 半行残留按字节存（P1-#15）：字符串缓冲会在 chunk 边界切裂多字节 UTF-8 字符 */
+  private buffer: Buffer = Buffer.alloc(0);
   private nextId = 1;
   private pending = new Map<number, Pending>();
   private toolDefs: McpToolDef[] = [];
@@ -188,6 +212,8 @@ export class McpClient {
 
   async start(): Promise<McpToolDef[]> {
     if (this.child) return this.toolDefs;
+    // 新会话不带上一轮的半行残留（stop/崩溃后重连时旧缓冲可能留着半条 JSON）
+    this.buffer = Buffer.alloc(0);
     const child = spawn(this.cfg.command, this.cfg.args ?? [], {
       // cwd 钉到数据根（审计 #7）：GUI 下 process.cwd() 是安装目录或 C:\，
       // MCP server 相对读写会落到意想不到的地方；显式声明 cwd 的配置仍优先。
@@ -278,7 +304,13 @@ export class McpClient {
       p.reject(new Error("MCP 会话已关闭"));
     }
     this.pending.clear();
-    child.kill();
+    /**
+     * P1-#15：杀整棵树而不是只 kill 直接子进程。killProcessTree 在 Windows 走
+     * taskkill /t /f，POSIX 走 pgrep 递归 + 进程组信号，孙进程不留孤儿。
+     * pid 拿不到（spawn 即失败）时退回 child.kill() 兜底。
+     */
+    if (child.pid !== undefined) await killProcessTree(child.pid).catch(() => undefined);
+    else child.kill();
     await new Promise<void>((resolve) => {
       const t = setTimeout(resolve, 1_500);
       child.once("exit", () => {
@@ -289,13 +321,33 @@ export class McpClient {
   }
 
   private onData(chunk: Buffer): void {
-    this.buffer += chunk.toString("utf-8");
-    let idx = this.buffer.indexOf("\n");
-    while (idx >= 0) {
-      const line = this.buffer.slice(0, idx).trim();
-      this.buffer = this.buffer.slice(idx + 1);
-      if (line) this.onLine(line);
-      idx = this.buffer.indexOf("\n");
+    // stop/退出之后到达的残余数据直接丢弃，不再累积
+    if (!this.child) return;
+    let drained: { rest: Buffer; lines: string[] };
+    try {
+      // 1MB 半行闸（DEFAULT_RPC_LINE_MAX_BUFFER）：只限未换行残留，整块多行不误伤
+      drained = drainUtf8Lines(this.buffer, chunk);
+    } catch (err) {
+      /**
+       * 半行超限 = server 输出失控。与 L1 worker 同一纪律（rpc-lines 头注）：
+       * 拒绝全部挂起请求并回收进程，不能继续累积。缓冲清零后 stop 杀树；
+       * stop 会同步把 this.child 置空，后续残余 chunk 走上面的丢弃分支。
+       */
+      this.buffer = Buffer.alloc(0);
+      const message = err instanceof Error ? err.message : String(err);
+      this.stderr = `${this.stderr}\n[mcp ${this.cfg.id}] ${message}`.slice(-4_000);
+      for (const p of this.pending.values()) {
+        clearTimeout(p.timer);
+        p.reject(new Error(message));
+      }
+      this.pending.clear();
+      void this.stop().catch(() => undefined);
+      return;
+    }
+    this.buffer = drained.rest;
+    for (const line of drained.lines) {
+      const trimmed = line.trim();
+      if (trimmed) this.onLine(trimmed);
     }
   }
 
@@ -493,5 +545,34 @@ export class McpRegistry {
     this.clients.clear();
     this.names.clear();
     this.lazyCfgs.clear();
+  }
+
+  /**
+   * 按插件精确摘除（P1-#15）：停用/卸载插件时调用，返回被摘的 server id（含 lazy 待命）。
+   *
+   * 为什么不用 stopAll + startAll 全量重载：那会把**其它插件**与全局/项目配置的
+   * server 全部断连重连——无关工具面抖动、前缀缓存失效、正在进行的调用被打断。
+   * 这里只动 `<pluginId>:` 前缀的条目：已连的杀树摘除、待命的撤下、错误记账清掉，
+   * 其余一概不碰。幂等：摘空再摘返回 []。
+   */
+  async removeByPlugin(pluginId: string): Promise<string[]> {
+    const removed: string[] = [];
+    for (const [id, client] of [...this.clients]) {
+      if (!isPluginServerId(id, pluginId)) continue;
+      this.clients.delete(id);
+      await client.stop().catch(() => undefined);
+      removed.push(id);
+    }
+    // 工具名映射按 client 的 server id 判归属（names 的键是 sanitize 后的全名，不能拿它匹配前缀）
+    for (const [full, entry] of [...this.names]) {
+      if (isPluginServerId(entry.client.id, pluginId)) this.names.delete(full);
+    }
+    for (const id of [...this.lazyCfgs.keys()]) {
+      if (!isPluginServerId(id, pluginId)) continue;
+      this.lazyCfgs.delete(id);
+      removed.push(id);
+    }
+    this.errors = this.errors.filter((e) => !isPluginServerId(e.id, pluginId));
+    return removed.sort();
   }
 }

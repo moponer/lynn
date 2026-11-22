@@ -37,7 +37,7 @@ test("Pi 默认会顺祖先目录捡 AGENTS.md（这就是 hermes 串味的来�
 
 test("worker 的配置关掉上下文文件：一个都不注入，system prompt 干净", async () => {
   const { cwd, agentDir } = fixture();
-  // 与 agent/pi-rpc-entry.mjs 保持一致：默认 noContextFiles
+  // 与 Pi 官方入口默认行为保持一致：noContextFiles（legacy pi-rpc-entry 已删除，P1-#11）
   const loader = new DefaultResourceLoader({ cwd, agentDir, noContextFiles: true });
   await loader.reload();
   assert.deepEqual(loader.getAgentsFiles().agentsFiles, [], "不许再捡任何 AGENTS.md");

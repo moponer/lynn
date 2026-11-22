@@ -11,11 +11,9 @@ const mode = process.argv[2] === "slow" ? "slow" : "fast";
 
 /** 会起真实子进程 / 真浏览器 / 长定时器的用例，放进 slow 套件 */
 const SLOW = new Set([
-  "agent-host.test.mjs",
   "browser.test.mjs",
   "heartbeat.test.mjs",
   "pi-rpc-host.test.mjs",
-  "pi-rpc-smoke.test.mjs",
   "dispatch-smoke.test.mjs",
 ]);
 

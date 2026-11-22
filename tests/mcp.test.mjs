@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Kernel } from "../dist/main/kernel.js";
-import { McpClient, McpRegistry, compactMcpTool, loadMcpConfig, mcpToolName } from "../dist/main/mcp.js";
+import { McpClient, McpRegistry, compactMcpTool, isPluginServerId, loadMcpConfig, mcpToolName } from "../dist/main/mcp.js";
 
 const fixture = path.resolve(import.meta.dirname, "fixtures", "mcp-echo-server.mjs");
 const verboseFixture = path.resolve(import.meta.dirname, "fixtures", "mcp-verbose-server.mjs");
@@ -182,6 +182,30 @@ test("第三方 server 的超长描述：连上即压缩，并在 status 里如�
     const st = reg.status().find((s) => s.id === "verbose");
     assert.match(st.note, /已压缩/, "压缩不能是静默行为：要能在状态里看见");
     assert.equal(st.error, undefined, "压缩不是错误");
+  } finally {
+    await reg.stopAll();
+  }
+});
+
+// P1-#15（2026-11-22）：按插件精确摘除——前缀必须带冒号，兄弟插件不误杀；lazy 待命也摘；幂等。
+test("isPluginServerId：带冒号精确前缀，lynn.a 摘不掉 lynn.ab:fs", () => {
+  assert.equal(isPluginServerId("lynn.a:fs", "lynn.a"), true);
+  assert.equal(isPluginServerId("lynn.ab:fs", "lynn.a"), false, "裸 startsWith 会误杀兄弟插件");
+  assert.equal(isPluginServerId("global", "lynn.a"), false);
+});
+
+test("removeByPlugin：lazy 待命精确摘除，不碰其它插件与全局，幂等", async () => {
+  const reg = new McpRegistry();
+  try {
+    await reg.startAll([
+      { id: "lynn.a:fs", command: "x", args: [], enabled: true, lazy: true },
+      { id: "lynn.ab:fs", command: "x", args: [], enabled: true, lazy: true },
+      { id: "global", command: "x", args: [], enabled: true, lazy: true },
+    ]);
+    const removed = await reg.removeByPlugin("lynn.a");
+    assert.deepEqual(removed, ["lynn.a:fs"]);
+    assert.deepEqual(reg.lazyIds().sort(), ["global", "lynn.ab:fs"], "兄弟插件与全局待命不受影响");
+    assert.deepEqual(await reg.removeByPlugin("lynn.a"), [], "摘空再摘返回 []（幂等）");
   } finally {
     await reg.stopAll();
   }

@@ -4,7 +4,27 @@ import * as path from "node:path";
 import { killProcessTree } from "./process-tree";
 import { clearWorkerMarker, writeWorkerMarker } from "./agent-orphans";
 import { drainUtf8Lines, RpcLineBufferOverflowError } from "./rpc-lines";
-import type { AgentStats, RpcToolSpec } from "./agent-host";
+/**
+ * 运行时统计与工具规格（P1-#11，2026-11-22）：原定义在 agent-host.ts（旧自建协议宿主）。
+ * legacy 已删除，类型移到这里——PiRpcHost 是当前唯一的 RPC 宿主。
+ */
+export interface RpcToolSpec {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface AgentStats {
+  tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
+  /** 累计费用（模型定价货币；未知价时为 0） */
+  cost: number;
+  contextTokens: number;
+  contextWindow: number;
+  /** 上下文占用百分比（可能为 null = 未知） */
+  contextPercent?: number | null;
+  sessionId?: string;
+  sessionFile?: string;
+}
 
 /**
  * Pi 官方 RPC 薄胶水层（架构红线：基座完整不变，新功能插件式接入）。

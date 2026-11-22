@@ -190,3 +190,49 @@ test("没有历史版本时返回空数组（不抛）", () => {
   const data = tmp("lynn-data-");
   assert.deepEqual(listVersions(data, "lynn.never.installed"), []);
 });
+
+// P1-#16（2026-11-22）：回滚目标豁免裁剪——归档当前版触发的 prune 不许把本次要换回来的版本挤掉。
+// 事故现场：已有 5 份归档时回滚到最旧一份，archiveVersion→pruneVersions 恰好删掉目标，cpSync(src) 必失败。
+test("回滚到最旧归档：prune 豁免目标，回滚成功且目标仍在", () => {
+  const data = tmp("lynn-data-");
+  const id = "lynn.demo.prune";
+  const v1 = makePlugin(path.join(tmp(), "p1"), id, "1.0.0");
+  assert.equal(importPluginPackage(v1, data).ok, true);
+  // 连续更新到 7.0.0：归档 1..6，prune 只留 5 份（2..6），最旧可回滚目标是 2.0.0
+  for (let v = 2; v <= 7; v += 1) {
+    const pkg = makePlugin(path.join(tmp(), `p${v}`), id, `${v}.0.0`);
+    const r = updatePluginFromDir(data, id, pkg);
+    assert.equal(r.ok, true, JSON.stringify(r.issues));
+  }
+  const vers = listVersions(data, id);
+  assert.equal(vers.length, KEEP_VERSIONS, "裁剪后只剩 5 份");
+  const oldest = vers[vers.length - 1];
+  assert.equal(oldest.version, "2.0.0");
+  // 回滚会先归档当前 7.0.0 → 6 份 → prune 本应删掉最旧的 2.0.0（正是目标）
+  const r = rollbackToVersion(data, id, oldest.dir);
+  assert.equal(r.ok, true, `回滚最旧归档必须成功：${JSON.stringify(r.issues)}`);
+  assert.equal(r.version, "2.0.0");
+  assert.ok(fs.existsSync(oldest.path), "目标归档被豁免，不许被自己的归档动作挤掉");
+});
+
+// P1-#16：目录名≠manifest.id 时，更新/回滚经 liveDir 定位真实落点（与 PluginHost.dirOf 同口径）。
+test("目录名≠id：liveDir 参数让更新/回滚找对落点", () => {
+  const data = tmp("lynn-data-");
+  const id = "lynn.demo.renamed";
+  const custom = path.join(data, "plugins", "my-custom-dir");
+  makePlugin(custom, id, "1.0.0");
+  const v2 = makePlugin(path.join(tmp(), "p2"), id, "2.0.0");
+  // 不传 liveDir：按 plugins/<id> 找 → 不存在 → 如实拒绝
+  const miss = updatePluginFromDir(data, id, v2);
+  assert.equal(miss.ok, false);
+  // 传 liveDir：更新成功，归档仍按 id 存放
+  const r = updatePluginFromDir(data, id, v2, { liveDir: custom });
+  assert.equal(r.ok, true, JSON.stringify(r.issues));
+  const live = JSON.parse(fs.readFileSync(path.join(custom, "plugin.json"), "utf8"));
+  assert.equal(live.version, "2.0.0");
+  const vers = listVersions(data, id);
+  assert.equal(vers.length, 1);
+  const back = rollbackToVersion(data, id, vers[0].dir, { liveDir: custom });
+  assert.equal(back.ok, true, JSON.stringify(back.issues));
+  assert.equal(back.version, "1.0.0");
+});

@@ -139,7 +139,7 @@ export class StreamTimeoutError extends Error {
  * 与"瞬时限流"（同一句话再等一会儿就能过）必须分开——前者要熔断，后者要退避。
  */
 const QUOTA_HINTS =
-  /用量上限|额度不足|额度已用|配额已用|余额不足|购买积分|请充值|请升级|token plan|insufficient_quota|exceeded your current quota|quota exceeded/i;
+  /用量上限|额度不足|额度已用|配额已用|余额不足|购买积分|请充值|请升级|token plan|周限额|insufficient_quota|exceeded your current quota|quota exceeded/i;
 
 /** 文案判定（供只有字符串、没有 err 对象的路径用：Pi 事件里的 errorMessage、成员回报等） */
 export function isQuotaMessage(text: string): boolean {

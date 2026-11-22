@@ -29,6 +29,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { checkManifest, type PluginManifest } from "./plugin-manifest";
 import { insideBase } from "./path-guard";
+import { PluginSetStore } from "./plugin-set";
 
 /** 一条可执行的插件命令 */
 export interface PluginCommand {
@@ -148,8 +149,11 @@ function parseOne(
 /**
  * 扫描 `<dataRoot>/plugins/*`，收集所有启用插件的命令。
  *
- * 为什么读 `_state.json` 判启用：那是主进程的单一真相（与技能、UI 卡槽一致）。
- * 不读它就会出现"界面里关了插件，命令还在"这种矛盾。
+ * 启用判定走 PluginSetStore.enabledOf（P1-#16 统一口径，与 PluginHost.scan / UI 同源）：
+ * 显式停用、安全模式（只认官方）、第三方 L1 默认关（影子态）三条都生效。
+ * 旧 readDisabled 只认显式 false——安全模式下命令照常出现，且第三方 L1 的命令
+ * 在"插件本体默认关"时仍然可点，口径漂移。判定同源才不会出现
+ * "界面里关了插件，命令还在"这种矛盾。
  */
 export function scanPluginCommands(dataRoot: string): CommandScanResult {
   const commands: PluginCommand[] = [];
@@ -157,7 +161,7 @@ export function scanPluginCommands(dataRoot: string): CommandScanResult {
   const root = path.join(dataRoot, "plugins");
   if (!fs.existsSync(root)) return { commands, errors };
 
-  const disabled = readDisabled(dataRoot);
+  const setStore = new PluginSetStore(dataRoot);
   const seen = new Set<string>();
 
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
@@ -176,7 +180,12 @@ export function scanPluginCommands(dataRoot: string): CommandScanResult {
       continue;
     }
 
-    if (disabled.has(manifest.id)) continue;
+    /**
+     * P0-#3 信任钩子（与 PluginHost.scan 同口径）：L0 档豁免——纯声明式无代码，
+     * 保留读落盘 source；其余档位 official 恒 false（当前无可信 official 分发）。
+     */
+    const official = manifest.tier === "L0" ? manifest.source === "official" : false;
+    if (!setStore.enabledOf(manifest.id, manifest.tier, official)) continue;
 
     for (const raw of rawCommandsOf(manifest)) {
       const { command, error } = parseOne(raw, dir, manifest);
@@ -199,24 +208,5 @@ export function scanPluginCommands(dataRoot: string): CommandScanResult {
   return { commands, errors };
 }
 
-/**
- * 读 `_state.json` 里的停用清单（与 `PluginHost.readState` 同一份真相）。
- *
- * 注意结构：它是 `Record<插件id, 是否启用>`，**不是** `{ disabled: [...] }`。
- * 我第一版按后者写，跑测试才发现读不出任何东西——这类"猜结构"的错误
- * 不会报错，只会静默失效，所以必须照源码抄。
- */
-function readDisabled(dataRoot: string): Set<string> {
-  const file = path.join(dataRoot, "plugins", "_state.json");
-  if (!fs.existsSync(file)) return new Set();
-  try {
-    const raw = JSON.parse(fs.readFileSync(file, "utf-8")) as Record<string, unknown>;
-    const out = new Set<string>();
-    for (const [id, enabled] of Object.entries(raw)) {
-      if (enabled === false) out.add(id);
-    }
-    return out;
-  } catch {
-    return new Set();
-  }
-}
+// readDisabled 已移除（P1-#16）：启用判定统一走 PluginSetStore.enabledOf，
+// 不再各自解析 _state.json——两份实现迟早漂移，安全模式/默认档位就是漂移出来的缺口。

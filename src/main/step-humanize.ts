@@ -93,9 +93,11 @@ export function humanizeStep(text: string): string {
       const b = base(arg);
       return b ? `${verb} ${b.slice(0, 40)}` : verb;
     }
-    // 非已知工具名：可能是 note 文本（"提醒：…""收到补充指示：…"）。
-    // 不硬套"执行 X"，保留一句人话（去冒号前的前缀若过长则整体截断）。
-    return nameRaw && nameRaw.length <= 12 ? raw.slice(0, 60) : raw.slice(0, 60);
+    // 未知工具名（snake_case 标识符）：只给名字，不贴长参数——
+    // 用户要求对话流不出现原始明细（测试「未知工具只给名字」钉住这条）。
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(nameRaw)) return `执行 ${nameRaw}`;
+    // 其余可能是 note 文本（"提醒：…""收到补充指示：…"）：保留一句人话，超长截断。
+    return raw.slice(0, 60);
   }
 
   // 4) note 类兜底：截断到一句（不贴超长）
