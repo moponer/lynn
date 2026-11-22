@@ -5,8 +5,14 @@ import * as path from "node:path";
  * 三层存储的「温层」（计划书 §4.8）：滚动摘要 + 最近 N 轮。
  *
  * 热层 = 当前轮上下文（内存，kernel.history）
- * 温层 = 本文件（`~/.lynn/session/context.json`）：摘要 + 最近若干轮，重开线程时恢复"说到哪了"
- * 冷层 = `session/timeline.jsonl` 与任务卷宗（原文一字不动，永不丢）
+ * 温层 = 本文件：摘要 + 最近若干轮，重开线程时恢复"说到哪了"
+ * 冷层 = timeline.jsonl 与任务卷宗（原文一字不动，永不丢）
+ *
+ * 按群分片（2026-11-22 架构审查 P0-#2）：温层/冷层此前是**全局**的
+ * （`~/.lynn/session/context.json`），而 session.new 会清全局文件——
+ * 开一个新群等于抹掉所有群的档案，跨群摘要还会混灌。现在传 threadId 时落
+ * `threads/<id>/context.json`，一群一份；不传 = 旧全局路径（升级迁移前的兼容读）。
+ * 内核在切群/建群/空场时调 setThread 换指向。
  *
  * 说明：计划书写的是 SQLite；这里先用 JSON 落盘（字段与语义一致），
  * SQLite/ FTS 化在 M2-04 知识库时一并做，避免为摘要单独引入原生依赖。
@@ -29,10 +35,21 @@ export interface ContextFile {
 const MAX_SUMMARY_CHARS = 4000;
 
 export class ContextStore {
-  constructor(readonly dataRoot: string) {}
+  private threadId: string | undefined;
+
+  constructor(readonly dataRoot: string, threadId?: string) {
+    this.threadId = threadId || undefined;
+  }
+
+  /** 换群：温层跟着群走（空串 = 空场，回落旧全局路径，与冷层 getter 同纪律） */
+  setThread(threadId: string): void {
+    this.threadId = threadId || undefined;
+  }
 
   private get file(): string {
-    return path.join(this.dataRoot, "session", "context.json");
+    return this.threadId
+      ? path.join(this.dataRoot, "threads", this.threadId, "context.json")
+      : path.join(this.dataRoot, "session", "context.json");
   }
 
   read(): ContextFile {

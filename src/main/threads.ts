@@ -1,8 +1,30 @@
 // 多会话线程（M1-14）：一个线程 = 一段独立对话（feed + history + Pi 会话目录）。
 // 落盘：`threads/index.json` 存索引，`threads/<id>.json` 存对话内容，Pi 会话在 `<id>/pi/`。
+//
+// ## 数据完整性修复（架构审查 P0-#1，2026-11-22）
+// 事故场景：旧版 saveState/writeIndex 直接 fs.writeFileSync 覆盖目标文件——非原子。
+// 断电/崩溃恰好落在写一半时，盘上是半截 JSON；loadState 的 catch 又静默返回
+// {feed:[],history:[]}，结果整群对话无声清零，用户毫无感知。
+// 修复策略（对齐 task-store.ts 的 tmp+rename 纪律）：
+//  - 写：先写 <file>.tmp，再 renameSync 覆盖。Windows 上 Node 的 rename 是
+//    MoveFileEx 语义，可直接覆盖已存在文件，不必先 unlink。rename 原子：盘上
+//    要么是旧完整版、要么是新完整版，不会再出现半截。
+//  - 备份：rename 前把旧文件复制为 <file>.bak，保留上一份完好副本；bak 写失败
+//    try/catch 降级，绝不阻塞主写入（主写入才是数据本体）。
+//  - 读：主文件 parse 失败 → 试 .bak；bak 救回则回调 onRecover({id,recovered:true})，
+//    两者都坏才归零并回调 recovered:false——让内核有机会提示用户，不再静默。
+// 踩坑预案：
+//  1. bak 只收「完好副本」：旧主文件 parse 失败就不覆盖 bak——否则外部损坏发生后，
+//     下一次 saveState 会把坏内容拷进 bak，把唯一救命副本也冲掉。
+//  2. 主、bak 都不存在 = 新线程从未落盘，是正常空态，不触发恢复通知（不是事故）。
+//  3. onRecover 回调自身抛错要吞掉：通知失败不能反过来弄坏读盘。
+//  4. remove(id) 连带清 .bak/.tmp，不留孤儿文件。
+//  5. index.json 同样 tmp+rename（索引损坏影响面小，不做 bak，但原子性必须有）。
+// 兼容：constructor 第二参 opts 可选，不传时行为与旧版一致（kernel 接线由主审做）。
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { FeedCard } from "../shared/contract";
+import { normalizeFeedCards } from "../shared/feed-clean";
 import { normalizeRoots, primaryOf, type RootSet } from "./roots";
 
 export interface ThreadMeta {
@@ -62,11 +84,22 @@ export interface ThreadState {
   usage?: { sessionIn: number; sessionOut: number; cacheRead?: number; cacheWrite?: number; cost?: number; tokensUsed: number };
 }
 
+/** ThreadStore 可选钩子：不传 = 完全兼容旧行为（测试/壳层无需感知） */
+export interface ThreadStoreOpts {
+  /**
+   * 恢复通知：loadState 发现主文件损坏时回调。
+   * recovered=true = 从 .bak 救回上一份完好副本；false = 主+bak 都坏，彻底归零。
+   */
+  onRecover?: (info: { id: string; recovered: boolean }) => void;
+}
+
 export class ThreadStore {
   private readonly dir: string;
+  private readonly onRecover?: ThreadStoreOpts["onRecover"];
 
-  constructor(dataRoot: string) {
+  constructor(dataRoot: string, opts?: ThreadStoreOpts) {
     this.dir = path.join(dataRoot, "threads");
+    this.onRecover = opts?.onRecover;
     fs.mkdirSync(this.dir, { recursive: true });
   }
 
@@ -84,7 +117,10 @@ export class ThreadStore {
   }
 
   private writeIndex(threads: ThreadMeta[]): void {
-    fs.writeFileSync(this.indexFile, JSON.stringify({ threads }, null, 2), "utf-8");
+    // 原子写（P0-#1）：半截 index 会让群列表整个消失；tmp+rename 保证要么旧要么新。
+    const tmp = `${this.indexFile}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ threads }, null, 2), "utf-8");
+    fs.renameSync(tmp, this.indexFile);
   }
 
   get(id: string): ThreadMeta | null {
@@ -255,6 +291,9 @@ export class ThreadStore {
   remove(id: string): void {
     this.writeIndex(this.list().filter((t) => t.id !== id));
     fs.rmSync(path.join(this.dir, `${id}.json`), { force: true });
+    // 连带清备份/临时残留（P0-#1）：删群不清 bak 会留孤儿文件，还会被误当恢复源
+    fs.rmSync(path.join(this.dir, `${id}.json.bak`), { force: true });
+    fs.rmSync(path.join(this.dir, `${id}.json.tmp`), { force: true });
     fs.rmSync(this.piDir(id), { recursive: true, force: true });
   }
 
@@ -268,20 +307,60 @@ export class ThreadStore {
 
   saveState(id: string, state: ThreadState): void {
     fs.mkdirSync(this.dir, { recursive: true });
-    fs.writeFileSync(this.stateFile(id), JSON.stringify(state), "utf-8");
+    const file = this.stateFile(id);
+    const tmp = `${file}.tmp`;
+    // 原子写（P0-#1）：先写 tmp 再 rename 覆盖，断电也不会留下半截主文件
+    fs.writeFileSync(tmp, JSON.stringify(state), "utf-8");
+    // 备份上一份完好副本。只收「能 parse 的旧文件」：旧文件已损坏时不覆盖 bak，
+    // 否则会把唯一救命副本也冲掉（见头注踩坑 1）。bak 失败降级，不阻塞主写入。
+    try {
+      if (fs.existsSync(file)) {
+        const old = fs.readFileSync(file, "utf-8");
+        JSON.parse(old); // 校验完好性；坏了就跳过备份，保留现有 bak
+        fs.writeFileSync(`${file}.bak`, old, "utf-8");
+      }
+    } catch {
+      /* 备份失败降级：主写入照常进行 */
+    }
+    fs.renameSync(tmp, file);
     this.touch(id);
   }
 
-  loadState(id: string): ThreadState {
+  /** 读单个状态文件并归一化；不存在/读失败/parse 失败一律返回 null（由调用方决定降级） */
+  private parseStateFile(file: string): ThreadState | null {
     try {
-      const raw = JSON.parse(fs.readFileSync(this.stateFile(id), "utf-8")) as ThreadState;
+      const raw = JSON.parse(fs.readFileSync(file, "utf-8")) as ThreadState;
       return {
-        feed: Array.isArray(raw.feed) ? raw.feed : [],
+        // 归一化（2026-11-22）：老盘里可能有重复 id / 撞车 seq 的卡，读的时候先修一遍，
+        // 保证所有读取方（渲染快照、跨群写卡、检索）看到的 key 都唯一、顺序都稳定。
+        feed: Array.isArray(raw.feed) ? normalizeFeedCards(raw.feed) : [],
         history: Array.isArray(raw.history) ? raw.history : [],
         usage: raw.usage,
       };
     } catch {
-      return { feed: [], history: [] };
+      return null;
+    }
+  }
+
+  loadState(id: string): ThreadState {
+    const file = this.stateFile(id);
+    const bak = `${file}.bak`;
+    // 主、bak 都不存在 = 从未落盘的新线程：正常空态，不是事故，不通知（头注踩坑 2）
+    if (!fs.existsSync(file) && !fs.existsSync(bak)) return { feed: [], history: [] };
+    const main = this.parseStateFile(file);
+    if (main) return main;
+    // 主文件坏了 → 试 bak（P0-#1）：救回 = recovered:true；都坏才归零 = recovered:false
+    const backup = this.parseStateFile(bak);
+    this.notifyRecover(id, backup !== null);
+    return backup ?? { feed: [], history: [] };
+  }
+
+  /** 恢复通知：回调自身抛错要吞掉——通知失败不能反过来弄坏读盘（头注踩坑 3） */
+  private notifyRecover(id: string, recovered: boolean): void {
+    try {
+      this.onRecover?.({ id, recovered });
+    } catch {
+      /* 忽略回调异常 */
     }
   }
 

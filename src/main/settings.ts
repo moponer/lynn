@@ -92,7 +92,7 @@ export interface Prefs {
    */
   wallpaperStrength?: number;
   /** 壁纸高级配置：侧栏、中栏、卡片不透明度（%）及模糊（px） */
-  wallpaperLayers?: { rail?: number; center?: number; card?: number; blur?: number };
+  wallpaperLayers?: { rail?: number; paper?: number; blur?: number };
   /** 清理 TTL（天）：只作用于过程文件，交付物与证据永久（2026-11-10 P2-1） */
   retention: { scratchDays: number; checkpointDays: number; logDays: number };
   /** 语音播报（2026-11-13）：默认只念汇报与进度节点，人不在不念；文本会送微软在线语音服务 */
@@ -222,7 +222,22 @@ interface SettingsFile {
 }
 
 export function defaultDataRoot(): string {
-  return process.env.LYNN_HOME || path.join(os.homedir(), ".lynn");
+  /**
+   * 数据根防御（2026-11-22 架构审查 P0-#8）：仓库根曾出现真实的 undefined/.lynn/settings.json——
+   * 某条启动/测试路径把 undefined 变量拼进了 LYNN_HOME（env 值会被字符串化成 "undefined"），
+   * 旧实现 `process.env.LYNN_HOME || …` 对这种**非空但无效**的值照单全收，
+   * 于是内核把设置/日志/jiti 缓存全写进了一个字面叫 "undefined" 的目录。
+   * 这里统一拒收：空串、"undefined"/"null"（大小写不限）、纯空白一律回落 ~/.lynn。
+   * 合法值解析成绝对路径，避免相对路径随 cwd 漂移。
+   */
+  const raw = (process.env.LYNN_HOME ?? "").trim();
+  const invalid = raw === "" || /^(undefined|null)([\\/]|$)/i.test(raw);
+  const root = invalid ? path.join(os.homedir(), ".lynn") : path.resolve(raw);
+  if (invalid && process.env.LYNN_HOME !== undefined) {
+    // 留痕但不崩：调用方（脚本）传错了值，回落是兜底不是纵容
+    console.warn(`[lynn] LYNN_HOME 无效（${JSON.stringify(process.env.LYNN_HOME)}），回落 ${root}`);
+  }
+  return root;
 }
 
 export class SettingsStore {
