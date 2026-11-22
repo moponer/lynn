@@ -2,7 +2,7 @@
 //
 // 20 个 props 全是"数据 + 回调"，没有与右栏双向绑定的可变状态，所以可以整块搬。
 // 右键菜单的坐标状态仍在 DeskView（Sheet 只负责触发 onRefMenu）。
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { Icon } from "../components/Icon";
 import { FeedScroller, FeedView } from "./Feed";
@@ -53,6 +53,29 @@ function HaltButton({ onHalt }: { onHalt: () => void }) {
       {armed ? t("sheet.haltConfirm") : t("sheet.halt")}
     </button>
   );
+}
+
+/** 空卡数组常量：避免每帧新 [] 引用击穿 memo */
+const EMPTY_CARDS: FeedCard[] = [];
+
+/**
+ * 卡数组引用稳定化（P1-#17 剩余耦合，2026-11-22）：逐项比引用，内容没变就复用旧数组。
+ * 依据：upsertCard 不可变替换——只把变化的卡换成新对象，未变卡引用稳定，逐项 === 是可靠判据。
+ */
+function useStableCards(cards: FeedCard[]): FeedCard[] {
+  const ref = useRef(cards);
+  const prev = ref.current;
+  if (prev.length !== cards.length || prev.some((c, i) => c !== cards[i])) ref.current = cards;
+  return ref.current;
+}
+
+/** 回调稳定化（latest-ref，与 FeedViewInner 同纪律）：Desk 行内回调每帧新引用，包一层恒稳 */
+function useStableFn<A extends unknown[]>(fn: ((...args: A) => void) | undefined): (...args: A) => void {
+  const ref = useRef(fn);
+  ref.current = fn;
+  return useCallback((...args: A) => {
+    ref.current?.(...args);
+  }, []);
 }
 
 export function Sheet({
@@ -126,10 +149,43 @@ export function Sheet({
   const [foreign, setForeign] = useState<{ cards: FeedCard[]; threadId: string; title?: string } | null>(null);
   // 频道 = 群。除了无归属的对话，带作者的动作卡（成员交付、风铃调度）也要在群里出现：
   // 否则成员干完活只在工单详情里看得见，群里像没人干过活（群聊模式的核心）。
-  const channel = useMemo(() => feed.filter((c) => !c.jobId || c.author), [feed]);
+  const channel = useStableCards(feed.filter((c) => !c.jobId || c.author));
   const t = useT();
   const jobId = job?.id;
   const jobThread = job?.threadId;
+  /**
+   * 引用稳定化（P1-#17 剩余耦合）：deskFromSnapshot 每帧全量重建 desk，
+   * feed/running/turn/回调全是新引用——FeedView 的 memo 每帧被击穿。
+   * 在 Sheet 边界把"内容没变"的部分收回到旧引用（卡数组逐项比引用、回调 latest-ref、
+   * running 按 id 内容比、turn 只取 busy——FeedView 只用它判「正在输入」，
+   * **将来若消费更多 turn 字段必须扩大比较键**）。不改 model.ts 全量派生结构（分域 store 下一批）。
+   */
+  const ownCards = useStableCards(job ? feed.filter((c) => c.jobId === job.id) : EMPTY_CARDS);
+  const stableOnAction = useStableFn(onFeedAction);
+  const stableOnRefMenu = useStableFn(onRefMenu);
+  const stableOnPreview = useStableFn(onPreview);
+  const stableOnExample = useStableFn(onExample);
+  const runningKey = (running ?? []).join(",");
+  const stableRunning = useMemo(() => running, [runningKey]);
+  const turnBusy = turn?.busy;
+  const stableTurn = useMemo(() => turn, [turnBusy]);
+  const channelEmpty = useMemo(
+    () => (
+      <>
+        <Icon name="msg" size="lg" />
+        {t("sheet.feedEmpty")}
+        <span className="feed-examples">
+          <button type="button" onClick={() => stableOnExample(t("sheet.exampleCsv"))}>
+            {t("sheet.exampleCsvBtn")}
+          </button>
+          <button type="button" onClick={() => stableOnExample(t("sheet.exampleRepo"))}>
+            {t("sheet.exampleRepoBtn")}
+          </button>
+        </span>
+      </>
+    ),
+    [t, stableOnExample],
+  );
 
   useEffect(() => {
     setForeign(null);
@@ -209,26 +265,13 @@ export function Sheet({
           <FeedScroller resetKey={threadId ?? "channel"}>
             <FeedView
               cards={channel}
-              onAction={onFeedAction}
+              onAction={stableOnAction}
               collapseHistory
-              runningIds={running}
-              onRefMenu={onRefMenu}
-              onPreview={onPreview}
-              turn={turn}
-              empty={
-                <>
-                  <Icon name="msg" size="lg" />
-                  {t("sheet.feedEmpty")}
-                  <span className="feed-examples">
-                    <button type="button" onClick={() => onExample?.(t("sheet.exampleCsv"))}>
-                      {t("sheet.exampleCsvBtn")}
-                    </button>
-                    <button type="button" onClick={() => onExample?.(t("sheet.exampleRepo"))}>
-                      {t("sheet.exampleRepoBtn")}
-                    </button>
-                  </span>
-                </>
-              }
+              runningIds={stableRunning}
+              onRefMenu={stableOnRefMenu}
+              onPreview={stableOnPreview}
+              turn={stableTurn}
+              empty={channelEmpty}
             />
           </FeedScroller>
         </div>
@@ -244,9 +287,9 @@ export function Sheet({
    * 现在标题行只留「第 N 轮 · 状态 · 时间」，进度交给下面的阶段脊（受理→归档），
    * 工作区在输入台的芯片里看得见，交付物在页签上带计数 —— 不再有第二处重复。
    */
-  // 只收本单的卡：频道消息不该混进工单往来（原来 `|| !c.jobId` 把全局对话塞进每张单）
-  const ownCards = feed.filter((c) => c.jobId === job.id);
-  const jobCards = ownCards.length > 0 ? ownCards : (foreign?.cards ?? []);
+  // 只收本单的卡：频道消息不该混进工单往来（原来 `|| !c.jobId` 把全局对话塞进每张单）。
+  // ownCards 已在顶部 hooks 区算好并稳定化（hooks 不许放在条件分支后）；foreign.cards 是 state，引用天然稳定。
+  const jobCards = ownCards.length > 0 ? ownCards : (foreign?.cards ?? EMPTY_CARDS);
 
   return (
     <div className="sheet">
@@ -394,11 +437,11 @@ export function Sheet({
           <FeedScroller resetKey={`channel-${job.id}`}>
             <FeedView
               cards={channel}
-              onAction={onFeedAction}
-              runningIds={running}
-              onRefMenu={onRefMenu}
-              onPreview={onPreview}
-              turn={turn}
+              onAction={stableOnAction}
+              runningIds={stableRunning}
+              onRefMenu={stableOnRefMenu}
+              onPreview={stableOnPreview}
+              turn={stableTurn}
               empty={t("sheet.channelEmpty")}
             />
           </FeedScroller>
@@ -421,12 +464,12 @@ export function Sheet({
               )}
               <FeedView
                 cards={jobCards}
-                onAction={onFeedAction}
+                onAction={stableOnAction}
                 collapseHistory
-                runningIds={running}
-                onRefMenu={onRefMenu}
-                onPreview={onPreview}
-                turn={turn}
+                runningIds={stableRunning}
+                onRefMenu={stableOnRefMenu}
+                onPreview={stableOnPreview}
+                turn={stableTurn}
                 empty={t("sheet.jobFeedEmpty")}
               />
             </>
