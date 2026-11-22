@@ -12,12 +12,21 @@
  *  - manifest 不过 `checkManifest` 的包装进去只会让 `scan()` 每次报错。
  *
  * 所以流程是：**解到临时目录 → 校验 → 原子移入**。任何一步失败，plugins/ 里不留垃圾。
+ *
+ * P0-#3（2026-11-22）信任根修复：落点（staging 拷贝之后、rename 之前）把自报的
+ * source:"official"/"marketplace" 归一为 "local"。此前导入只过 checkManifest 不剥离 source，
+ * 任何第三方 zip 写一个 JSON 字段就能拿到 official 特权（L1 默认启用/安全模式豁免/
+ * U 档 sandbox:false/独占卡槽）。当前没有随应用分发的 official 插件（electron-builder.yml
+ * 不打包 plugins/），所以自报一律不作数。opts.official 逃生口只许应用自己的安装器用。
+ * 归一只改 staging 副本——用户给的源目录（workDir===source）绝不动。
+ * **L0 档豁免（lead 裁定）**：纯声明式无代码，内置全景台视图依赖 L0+official+stage.console，
+ * helper 对 tier==="L0" 跳过（见 plugin-manifest.normalizePluginSource 头注）。
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as zlib from "node:zlib";
-import { checkManifest, type PluginManifest } from "./plugin-manifest";
+import { checkManifest, normalizePluginSource, type PluginManifest } from "./plugin-manifest";
 import { insideBase } from "./path-guard";
 import { updatePluginFromDir } from "./plugin-versions";
 
@@ -206,7 +215,16 @@ export function readPackage(dir: string): { pkg: PluginPackage | null; issues: I
 export function importPluginPackage(
   source: string,
   dataRoot: string,
-  opts: { override?: boolean } = {},
+  opts: {
+    override?: boolean;
+    /**
+     * 信任逃生口（P0-#3）：**只有应用自己的安装器许用**——将来随应用分发、
+     * 经签名/白名单验证的可信安装才许传 true。默认 false：用户导入 / RPC 导入 /
+     * 工坊产物的落点 source 一律归一为 local，自报 official/marketplace 不作数。
+     * 当前没有随应用分发的 official 插件，repo 内任何调用方都不应传 true。
+     */
+    official?: boolean;
+  } = {},
 ): ImportResult {
   const issues: ImportIssue[] = [];
   const pluginsRoot = path.join(dataRoot, "plugins");
@@ -264,7 +282,8 @@ export function importPluginPackage(
           ],
         };
       }
-      const updated = updatePluginFromDir(dataRoot, id, pkg.dir);
+      // override 更新同样要归一信任根：official 逃生口透传给更新落盘 choke point
+      const updated = updatePluginFromDir(dataRoot, id, pkg.dir, { official: opts.official === true });
       if (!updated.ok) {
         return { ok: false, issues: [...issues, ...updated.issues] };
       }
@@ -281,6 +300,12 @@ export function importPluginPackage(
     // 原子移入：先拷到 plugins/ 下的临时名，再 rename（同盘 rename 是原子的）
     const staging = path.join(pluginsRoot, `_importing-${id}-${Date.now()}`);
     fs.cpSync(pkg.dir, staging, { recursive: true });
+    /**
+     * 信任根归一（P0-#3）：staging 拷贝落定后、rename 之前，把自报 official/marketplace
+     * 改写为 local。只改这份 staging 副本——即使源是用户给的目录（workDir===source），
+     * 源目录也不动。opts.official 逃生口只许应用自己的安装器用（见签名处注释）。
+     */
+    if (!opts.official) normalizePluginSource(staging);
     if (fs.existsSync(dest)) fs.rmSync(dest, { recursive: true, force: true });
     fs.renameSync(staging, dest);
     return { ok: true, id, dir: dest, issues };

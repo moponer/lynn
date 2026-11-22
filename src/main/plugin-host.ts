@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { checkManifest, type PluginManifest } from "./plugin-manifest";
+import { checkManifest, normalizePluginSource, type PluginManifest } from "./plugin-manifest";
 import { probeMcpServer } from "./plugin-probe";
 import { PluginSetStore } from "./plugin-set";
 import { checkThemeTokens } from "../shared/skin";
@@ -11,6 +11,14 @@ import type { L1Host } from "./plugin-l1";
  * 三档加载器：**L0 声明式**（主题/皮肤，真热插拔）+ **L1 进程内扩展**（jiti 直跑 TS，
  * 运行时见 plugin-l1.ts）+ L2 MCP（隔离试装已通）。发现规则：`~/.lynn/plugins/<id>/plugin.json`。
  * 第三方 L1 与内核同权限（§4.2.1 高信任档）——**默认关闭**，启用时逐项确认。
+ *
+ * P0-#3（2026-11-22）信任根迁移：scan / listL1Entries 发现已装插件自报 source:"official"
+ * 时，一次性把落盘 plugin.json 归一为 "local" 并继续按 local 处理。因为当前没有随应用
+ * 分发的 official 插件（electron-builder.yml 不打包 plugins/），自报 official 一律不可信。
+ * 归一失败（只读目录等）也按第三方处理（fail-closed）。
+ * **L0 档豁免（lead 裁定）**：纯声明式无代码，内置全景台视图依赖 L0+official+stage.console，
+ * 归一 helper 对 tier==="L0" 跳过（边界与原因见 plugin-manifest.normalizePluginSource 头注）。
+ * **将来引入签名/白名单分发时，在下面的 official 信任钩子处接真正的信任判定。**
  */
 
 export interface ThemeFile {
@@ -34,7 +42,7 @@ export interface PluginView {
   icons?: Record<string, string>;
   /** M3-08：L0 语言包插件才有（可能同时带 zh/en 多个包） */
   langs?: LangPack[];
-  /** 占用的卡槽（设置页据此标注「控制台视图」等） */
+  /** 占用的卡槽（设置页据此标注「全景台视图」等） */
   slots?: string[];
   /** 占内置视图卡槽时指名的视图 id（组件在宿主注册表里） */
   view?: string;
@@ -202,6 +210,9 @@ export class PluginHost {
       const file = path.join(dir, "plugin.json");
       if (!fs.existsSync(file)) continue;
 
+      // 一次性信任根迁移（P0-#3）：自报 official/marketplace 落盘归一为 local，再按 local 读。
+      normalizePluginSource(dir);
+
       let raw: unknown;
       try {
         raw = JSON.parse(fs.readFileSync(file, "utf-8"));
@@ -215,7 +226,14 @@ export class PluginHost {
         continue;
       }
       const m = raw as PluginManifest;
-      const official = (raw as { source?: string }).source === "official";
+      /**
+       * P0-#3 信任钩子：L1/L2/U 的 official 信任不再来自 manifest 自报——上面的归一已把
+       * 落盘 source 改写为 local；即使归一写盘失败（只读目录等）也按第三方处理（fail-closed）。
+       * L0 豁免（lead 裁定）：纯声明式无代码，内置全景台视图 lynn.view.console 依赖
+       * L0+official+stage.console，保留读落盘值（归一 helper 对 L0 跳过，口径一致）。
+       * 将来引入签名/白名单分发时，在这里接真正的信任判定。
+       */
+      const official: boolean = m.tier === "L0" ? (raw as { source?: string }).source === "official" : false;
       const view: PluginView = {
         id: m.id,
         name: m.name,
@@ -358,21 +376,26 @@ export class PluginHost {
   listL1Entries(): { id: string; dir: string; manifest: PluginManifest; enabled: boolean }[] {
     const out: { id: string; dir: string; manifest: PluginManifest; enabled: boolean }[] = [];
     if (!fs.existsSync(this.pluginsDir)) return out;
-    const state = this.readState();
-    const safeMode = new PluginSetStore(this.dataRoot).isSafeMode();
+    // 必须走 PluginSetStore.enabledOf：scan() 和 UI 的 _state 都按这个口径。
+    // 旧实现写的是 `state[id] ?? !official`，官方 L1 会被判成默认关，而 scan 判默认开——
+    // 界面显示"已启用"，L1 worker 却没启动，工作台永远收到 tool_disabled。
+    const setStore = new PluginSetStore(this.dataRoot);
     for (const entry of fs.readdirSync(this.pluginsDir, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.name.startsWith("_") || entry.name.startsWith(".")) continue;
       const file = path.join(this.pluginsDir, entry.name, "plugin.json");
       if (!fs.existsSync(file)) continue;
+      // 一次性信任根迁移（P0-#3）：与 scan 同一口径，启动清单不能绕过归一
+      normalizePluginSource(path.join(this.pluginsDir, entry.name));
       try {
         const raw = JSON.parse(fs.readFileSync(file, "utf-8")) as PluginManifest;
         if (raw.tier !== "L1" || !checkManifest(raw).ok) continue;
-        const official = (raw as { source?: string }).source === "official";
+        // P0-#3 信任钩子：当前无可信 official 分发，恒按第三方（见 scan 内注释）
+        const official: boolean = false;
         out.push({
           id: raw.id,
           dir: path.join(this.pluginsDir, entry.name),
           manifest: raw,
-          enabled: safeMode ? official : (state[raw.id] ?? !official),
+          enabled: setStore.enabledOf(raw.id, raw.tier, official),
         });
       } catch {
         // 坏 manifest 不进启动清单（scan 会报错）

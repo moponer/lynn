@@ -32,10 +32,18 @@
  * | `plugins-trash/` | **整个插件被卸载**，人工恢复 | 卸载 |
  *
  * 两者不合并：卸载是"我不要它了"，更新是"我要新版本但留着旧的"。
+ *
+ * P0-#3（2026-11-22）信任根修复：更新与回滚都是"落盘 choke point"——staging 拷贝
+ * 落定后、换上去之前，把自报 source:"official"/"marketplace" 归一为 "local"
+ * （normalizePluginSource，与导入同一份实现）。否则第三方包可以借"更新"或"回滚到
+ * 修复前的归档"把提权字段重新带回生效目录。只改 staging 副本，新包源目录不动。
+ * **L0 档豁免（lead 裁定）**：helper 对 tier==="L0" 跳过——纯声明式无代码，内置全景台
+ * 视图依赖 L0+official+stage.console（见 plugin-manifest.normalizePluginSource 头注）。
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { insideBase } from "./path-guard";
+import { normalizePluginSource } from "./plugin-manifest";
 
 /** 保留多少个历史版本（超过就删最旧的） */
 export const KEEP_VERSIONS = 5;
@@ -193,6 +201,9 @@ export function rollbackToVersion(
   const staging = path.join(pluginsRoot, `_rollback-${pluginId}-${Date.now()}`);
   try {
     fs.cpSync(src, staging, { recursive: true });
+    // 信任根归一（P0-#3）：归档里可能躺着修复前导入的自报 official——
+    // 回滚落盘同样归一，恢复历史版本不能把不可信特权带回来。只改 staging 副本。
+    normalizePluginSource(staging);
     if (fs.existsSync(live)) fs.rmSync(live, { recursive: true, force: true });
     fs.renameSync(staging, live);
     return { ok: true, version: versionOf(live), ...(archived ? { archived } : {}), issues: [] };
@@ -219,6 +230,13 @@ export function updatePluginFromDir(
   dataRoot: string,
   pluginId: string,
   newPkgDir: string,
+  opts: {
+    /**
+     * 信任逃生口（P0-#3）：**只有应用自己的安装器许用**（由 importPluginPackage 透传，
+     * 将来随应用分发的可信安装才许传 true）。默认 false：更新落点同样归一信任根。
+     */
+    official?: boolean;
+  } = {},
 ): UpdateResult {
   const pluginsRoot = path.join(dataRoot, "plugins");
   const live = path.join(pluginsRoot, pluginId);
@@ -255,6 +273,13 @@ export function updatePluginFromDir(
       issues: [{ stage: "stage", message: `拷贝新版本失败，旧版未动：${e instanceof Error ? e.message : String(e)}` }],
     };
   }
+
+  /**
+   * 2.5) 信任根归一（P0-#3）：与导入同一纪律——staging 拷贝落定后、换上去之前，
+   * 把自报 official/marketplace 改写为 local。只改 staging，新包源目录（newPkgDir）不动。
+   * 归一写失败也不阻断更新：scan 侧仍按第三方处理（fail-closed），不会信自报 official。
+   */
+  if (!opts.official) normalizePluginSource(staging);
 
   // 3) 换上去
   try {

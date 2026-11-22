@@ -53,7 +53,13 @@ test("独立 U 工作台下发验证后的 HTML、标题、图标与 sidebar 声
   const r = scanUiPlugins(root);
   assert.deepEqual(r.errors, []);
   assert.equal(r.plugins.length, 1);
-  assert.deepEqual(r.plugins[0].manifest.workbench, { ...workbench, html: "<main>clean</main>" });
+  // 2026-11-20：工作台额外带一个 lynn-plugin:// 地址——iframe 走它而不是 srcDoc
+  //（srcDoc 继承宿主 CSP，插件里的内联脚本会被整段拦掉）
+  assert.deepEqual(r.plugins[0].manifest.workbench, {
+    ...workbench,
+    html: "<main>clean</main>",
+    url: "lynn-plugin://lynn.demo.hello/ui.html",
+  });
   assert.equal(r.plugins[0].html, undefined);
   assert.deepEqual(r.plugins[0].manifest.slots, []);
 });
@@ -90,6 +96,23 @@ test("L0 无卡槽声明：静默跳过，不读 entry", () => {
   const r = scanUiPlugins(root);
   assert.equal(r.plugins.length, 0, "纯主题 L0 不进 UI 列表");
   assert.equal(r.errors.length, 0, "非 U 档静默跳过");
+});
+
+test("U 档占 stage.view：整屏舞台插件下发 html + lynn-plugin:// 地址（2026-11-21 做实）", () => {
+  const root = newRoot();
+  writePlugin(
+    root,
+    "stageview",
+    { ...base, id: "lynn.demo.stage", contributes: { slots: ["stage.view"] } },
+    "<b>stage</b>",
+  );
+  const r = scanUiPlugins(root);
+  assert.deepEqual(r.errors, [], r.errors.join("；"));
+  assert.equal(r.plugins.length, 1);
+  assert.deepEqual(r.plugins[0].manifest.slots, ["stage.view"]);
+  assert.equal(r.plugins[0].manifest.sandbox, true, "stage.view 一律 iframe 呈现");
+  assert.equal(r.plugins[0].url, "lynn-plugin://lynn.demo.stage/ui.html");
+  assert.match(r.plugins[0].html, /stage/);
 });
 
 test("L0 占内置视图卡槽：进列表，但不带 iframe 文档、只传 view 名", () => {

@@ -173,7 +173,7 @@ function l1PluginOnDisk(root, source) {
   fs.writeFileSync(f, JSON.stringify(m), "utf-8");
 }
 
-test("scan：第三方 L1 默认关闭，官方默认开启，loadable=true", () => {
+test("scan：第三方 L1 默认关闭；自报 official 被归一、同样默认关（P0-#3）", () => {
   const root = tmpRoot();
   l1PluginOnDisk(root, null); // 第三方（无 source 字段）
   const host = new PluginHost(root);
@@ -184,11 +184,14 @@ test("scan：第三方 L1 默认关闭，官方默认开启，loadable=true", ()
   host.setEnabled("lynn.tool.dice", true);
   assert.equal(host.scan().plugins[0].enabled, true);
 
-  // 官方默认开
+  // 自报 official 不再授予信任（2026-11-22 架构审查 P0-#3）：
+  // 此前任何 zip 写一个 JSON 字段就能默认自启 + 安全模式豁免。现在 scan 归一为 local。
   const root2 = tmpRoot();
   l1PluginOnDisk(root2, "official");
   const scan2 = new PluginHost(root2).scan();
-  assert.equal(scan2.plugins[0].enabled, true);
+  assert.equal(scan2.plugins[0].enabled, false, "自报 official 的第三方 L1 绝不能默认开");
+  const m2 = JSON.parse(fs.readFileSync(path.join(root2, "plugins", "dice", "plugin.json"), "utf-8"));
+  assert.equal(m2.source, "local", "scan 要把自报 official 归一成 local");
 });
 
 test("probe：L1 试装=真激活→拿工具面→立即反注册（无残留）", async () => {

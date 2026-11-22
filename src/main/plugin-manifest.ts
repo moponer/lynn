@@ -1,10 +1,17 @@
-import type { RpcMethod } from "../shared/contract";
 
 /**
  * 插件 manifest v1（§4.2.2）—— 类型 + 校验器。
  * 校验先行：任何插件进不了准入流水线，先过不了这一关。
  * 纯函数、无 Electron 依赖，可被单测直接覆盖。
+ *
+ * 唯一例外是 normalizePluginSource（P0-#3，2026-11-22）：它要读写磁盘上的 plugin.json。
+ * 放在这里而不是各加载器里，是因为信任根必须只有一份实现——导入（plugin-package）、
+ * 扫描（plugin-host）、UI 扫描（ui-plugins）三条路都调同一个函数，避免各写一遍归一逻辑漂移。
  */
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { STAGE_ACTION_IDS } from "../shared/stage-bridge";
 
 export const MANIFEST_API_VERSION = 1;
 
@@ -14,6 +21,7 @@ export type PluginTier = (typeof PLUGIN_TIERS)[number];
 /** U 档允许注册的卡槽白名单（§4.2.4） */
 export const UI_SLOTS = [
   "theme.tokens",
+  /** 整屏主舞台视图（2026-11-21 做实）：U 档插件自带 iframe 文档，宿主经数据桥喂快照与事件 */
   "stage.view",
   "card.renderer",
   "avatar.driver",
@@ -22,7 +30,7 @@ export const UI_SLOTS = [
   "status.bar",
   "composer.action",
   /**
-   * 控制台主视图（整屏舞台）。与 `stage.view` 的区别：这里是**内置视图注册表**的入口，
+   * 全景台主视图（整屏舞台）。与 `stage.view` 的区别：这里是**内置视图注册表**的入口，
    * 插件只声明「我要占这个卡槽 + 用哪个内置视图」，组件来自 `renderer/console/registry.ts`，
    * 永不执行插件代码——第三方若声明本卡槽一律拒（见 INTERNAL_ONLY_SLOTS）。
    */
@@ -35,8 +43,15 @@ export type UiSlot = (typeof UI_SLOTS)[number];
 
 /** L1 插件权限声明（安装时必须逐项展示给用户，§4.2.2） */
 export interface PluginPermissions {
-  /** 允许读写的路径 glob；`$HOME` 前缀会展开到用户目录 */
+  /** 允许读的路径 glob；`$HOME` 前缀会展开到用户目录 */
   fs?: string[];
+  /**
+   * 允许写的路径 glob（显式声明；不写 = 只读）。
+   *
+   * 与 `fs` 分开：读权限不能顺手变成删除权限。清理类插件要删 `~/.lynn` 下的
+   * 产物，必须在这里单独申报（2026-11-20：只有 `fs` 时 clean 每个文件都删不掉）。
+   */
+  fsWrite?: string[];
   /** 允许出站的域名 */
   net?: string[];
   /** 是否允许启动子进程（第三方默认必须 false） */
@@ -182,6 +197,7 @@ export function checkManifest(raw: unknown): ManifestCheck {
     } else {
       const declared =
         Array.isArray(perms.fs) ||
+        Array.isArray(perms.fsWrite) ||
         Array.isArray(perms.net) ||
         typeof perms.proc === "boolean" ||
         Array.isArray(perms.secrets);
@@ -200,6 +216,11 @@ export function checkManifest(raw: unknown): ManifestCheck {
   if (isPlainObject(m.permissions) && Array.isArray(m.permissions.fs)) {
     for (const g of m.permissions.fs) {
       if (typeof g !== "string" || !g.trim()) fail("permissions.fs", "fs 白名单项必须是非空字符串 glob");
+    }
+  }
+  if (isPlainObject(m.permissions) && Array.isArray(m.permissions.fsWrite)) {
+    for (const g of m.permissions.fsWrite) {
+      if (typeof g !== "string" || !g.trim()) fail("permissions.fsWrite", "fsWrite 白名单项必须是非空字符串 glob");
     }
   }
 
@@ -276,6 +297,21 @@ export function checkManifest(raw: unknown): ManifestCheck {
         }
       }
     }
+    // 动作申报（2026-11-21 功能通道）：装的时候就把白名单卡死，与 L1 permissions 同一哲学——
+    // 逐项申报、安装时展示。运行时宿主只放行「已申报 ∧ 在注册表里」的动作，绝不通传。
+    if (contributes.actions !== undefined) {
+      if (tier !== "U") {
+        fail("contributes.actions", "只有 U 档能申报动作（L0/L1/L2 有各自的能力通道）");
+      } else if (!Array.isArray(contributes.actions)) {
+        fail("contributes.actions", "必须是字符串数组");
+      } else {
+        for (const a of contributes.actions) {
+          if (typeof a !== "string" || !STAGE_ACTION_IDS.includes(a)) {
+            fail("contributes.actions", `"${String(a)}" 不在已开放的动作注册表里（${STAGE_ACTION_IDS.join("、")}）`);
+          }
+        }
+      }
+    }
   }
 
   if (m.source === "self-authored" && typeof m.generatedBy !== "string") {
@@ -293,6 +329,56 @@ export function loadManifestOrThrow(raw: unknown): PluginManifest {
     throw new Error(`插件 manifest 校验失败 — ${detail}`);
   }
   return raw as unknown as PluginManifest;
+}
+
+/**
+ * 信任根归一（P0-#3，2026-11-22）：把 plugin.json 里自报的 official/marketplace 改写为 local。
+ *
+ * ## 为什么这是安全修复
+ *
+ * `source` 本来只是追溯标记（§4.11.6），但多处代码把 `source==="official"` 当**信任判定**：
+ * L1 默认启用、安全模式豁免、U 档可 sandbox:false、独占 stage.console 卡槽。
+ * 而导入路径此前只过 checkManifest、不剥离 source——任何第三方 zip 写一个 JSON 字段即提权。
+ * 事实核查：electron-builder.yml 不打包任何 plugins，**当前没有随应用分发的 official 插件**，
+ * 所以磁盘上任何自报 official 都不可信。
+ *
+ * ## 契约
+ *
+ *  - 只在 source 为 "official" / "marketplace" 时改写（marketplace 同样暗示尚不存在的分发渠道）；
+ *    local / self-authored / 缺省一律不动（self-authored 是风铃自研的追溯标记，必须保留）。
+ *  - **L0 档豁免（lead 设计裁定，2026-11-22）**：tier==="L0" 一律不归一。L0 是纯声明式数据
+ *    （主题/语言包/内置视图名），不执行代码；内置全景台视图 lynn.view.console 正是
+ *    L0+official+stage.console，INTERNAL_ONLY_SLOTS 守卫依赖 source=official——把 L0 也归一
+ *    会让真实用户的全景台消失（功能回归）。真正的提权路径是 L1 自启 / L2 外挂进程 /
+ *    U 的 sandbox:false，只归一这三档。残余边界（如实记录）：L0 自报 official 仍享有
+ *    安全模式豁免与内置卡槽占用，lead 判定无代码执行、风险可接受；将来要收紧须引入签名/白名单分发。
+ *  - 返回 true 仅当真的发生了改写；读不到 / 坏 JSON / 写失败 / L0 豁免都返回 false，绝不抛——
+ *    调用方（scan 等）对 L1/L2/U 在归一失败时仍按第三方处理，不信自报 official（fail-closed）。
+ *  - 调用方必须传**落点副本**（staging 或已装目录），不许传用户给的源目录。
+ *
+ * 将来引入签名/白名单分发时，信任判定应接在调用方（scan/import 的信任钩子），不是放宽本函数。
+ */
+export function normalizePluginSource(dir: string): boolean {
+  const file = path.join(dir, "plugin.json");
+  let raw: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf-8"));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
+    raw = parsed as Record<string, unknown>;
+  } catch {
+    return false; // 读不到 / 坏 JSON：不动它（scan 会另行报错）
+  }
+  // L0 豁免（lead 裁定）：纯声明式无代码，内置全景台视图依赖 L0+official+stage.console。
+  // 边界与原因详见头注；提权路径只在 L1/L2/U，那三档才归一。
+  if (raw.tier === "L0") return false;
+  if (raw.source !== "official" && raw.source !== "marketplace") return false;
+  raw.source = "local";
+  try {
+    fs.writeFileSync(file, JSON.stringify(raw, null, 2) + "\n", "utf-8");
+    return true;
+  } catch {
+    return false; // 写失败（只读目录等）：调用方仍按第三方处理，不信自报 official
+  }
 }
 
 /** 版本闸门：engines.kernel 语义化区间匹配（^1.2.0 / 1.4.x / 精确版本）。 */
@@ -318,5 +404,3 @@ export function satisfiesKernelRange(kernelVersion: string, range: string): bool
   return vMajor === rMajor && vMinor === rMinor && vPatch >= rP;
 }
 
-/** 防呆：避免未使用的导入告警（RpcMethod 保留给后续工具面扩展） */
-export type KernelRpcMethod = RpcMethod;
