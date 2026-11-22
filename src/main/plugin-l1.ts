@@ -7,6 +7,7 @@ import type { ToolSchema } from "./llm";
 import type { PluginManifest } from "./plugin-manifest";
 import { drainUtf8Lines, RpcLineBufferOverflowError } from "./rpc-lines";
 import { killProcessTree } from "./process-tree";
+import { compactMcpTool } from "./mcp";
 
 /**
  * L1 扩展运行时（§4.2.1 / §4.2.3；M0-05 / 实验 2；2026-11-13 审计 #3 加进程隔离）。
@@ -24,6 +25,19 @@ import { killProcessTree } from "./process-tree";
  * 信任模型如实说明：api 面只给 registerTool/log/state 目录——凭据、会话、任意 fs
  * 不在 api 上；但插件自身仍可 import node 内置模块，fs/net 逐项强制仍是声明而非
  * 沙箱（进程内 require 拦不住，这里不谎报）。
+ *
+ * F10（2026-11-22 架构审查）工具面稳定与有界——前缀缓存是硬约束：
+ *  - toolSchemas() 按工具全名稳定排序（与 plugin-mcp / plugin-commands 同纪律）。
+ *    旧实现按 loaded Map 插入序输出：启用/重载的先后会漂移工具面顺序，
+ *    顺序漂移 = 请求前缀变化 = 前缀缓存作废。
+ *  - description/parameters 复用 mcp.compactMcpTool 同款截断（400/240/8000 口径），
+ *    进程内与隔离进程两条路径在 activate 统一过闸——worker 返回的是插件作者写的
+ *    自由文本，此前无长度上限，是工具面里无界的部分。只压叙述不压结构，纯函数截断
+ *    保证同一份注册清单永远产出同一份工具面。
+ *  - 每插件工具数上限 L1_TOOLS_PER_PLUGIN_MAX：超限按全名序保留前 N 个（确定性子集），
+ *    超限如实记 lastErrors 并写进 activate 详情，不静默。MCP 侧目前只有长度闸、
+ *    没有条数闸——条数上限是 L1 侧自加的有界性，口径（保首个 + 如实报错）与 MCP
+ *    处理重名工具一致。
  */
 
 export interface L1ToolDef {
@@ -90,6 +104,11 @@ export const L1_TOOL_TIMEOUT_MS = 30_000;
 export const L1_WORKER_CALL_TIMEOUT_MS = 30_000;
 /** 隔离进程激活超时：jiti 冷编译一个 TS 入口最坏十几秒 */
 export const L1_ACTIVATE_TIMEOUT_MS = 20_000;
+/**
+ * 每插件工具数上限（F10）：工具面是每轮请求都要付的固定成本，单个插件不该刷屏。
+ * 超限按全名序保留前 N 个（确定性子集，前缀稳定），超限记 lastErrors，不静默。
+ */
+export const L1_TOOLS_PER_PLUGIN_MAX = 32;
 
 interface WorkerMsg {
   type: string;
@@ -278,7 +297,40 @@ export class L1Host {
         });
       }
     }
+    // F10：按全名稳定排序（与 plugin-mcp.scanPluginMcp / plugin-commands 同纪律）。
+    // loaded Map 的插入序随启用/重载先后漂移，直接输出等于把前缀缓存命中率打回原点。
+    out.sort((a, b) => a.function.name.localeCompare(b.function.name));
     return out;
+  }
+
+  /**
+   * F10：工具注册的统一有界闸（进程内 / 隔离进程两条路径共用，activate 收尾调用）。
+   *  1) 按全名排序后重建 Map：插入序 = 排序序，工具面不随启用/重载先后漂移；
+   *  2) 条数上限：超限按全名序保留前 N 个，被丢弃的如实记 lastErrors（不静默）；
+   *  3) 长度截断：复用 compactMcpTool（MCP 同款口径）——只压叙述不压结构，
+   *     纯函数保证同一份注册清单永远产出同一份工具面（前缀缓存稳定）。
+   * execute 钩子原样保留：截断只动描述，不动执行。
+   */
+  private boundedTools(id: string, tools: Map<string, L1ToolDef>): { tools: Map<string, L1ToolDef>; capped: boolean } {
+    const sorted = [...tools.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+    const capped = sorted.length > L1_TOOLS_PER_PLUGIN_MAX;
+    const kept = capped ? sorted.slice(0, L1_TOOLS_PER_PLUGIN_MAX) : sorted;
+    if (capped) {
+      const dropped = sorted.slice(L1_TOOLS_PER_PLUGIN_MAX).map(([full]) => full);
+      this.lastErrors.push(
+        `${id}: 注册了 ${sorted.length} 个工具，超过每插件上限 ${L1_TOOLS_PER_PLUGIN_MAX}；按全名序保留前 ${L1_TOOLS_PER_PLUGIN_MAX} 个，忽略：${dropped.join("、")}`,
+      );
+    }
+    const out = new Map<string, L1ToolDef>();
+    for (const [full, def] of kept) {
+      const c = compactMcpTool({ name: def.name, description: def.description, inputSchema: def.parameters });
+      out.set(full, {
+        ...def,
+        description: typeof c.description === "string" ? c.description : def.description,
+        parameters: (c.inputSchema ?? def.parameters) as Record<string, unknown>,
+      });
+    }
+    return { tools: out, capped };
   }
 
   has(fullName: string): boolean {
@@ -488,9 +540,11 @@ export class L1Host {
             },
           });
         }
-        this.loaded.set(id, { id, dir, manifest, tools, worker });
+        // F10：worker 返回的清单同样过有界闸（排序 + 条数上限 + 描述截断）
+        const bounded = this.boundedTools(id, tools);
+        this.loaded.set(id, { id, dir, manifest, tools: bounded.tools, worker });
         registered = true;
-        return { ok: true, detail: `已激活（隔离进程，${tools.size} 个工具：${[...tools.keys()].join("、") || "无"}）` };
+        return { ok: true, detail: `已激活（隔离进程，${bounded.tools.size} 个工具：${[...bounded.tools.keys()].join("、") || "无"}）${bounded.capped ? `；工具数超上限，仅保留前 ${L1_TOOLS_PER_PLUGIN_MAX} 个（详见诊断）` : ""}` };
       } catch (error) {
         worker.kill();
         throw error;
@@ -532,8 +586,10 @@ export class L1Host {
       throw new Error(`activate 失败：${err instanceof Error ? err.message : String(err)}`);
     }
 
-    this.loaded.set(id, { id, dir, manifest, tools, deactivateHook: typeof mod.deactivate === "function" ? (mod.deactivate as () => void) : undefined });
-    return { ok: true, detail: `已激活（${tools.size} 个工具：${[...tools.keys()].join("、") || "无"}）` };
+    // F10：进程内路径与 worker 路径同一道有界闸（排序 + 条数上限 + 描述截断）
+    const bounded = this.boundedTools(id, tools);
+    this.loaded.set(id, { id, dir, manifest, tools: bounded.tools, deactivateHook: typeof mod.deactivate === "function" ? (mod.deactivate as () => void) : undefined });
+    return { ok: true, detail: `已激活（${bounded.tools.size} 个工具：${[...bounded.tools.keys()].join("、") || "无"}）${bounded.capped ? `；工具数超上限，仅保留前 ${L1_TOOLS_PER_PLUGIN_MAX} 个（详见诊断）` : ""}` };
   }
 
   /** 停用 = 反注册 + 调模块钩子。即时生效，无残留（§4.2.3 两级语义的第①级） */

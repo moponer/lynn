@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { L1Host, l1ToolFullName } from "../dist/main/plugin-l1.js";
+import { L1Host, l1ToolFullName, L1_TOOLS_PER_PLUGIN_MAX } from "../dist/main/plugin-l1.js";
 import { PluginHost } from "../dist/main/plugin-host.js";
 import { checkManifest } from "../dist/main/plugin-manifest.js";
 
@@ -272,4 +272,153 @@ test("execute：同一插件并发闸=1，调用排队串行执行", async () =>
   ]);
   assert.equal(a, "max=1", "并发被串行化：任一时刻最多 1 个在跑");
   assert.equal(b, "max=1");
+});
+
+// ---------- F10：工具面稳定排序 + 有界（前缀缓存硬约束） ----------
+
+const multiManifest = (id, tools) => ({ ...diceManifest(id), contributes: { tools } });
+const multiEntry = (tools) => `export default function activate(api) {
+${tools.map((t) => `  api.registerTool({ name: ${JSON.stringify(t)}, description: "d", parameters: { type: "object", properties: {} }, execute: async () => "ok" });`).join("\n")}
+}`;
+
+test("F10：toolSchemas 按全名稳定排序——启用/重载先后不改变工具面顺序", async () => {
+  const root = tmpRoot();
+  writePlugin(root, "zeta", multiManifest("lynn.tool.zeta", ["mid", "tail"]), multiEntry(["mid", "tail"]));
+  writePlugin(root, "alpha", multiManifest("lynn.tool.alpha", ["head", "zen"]), multiEntry(["head", "zen"]));
+  const l1 = makeHost(root);
+  await l1.activate("lynn.tool.zeta"); // 启用顺序：zeta 在前（插入序 ≠ 排序序）
+  await l1.activate("lynn.tool.alpha");
+  const expected = ["lynn_tool_alpha_head", "lynn_tool_alpha_zen", "lynn_tool_zeta_mid", "lynn_tool_zeta_tail"];
+  assert.deepEqual(l1.toolSchemas().map((t) => t.function.name), expected, "工具面必须按全名排序，不按加载先后");
+
+  // 重载 zeta：它的插入序变成最后，工具面顺序仍不许变
+  await l1.requestReload("lynn.tool.zeta");
+  assert.deepEqual(l1.toolSchemas().map((t) => t.function.name), expected, "重载后顺序漂移 = 前缀缓存作废");
+  // 指纹与排序后的工具面一致
+  assert.equal(l1.fingerprint(), expected.join(","));
+});
+
+test("F10：超长描述/参数描述截断（MCP compactMcpTool 同款口径），结构不动、执行不受影响", async () => {
+  const root = tmpRoot();
+  const longDesc = "长".repeat(2000);
+  const longParam = "参".repeat(1000);
+  writePlugin(
+    root,
+    "big",
+    diceManifest("lynn.tool.big"),
+    `export default function activate(api) {
+    api.registerTool({
+      name: "roll",
+      description: ${JSON.stringify(longDesc)},
+      parameters: { type: "object", required: ["s"], properties: { s: { type: "string", description: ${JSON.stringify(longParam)} } } },
+      execute: async () => "ok",
+    });
+  }`,
+  );
+  const l1 = makeHost(root);
+  const r = await l1.activate("lynn.tool.big");
+  assert.equal(r.ok, true, r.detail);
+  const fn = l1.toolSchemas()[0].function;
+  assert.ok(fn.description.length <= 401, `工具描述应截到 400+省略号：${fn.description.length}`);
+  assert.ok(fn.description.endsWith("…"), "截断要有可见标记");
+  const p = fn.parameters.properties.s;
+  assert.ok(p.description.length <= 241, `参数描述应截到 240+省略号：${p.description.length}`);
+  assert.equal(p.type, "string", "结构不许压");
+  assert.equal(fn.parameters.type, "object");
+  assert.deepEqual(fn.parameters.required, ["s"]);
+  assert.equal(await l1.execute("lynn_tool_big_roll", {}), "ok", "截断只动描述，不动执行");
+});
+
+test("F10：单工具 schema 压完仍超 8000 字符 → 参数描述整体去掉，结构仍在", async () => {
+  const root = tmpRoot();
+  writePlugin(
+    root,
+    "huge",
+    diceManifest("lynn.tool.huge"),
+    `export default function activate(api) {
+    const properties = {};
+    for (let i = 0; i < 40; i++) properties["p" + i] = { type: "string", description: "x".repeat(240) };
+    api.registerTool({ name: "roll", description: "d", parameters: { type: "object", properties }, execute: async () => "ok" });
+  }`,
+  );
+  const l1 = makeHost(root);
+  const r = await l1.activate("lynn.tool.huge");
+  assert.equal(r.ok, true, r.detail);
+  const params = l1.toolSchemas()[0].function.parameters;
+  assert.ok(JSON.stringify(params).length <= 8000, "二级兜底后 schema 必须有界");
+  assert.equal(Object.keys(params.properties).length, 40, "属性一个不许少");
+  assert.equal(params.properties.p0.type, "string");
+  assert.equal(params.properties.p0.description, undefined, "超限时参数描述整体去掉");
+});
+
+test("F10：每插件工具数上限——按全名序保留前 N 个，超限如实记 lastErrors 不静默", async () => {
+  const root = tmpRoot();
+  const tools = Array.from({ length: L1_TOOLS_PER_PLUGIN_MAX + 8 }, (_, i) => "t" + String(i).padStart(2, "0"));
+  // 注册顺序刻意打乱：保留的子集必须按全名序确定，与注册先后无关
+  const shuffled = [...tools.slice(10), ...tools.slice(0, 10)];
+  writePlugin(
+    root,
+    "many",
+    multiManifest("lynn.tool.many", tools),
+    `export default function activate(api) {
+    for (const t of ${JSON.stringify(shuffled)}) {
+      api.registerTool({ name: t, description: "d", parameters: { type: "object", properties: {} }, execute: async () => "ok" });
+    }
+  }`,
+  );
+  const l1 = makeHost(root);
+  const r = await l1.activate("lynn.tool.many");
+  assert.equal(r.ok, true, r.detail);
+  assert.equal(l1.toolSchemas().length, L1_TOOLS_PER_PLUGIN_MAX);
+  assert.match(r.detail, /超上限/, "激活详情要如实说明超限");
+  assert.ok(
+    l1.lastErrors.some((e) => e.includes("lynn.tool.many") && e.includes(String(L1_TOOLS_PER_PLUGIN_MAX))),
+    `超限必须记 error：${JSON.stringify(l1.lastErrors)}`,
+  );
+  const names = l1.toolSchemas().map((t) => t.function.name);
+  assert.deepEqual(names, tools.slice(0, L1_TOOLS_PER_PLUGIN_MAX).map((t) => "lynn_tool_many_" + t), "确定性子集：全名序前 N 个");
+});
+
+test("F10：worker 返回的工具清单同样过截断与条数闸（假 spawn，不真起进程）", async () => {
+  const { EventEmitter } = await import("node:events");
+  const root = tmpRoot();
+  writePlugin(root, "w", diceManifest("lynn.tool.w"), "export default function activate() {}");
+  fs.writeFileSync(path.join(root, "fake-worker.mjs"), "// 测试替身：不会真被执行");
+  const workerTools = Array.from({ length: L1_TOOLS_PER_PLUGIN_MAX + 5 }, (_, i) => ({
+    name: "t" + String(i).padStart(2, "0"),
+    description: "y".repeat(2000),
+    parameters: { type: "object", properties: {} },
+  }));
+  const fakeSpawn = () => {
+    const stdout = new EventEmitter();
+    const stderr = new EventEmitter();
+    const stdin = new EventEmitter();
+    stdin.write = (line) => {
+      const msg = JSON.parse(line);
+      if (msg.type === "activate") {
+        setImmediate(() => stdout.emit("data", Buffer.from(JSON.stringify({ type: "activated", callId: msg.callId, tools: workerTools }) + "\n")));
+      }
+      return true;
+    };
+    return { stdout, stderr, stdin, pid: undefined, once: () => {}, kill: () => {} };
+  };
+  const l1 = new L1Host({
+    listEntries: () => [],
+    manifestOf: (id) =>
+      id === "lynn.tool.w"
+        ? { dir: path.join(root, "plugins", "w"), manifest: JSON.parse(fs.readFileSync(path.join(root, "plugins", "w", "plugin.json"), "utf-8")) }
+        : null,
+    kernelVersion: "0.0.1",
+    workerEntry: path.join(root, "fake-worker.mjs"),
+    spawnImpl: fakeSpawn,
+  });
+  const r = await l1.activate("lynn.tool.w");
+  assert.equal(r.ok, true, r.detail);
+  assert.match(r.detail, /隔离进程/);
+  const schemas = l1.toolSchemas();
+  assert.equal(schemas.length, L1_TOOLS_PER_PLUGIN_MAX, "worker 清单同样受条数上限");
+  assert.ok(schemas[0].function.description.length <= 401, "worker 描述同样截断");
+  assert.ok(schemas[0].function.description.endsWith("…"));
+  assert.ok(l1.lastErrors.some((e) => e.includes("lynn.tool.w") && e.includes("上限")), "超限如实记账");
+  l1.deactivate("lynn.tool.w");
 });
