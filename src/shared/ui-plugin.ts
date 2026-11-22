@@ -6,6 +6,7 @@
  *  - 第三方一律走 iframe sandbox（allow-scripts，不给 allow-same-origin），CSP 禁外联；
  *  - 卡槽名保持不变（M0 冻结承诺，§5）。
  */
+import { STAGE_ACTION_IDS } from "./stage-bridge";
 
 export const UI_SLOTS = [
   "theme.tokens",
@@ -16,7 +17,7 @@ export const UI_SLOTS = [
   "settings.section",
   "status.bar",
   "composer.action",
-  /** 控制台主视图：官方插件经内置注册表占用，组件在宿主里跑，不走 iframe */
+  /** 全景台主视图：官方插件经内置注册表占用，组件在宿主里跑，不走 iframe */
   "stage.console",
 ] as const;
 
@@ -34,7 +35,16 @@ export interface UiPluginManifest {
   version: string;
   slots: UiSlot[];
   /** 独立工作台入口；由主进程验证后下发。 */
-  workbench?: { title: string; icon: string; entry: string; sidebar: true; html: string };
+  workbench?: {
+    title: string;
+    icon: string;
+    entry: string;
+    sidebar: true;
+    /** 文档内容（兜底通道；渲染层优先用 url） */
+    html: string;
+    /** `lynn-plugin://<id>/<entry>`：避免 srcdoc 继承宿主 CSP（见 shared/plugin-url.ts） */
+    url?: string;
+  };
   source: UiPluginSource;
   /** 第三方必须为 true；官方受限组件可为 false */
   sandbox: boolean;
@@ -42,6 +52,8 @@ export interface UiPluginManifest {
   description?: string;
   /** 声明 stage.console 时的内置视图 id（registry.ts 里的键） */
   view?: string;
+  /** 申报的动作（stage-action 白名单；安装时展示给用户，与 L1 permissions 同一哲学） */
+  actions?: string[];
   /** 插件档位（L0 / L1 / L2 / U），设置面板与卡槽判定都要看 */
   tier?: string;
   /** 启用状态：L0/U 以主进程的启用集为准（_state.json 单一真相） */
@@ -98,6 +110,29 @@ export function checkUiPlugin(raw: unknown): UiPluginCheck {
     }
   }
 
+  // stage.view（2026-11-21 做实）：第三方 U 档的整屏舞台视图，插件自带 iframe 文档。
+  // 它没有"宿主内组件"形态——要宿主组件请走 stage.console + 内置注册表——
+  // 所以谁声明它都必须 sandbox=true，渲染层只走 iframe（StageFrame）。
+  if (slots.includes("stage.view") && m.sandbox !== true) {
+    issues.push("stage.view 以 iframe 呈现（插件自带文档），必须 sandbox=true");
+  }
+
+  // 动作申报（2026-11-21 功能通道）：U 档专属，逐项对注册表校验。
+  // 申报制不是装饰——运行时宿主只放行「已申报 ∧ 在注册表里」的动作。
+  if (m.actions !== undefined) {
+    if (m.tier !== "U") {
+      issues.push("contributes.actions 只有 U 档能申报（L0/L1/L2 有各自的能力通道）");
+    } else if (!Array.isArray(m.actions) || m.actions.some((a) => typeof a !== "string")) {
+      issues.push("contributes.actions 必须是字符串数组");
+    } else {
+      for (const a of m.actions as string[]) {
+        if (!STAGE_ACTION_IDS.includes(a)) {
+          issues.push(`contributes.actions："${a}" 不在已开放的动作注册表里（${STAGE_ACTION_IDS.join("、")}）`);
+        }
+      }
+    }
+  }
+
   if (m.workbench !== undefined) {
     if (m.tier !== "U" || m.sandbox !== true) issues.push("工作台只允许沙箱 U 插件");
     if (typeof m.workbench !== "object" || m.workbench === null ||
@@ -116,8 +151,8 @@ export function checkUiPlugin(raw: unknown): UiPluginCheck {
   return { ok: issues.length === 0, issues };
 }
 
-/** 某个卡槽上有哪些插件（保持声明顺序） */
-export function pluginsForSlot(list: UiPluginManifest[], slot: UiSlot): UiPluginManifest[] {
+/** 某个卡槽上有哪些插件（保持声明顺序）。泛型透传：磁盘插件带 html/url，别在这里擦掉 */
+export function pluginsForSlot<T extends UiPluginManifest>(list: T[], slot: UiSlot): T[] {
   return list.filter((p) => p.slots.includes(slot));
 }
 

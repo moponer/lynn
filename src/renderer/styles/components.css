@@ -49,6 +49,136 @@
   font-size:inherit;font-weight:var(--fw-body);text-decoration:none;cursor:pointer}
 .btn-link:hover{background:none;color:var(--blue-hover);text-decoration:underline;text-underline-offset:3px}
 
+/* ---------------- 主视图切换（任务台 / 全景台 / 插件整屏视图） ---------------- */
+/* 2026-11-21：从右下角浮动胶囊改成顶栏里的分段控件，档位改成动态列表——
+   desk 恒在，console 看官方卡槽，占 stage.view 的 U 插件按声明顺序跟在后面。
+   固定槽位 = 两套顶栏的品牌右侧；状态靠"选中档填充 + 加粗 + 蓝发丝环"表达，
+   不再是"当前视图 + 去另一视图"的单向入口。 */
+.stage-switch{
+  display:inline-flex;align-items:center;gap:var(--sp-1);flex:none;
+  padding:var(--sp-1);border-radius:var(--r-m);
+  background:var(--sheet);box-shadow:inset 0 0 0 1px var(--edge);
+  -webkit-app-region:no-drag;
+}
+.stage-switch button{
+  display:inline-flex;align-items:center;justify-content:center;
+  min-height:var(--h-row);padding:0 var(--sp-6);
+  border:0;border-radius:var(--r-s);
+  background:transparent;color:var(--ink-3);
+  font-family:var(--f-cjk);font-size:var(--fs-meta);font-weight:var(--fw-medium);
+  line-height:var(--lh-tight);white-space:nowrap;cursor:pointer;
+  transition:background-color var(--dur-fast) var(--ease-out),color var(--dur-fast) var(--ease-out),box-shadow var(--dur-fast) var(--ease-out);
+}
+.stage-switch button:hover{background:var(--hover-bg);color:var(--ink)}
+.stage-switch button:focus-visible{outline:var(--ring-w) solid var(--blue);outline-offset:var(--ring-off)}
+.stage-switch button.on,
+.stage-switch button[aria-pressed="true"]{
+  background:var(--blue-wash);color:var(--blue-text);font-weight:var(--fw-bold);
+  box-shadow:inset 0 0 0 1px var(--blue-line);
+}
+
+/* ---------------- stage.view 整屏舞台宿主（2026-11-21 契约升级） ---------------- */
+/* 占 stage.view 的 U 插件 iframe 铺满主舞台，与 .cs-shell 同一条高度尺
+   （流内 100%，不 fixed、不叠层——换视图 = 换掉主区那一个节点）。
+   画布由插件按 stage-init 下发的 --desk 自己涂：iframe 保持透明，宿主绝不替它打底，
+   否则插件想做透明叠层时会被宿主的底色挡住。 */
+.stage-frame{
+  position:relative;height:100%;min-height:0;display:flex;flex-direction:column;
+}
+/* 舞台窗框栏（2026-11-22）：UI 插件开发默认必备的标题栏——可拖动 + 窗口控制。
+   drag 区交给系统移动窗口；控件单独 no-drag，否则点不动。 */
+.stage-frame-bar{
+  flex:none;display:flex;align-items:center;gap:var(--sp-4);
+  height:var(--h-rail);padding:0 var(--sp-2) 0 var(--sp-5);
+  background:var(--desk-2);box-shadow:inset 0 -1px 0 var(--rule);
+  -webkit-app-region:drag;user-select:none;
+}
+.stage-frame-title{
+  flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:var(--fs-meta);color:var(--ink-2);letter-spacing:.04em;
+}
+.stage-frame-ctl{ display:flex;align-items:center;gap:var(--sp-2); -webkit-app-region:no-drag; }
+.stage-frame-exit{
+  padding:var(--sp-1) var(--sp-4);border:0;border-radius:var(--r-s);cursor:pointer;
+  background:transparent;color:var(--ink-3);font-family:var(--f-cjk);font-size:var(--fs-meta);
+  transition:background-color var(--dur-fast) var(--ease-out),color var(--dur-fast) var(--ease-out);
+}
+.stage-frame-exit:hover{ background:var(--ctl-bg-hover); color:var(--ink); }
+.stage-frame-exit:active{ background:var(--ctl-bg-active); }
+.stage-frame-exit:focus-visible{ outline:var(--ring-w) solid var(--blue); outline-offset:var(--ring-off); }
+.stage-frame>iframe{
+  display:block;width:100%;height:100%;border:0;background:transparent;
+  flex:1;min-height:0;
+}
+/* 宿主兜底切换器：常驻右下角，插件关不掉（模式入口双保险的"保"那一半）。
+   插件布局给右下角留空（约 220×32），契约文档有写。 */
+.stage-float{
+  position:absolute;right:var(--sp-4);bottom:var(--sp-4);z-index:var(--z-pop);
+  padding:var(--sp-1);border-radius:var(--r-m);
+  background:color-mix(in srgb, var(--sheet) 88%, transparent);
+  box-shadow:var(--sh-2);
+}
+.stage-float .stage-switch{
+  padding:0;background:transparent;box-shadow:none;
+}
+
+/* ---------------- 舞台骨架屏（切视图的冷启动帧） ---------------- */
+/* 2026-11-21：全景台第一次挂载要建一整棵新树 + 一张全尺寸 Canvas（球面离屏层），
+   那一帧是同步的。骨架屏只盖这一帧，形态与真实三栏一致，避免"点了没反应"。
+   颜色一律走 token：--desk 栏底、--sheet 卡片、--desk-3 灰块（.sk-block 自带）。 */
+.sk-stage{
+  position:absolute;inset:0;z-index:var(--z-sticky);
+  display:flex;flex-direction:column;
+  background:var(--desk);color:var(--ink);
+}
+.sk-stage-top{
+  flex:none;display:flex;align-items:center;gap:var(--sp-7);
+  height:var(--h-rail);padding:0 var(--sp-9);
+  background:var(--desk-2);box-shadow:inset 0 -1px 0 var(--rule);
+}
+.sk-stage-brand{width:96px;height:14px}
+.sk-stage-chip{width:64px;height:20px;border-radius:var(--r-s)}
+.sk-stage-cols{
+  flex:1;min-height:0;display:grid;gap:var(--sp-6);
+  grid-template-columns:308px minmax(0,1fr) 288px;
+  padding:var(--sp-6);
+}
+.sk-stage-cols.desk{grid-template-columns:276px minmax(0,1fr) 404px}
+.sk-stage-col{display:flex;flex-direction:column;gap:var(--sp-6);min-height:0}
+.sk-stage-card{
+  padding:var(--sp-7) var(--sp-8);border-radius:var(--r-l);
+  background:var(--sheet);box-shadow:var(--sh-card);
+  overflow:hidden;min-height:0;
+}
+.sk-stage-card.grow{flex:1}
+.sk-stage-full{grid-column:1 / -1}
+@media (max-width:1240px){
+  .sk-stage-cols{grid-template-columns:278px minmax(0,1fr) 258px}
+  .sk-stage-cols.desk{grid-template-columns:268px minmax(0,1fr) 320px}
+}
+@media (max-width:1000px){
+  .sk-stage-cols,.sk-stage-cols.desk{grid-template-columns:minmax(0,1fr)}
+  .sk-stage-cols>*:not(:first-child){display:none}
+}
+
+/* ---------------- 舞台叠放（keep-alive，2026-11-21） ---------------- */
+/* 显示过的内置舞台留在树上，切换只改"谁在最前"。
+   为什么用 visibility 而不是 display:none：全景台的 Canvas 一旦脱离布局，
+   clientWidth/Height 归零，切回来要重建整块球面离屏层 —— 那正是原来那一下卡顿。
+   visibility:hidden 的元素仍然占位、仍然可测量，恢复是零成本的。
+   隐藏层 pointer-events:none + inert 语义（aria-hidden），键盘也不会走进去。 */
+/* #root 是 height:100vh 的普通块（不是 flex），所以这里必须 height:100%，
+   写 flex:1 会让整块塌成内容高度 —— 舞台就只剩一条缝。 */
+.stage-stack{
+  position:relative;height:100%;min-height:0;display:flex;flex-direction:column;
+}
+.stage-pane{
+  position:absolute;inset:0;display:flex;flex-direction:column;min-height:0;
+}
+.stage-pane[data-hidden="1"]{
+  visibility:hidden;pointer-events:none;
+}
+
 /* ---------------- 2. 旧类名别名 ---------------- */
 .sf-btn{
   display:inline-flex;align-items:center;justify-content:center;gap:var(--sp-2);
@@ -90,8 +220,7 @@
 .icon-btn:hover{background:var(--hover-bg);color:var(--ink)}
 .icon-btn:focus-visible{outline:var(--ring-w) solid var(--blue);outline-offset:var(--ring-off)}
 .icon-btn:disabled{opacity:.45;cursor:not-allowed}
-.icon-btn-quiet{width:var(--h-row);height:var(--h-row);background:transparent;color:var(--ink-4)}
-.icon-btn-quiet:hover{background:var(--hover-bg);color:var(--ink-2)}
+
 
 .ask-btn{
   display:inline-flex;align-items:center;justify-content:center;gap:var(--sp-3);
@@ -250,6 +379,22 @@ input[type="checkbox"]:disabled,input[type="radio"]:disabled{opacity:.45;cursor:
 ::-webkit-scrollbar-thumb{background:var(--scroll-thumb);border-radius:var(--r-pill)}
 ::-webkit-scrollbar-thumb:hover,::-webkit-scrollbar-thumb:active{background:var(--scroll-thumb-hover)}
 ::-webkit-scrollbar-corner{background:transparent}
+
+/* ---------------- 8.5 骨架屏 ---------------- */
+.sk { display: flex; flex-direction: column; gap: var(--sp-5); padding: var(--sp-5) 0; }
+.sk-block {
+  display: block; height: 12px; border-radius: var(--r-xs);
+  background: var(--desk-3);
+  animation: sk-pulse 1.4s ease-in-out infinite;
+}
+.sk-short { width: 42%; }
+.sk-row { display: flex; align-items: center; gap: var(--sp-6); padding: var(--sp-4) 0; }
+.sk-ic { width: 24px; height: 24px; border-radius: var(--r-m); flex: none; }
+.sk-lines { flex: 1; display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+@keyframes sk-pulse { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .sk-block { animation: none; }
+}
 
 /* ---------------- 9. 可访问性 ---------------- */
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}

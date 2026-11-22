@@ -128,7 +128,6 @@ export const THEME_GEOMETRY_KEYS = [
 export const THEME_TOKEN_KEYS = [...SKIN_TOKEN_KEYS, ...THEME_GEOMETRY_KEYS] as const;
 
 export type SkinTokenKey = (typeof SKIN_TOKEN_KEYS)[number];
-export type ThemeTokenKey = (typeof THEME_TOKEN_KEYS)[number];
 
 export type SkinMotionKind = "none" | "ripple" | "wind" | "ink";
 

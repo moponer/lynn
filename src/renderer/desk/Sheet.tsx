@@ -10,8 +10,16 @@ import { RefMenu } from "./Menus";
 import { STAGE_KEYS, fmtTime } from "./model";
 import type { DeskDiff, DeskEvidence, DeskJob, OpenPreview } from "./model";
 import type { I18nKey } from "../../shared/i18n-strings";
-import type { FeedCard } from "../../shared/contract";
+import type { FeedCard, TurnState } from "../../shared/contract";
 import type { IconName } from "../components/Icon";
+
+/** 验收看板徽标（2026-11-20）：四态与内核 acceptanceView 一致 */
+const ACCEPT_KEY: Record<string, I18nKey> = {
+  pass: "accept.pass",
+  pending: "accept.pending",
+  blocked: "accept.blocked",
+  na: "accept.na",
+};
 
 /**
  * 「终止任务」（2026-11-15）：整群止损是重动作，不做"点一下就全停"——
@@ -69,6 +77,7 @@ export function Sheet({
   onPickProject,
   onRenameProject,
   onRefMenu,
+  turn,
 }: {
   job?: DeskJob;
   feed: FeedCard[];
@@ -108,6 +117,8 @@ export function Sheet({
   /** 本群是否已被「终止任务」停住（2026-11-15）：按钮换成状态，发一条消息恢复 */
   halted?: boolean;
   onHalt?: () => void;
+  /** 本轮回合状态：对话流底部据此显示「正在输入」（2026-11-22） */
+  turn?: TurnState;
 }) {
   // 打开工单先看「本会话对话」：用户要改口/调简报时，得先看见自己与风铃说了什么
   const [tab, setTab] = useState("channel");
@@ -203,8 +214,10 @@ export function Sheet({
               runningIds={running}
               onRefMenu={onRefMenu}
               onPreview={onPreview}
+              turn={turn}
               empty={
                 <>
+                  <Icon name="msg" size="lg" />
                   {t("sheet.feedEmpty")}
                   <span className="feed-examples">
                     <button type="button" onClick={() => onExample?.(t("sheet.exampleCsv"))}>
@@ -224,20 +237,13 @@ export function Sheet({
   }
 
   const evidence = job.evidence;
-  const overBudget = !!job.budget && job.budget.used > job.budget.total;
-  // 时间线只留有信息量的最近两条：session 是内部会话 ID；最后一条 transition 与上面的
-  // 「状态」重复；回报正文可能很长，压成一句摘要（全文仍在 hover title 与卷宗里）。
-  const timelineEvents = (job.timeline ?? [])
-    .filter((e) => e.kind !== "session")
-    .filter((e, i, arr) => !(e.kind === "transition" && i === arr.length - 1))
-    .slice(-2)
-    .reverse();
-  const timelineBrief = (e: { kind: string; text: string }) => {
-    const text = String(e.text ?? "");
-    return e.kind === "report" && text.length > 44 ? `${text.slice(0, 44)}…` : text;
-  };
-  // 工作区已经单独显示过一次：只读授权里与它重复的目录不再报一遍（同一路径两行是噪音）
-  const extraReadRoots = (job.readRoots ?? []).filter((d) => d !== job.workspaceRoot);
+  /**
+   * 2026-11-20 用户拍板：状态时间线、预算/往来计数那一块（原 .sheet-stats 折叠区）**整段移除**。
+   * 理由：那张单每一轮都在跑，"记录 阶段→完成 / 授权目录"这类过程行只增不减；
+   * 预算 0K/300K、往来计数 对话 90·往来 1·交付 0 又都是没有主语的裸数字。
+   * 现在标题行只留「第 N 轮 · 状态 · 时间」，进度交给下面的阶段脊（受理→归档），
+   * 工作区在输入台的芯片里看得见，交付物在页签上带计数 —— 不再有第二处重复。
+   */
   // 只收本单的卡：频道消息不该混进工单往来（原来 `|| !c.jobId` 把全局对话塞进每张单）
   const ownCards = feed.filter((c) => c.jobId === job.id);
   const jobCards = ownCards.length > 0 ? ownCards : (foreign?.cards ?? []);
@@ -276,76 +282,42 @@ export function Sheet({
           )}
         </div>
 
-        {/* 标题只当标题用：最多两行，完整原文放 title；正文不再被一段话霸屏 */}
-        <h1 className="sheet-title" title={job.title}>
-          {job.title}
-        </h1>
-
-        {/* 主信息：这张单走到第几轮、现在什么状态、最近发生了什么。优先于一切计数与预算。 */}
-        <div className="sheet-primary">
-          <div className="sp-head">
+        {/* 头部只剩两条（2026-11-20 用户拍板）：
+            眉标 → 标题（右侧跟状态）。
+            状态时间线 / 预算 / 往来计数 / 只读授权 / 项目条**整段移除**：
+            它们只增不减、都是没有主语的裸数字，占着首屏却没人读。
+            现在"走到哪一步"由下面的阶段脊（受理→归档）回答，
+            工作区在输入台的芯片里，交付物在页签上带计数，页码不再有第二份。 */}
+        <div className="sheet-head-row">
+          <h1 className="sheet-title" title={job.title}>
+            {job.title}
+          </h1>
+          {/* 状态只在这里说一次：轮次 + 阶段状态 + 状态时间；
+              本群已终止时先挂终止标（正文里那句"已停"是模型自己的话，不能当状态用） */}
+          <div className="sheet-meta">
+            {halted && (
+              <span className="halt-state" title={t("sheet.haltStateHint")}>
+                <Icon name="stop" size="sm" />
+                {t("sheet.halted")}
+              </span>
+            )}
             <span className="sp-round">第 {job.round ?? 1} 轮</span>
             <span className="sp-state">{job.statusLabel}</span>
+            {job.verdict && (
+              <span className={`sp-verdict ${job.verdict}`} title={job.blocker ?? ""}>
+                {t(ACCEPT_KEY[job.verdict] ?? "accept.pending")}
+              </span>
+            )}
+            {job.blockerStreak !== undefined && job.blockerStreak >= 2 && (
+              <span className="sp-verdict blocked" title={job.blocker ?? ""}>
+                {t("ledger.sameBlocker", { n: job.blockerStreak })}
+              </span>
+            )}
             <span className="sp-at mono">{job.at ? fmtTime(job.at) : ""}</span>
             {job.group === "archived" && <span className="sp-state">{t("sheet.archived")}</span>}
           </div>
-          {timelineEvents.length > 0 && (
-            <ol className="sp-timeline" aria-label={t("sheet.timelineLabel")}>
-              {timelineEvents.map((e, i) => (
-                <li key={`${e.kind}-${i}`} title={e.text}>
-                  <span className="sp-t mono">{fmtTime(e.at)}</span>
-                  <span className="sp-k">{TIMELINE_LABEL[e.kind] ?? e.kind}</span>
-                  <span className="sp-v">{timelineBrief(e)}</span>
-                </li>
-              ))}
-            </ol>
-          )}
         </div>
 
-        {/* 次级信息一律收进折叠区：预算明细（含超额）、工作区、只读授权、证据与往来计数。
-            页签仍可点，计数改在下面汇总，不再铺满标题区。 */}
-        <details className="sheet-stats">
-          <summary>
-            <span>{t("sheet.statsToggle")}</span>
-            {overBudget && <span className="sp-warn">{t("sheet.budgetOver")}</span>}
-          </summary>
-          <div className="sp-grid">
-            {job.budget && (
-              <div className="sp-cell">
-                <span className="sp-k">{t("sheet.budgetLabel")}</span>
-                <b className="mono">
-                  {job.budgetKind === "money"
-                    ? `¥${job.budget.used.toFixed(2)} / ¥${job.budget.total.toFixed(2)}`
-                    : `${job.budget.used}K / ${job.budget.total}K`}
-                </b>
-                {overBudget && <span className="sp-warn">{t("sheet.budgetOver")}</span>}
-              </div>
-            )}
-            {job.workspaceRoot && (
-              <div className="sp-cell" title={job.workspaceRoot}>
-                <span className="sp-k">{t("sheet.workspace")}</span>
-                <span className="mono">{job.workspaceRoot.split(/[\\/]/).filter(Boolean).pop()}</span>
-              </div>
-            )}
-            {extraReadRoots.length > 0 && (
-              <div className="sp-cell" title={extraReadRoots.join("\n")}>
-                <span className="sp-k">{t("sheet.readGrants")}</span>
-                <span className="mono">{extraReadRoots.join("、")}</span>
-              </div>
-            )}
-            <div className="sp-cell">
-              <span className="sp-k">{t("sheet.deliverables")}</span>
-              <span className="mono">{job.deliverables?.length ?? 0}</span>
-            </div>
-            <div className="sp-cell">
-              <span className="sp-k">{t("sheet.statsCounts")}</span>
-              <span className="mono">
-                {t("sheet.statsCountsValue", { channel: channel.length, feed: jobCards.length, evidence: evidence.length })}
-              </span>
-            </div>
-          </div>
-        </details>
-        <ProjectBar project={project} onPick={onPickProject} onRename={onRenameProject} />
       </div>
 
       {/* 阶段与页签合成一条"导航带"：两行并一行，标题区才不被挤成糊 */}
@@ -387,7 +359,7 @@ export function Sheet({
             ...(job.diff ? [{ k: "diff", labelKey: "sheet.tabDiff" as I18nKey, icon: "diff" as IconName }] : []),
             ...(job.artifact ? [{ k: "artifact", labelKey: "sheet.tabArtifact" as I18nKey, icon: "table" as IconName }] : []),
             // 交付物优先：有交付物或核对记录就出现，用户先看结果
-            ...(evidence.length > 0 || (job.deliverables?.length ?? 0) > 0
+            ...(evidence.length > 0 || (job.deliverables?.length ?? 0) > 0 || (job.guiEvidence?.length ?? 0) > 0
               ? [{ k: "evidence", labelKey: "sheet.tabEvidence" as I18nKey, icon: "list" as IconName }]
               : []),
           ].map((tabDef) => {
@@ -426,6 +398,7 @@ export function Sheet({
               runningIds={running}
               onRefMenu={onRefMenu}
               onPreview={onPreview}
+              turn={turn}
               empty={t("sheet.channelEmpty")}
             />
           </FeedScroller>
@@ -451,8 +424,9 @@ export function Sheet({
                 onAction={onFeedAction}
                 collapseHistory
                 runningIds={running}
-              onRefMenu={onRefMenu}
+                onRefMenu={onRefMenu}
                 onPreview={onPreview}
+                turn={turn}
                 empty={t("sheet.jobFeedEmpty")}
               />
             </>
@@ -464,7 +438,13 @@ export function Sheet({
             {tab === "diff" && job.diff && <DiffView diff={job.diff} />}
             {tab === "artifact" && job.artifact && <ArtifactView job={job} />}
             {tab === "evidence" && (
-              <EvidenceView taskId={job.id} evidence={evidence} deliverables={job.deliverables} onPreview={onPreview} />
+              <EvidenceView
+              taskId={job.id}
+              evidence={evidence}
+              deliverables={job.deliverables}
+              guiEvidence={job.guiEvidence}
+              onPreview={onPreview}
+            />
             )}
             {tab === "diff" && !job.diff && <div className="spine-empty">{t("sheet.evidenceEmpty")}</div>}
             {tab === "artifact" && !job.artifact && <div className="spine-empty">{t("sheet.evidenceEmpty")}</div>}
@@ -500,25 +480,51 @@ export function EvidenceView({
   taskId,
   evidence,
   deliverables,
+  guiEvidence,
   onPreview,
 }: {
   taskId: string;
   evidence: DeskEvidence[];
   /** 交付物（与证据分开：交付物是用户要带走的，证据是"我核对过"） */
   deliverables?: { path: string; ref: string; bytes?: number }[];
+  /** GUI 验收截图（工作区相对路径）：用户能直接点开看真实界面 */
+  guiEvidence?: string[];
   onPreview?: OpenPreview;
 }) {
   const t = useT();
   /** 右键菜单（2026-11-13）：证据与产物共用一个「文件」菜单（打开/定位/复制路径） */
   const [refMenu, setRefMenu] = useState<{ ref: string; label?: string; x: number; y: number } | null>(null);
   const list = deliverables ?? [];
-  if (evidence.length === 0 && list.length === 0) return <div className="spine-empty">{t("sheet.deliverablesEmpty")}</div>;
+  if (evidence.length === 0 && list.length === 0 && !(guiEvidence && guiEvidence.length > 0)) {
+    return <div className="spine-empty">{t("sheet.deliverablesEmpty")}</div>;
+  }
   // 卷宗内的 artifacts/ 可点开；只读根里的外部绝对路径不在证据目录内，不给假按钮
   const openable = (ref: string) => !!ref && !/^[a-zA-Z]:[\\/]/.test(ref) && !ref.startsWith("/");
   const size = (b?: number) =>
     !b ? "" : b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)}MB` : b >= 1024 ? `${Math.round(b / 1024)}KB` : `${b}B`;
   return (
     <div className="evidence-view">
+      {guiEvidence && guiEvidence.length > 0 && (
+        <>
+          <div className="ev-cap">
+            {t("sheet.guiEvidence")}
+            <span className="mono">{guiEvidence.length}</span>
+          </div>
+          <div className="ev-grid">
+            {guiEvidence.map((p) => (
+              <button
+                type="button"
+                key={p}
+                className="evr ok openable"
+                title={p}
+                onClick={() => onPreview?.(taskId, p)}
+              >
+                <span className="t">{p.split("/").pop()}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
       {list.length > 0 && (
         <>
           <div className="ev-cap">
@@ -728,8 +734,4 @@ export function ProjectBar({
 const CHANNEL_TAB = { k: "channel", labelKey: "sheet.tabChannel", icon: "term" as IconName } as const;
 const FEED_TAB = { k: "feed", labelKey: "sheet.tabFeed", icon: "bell" as IconName } as const;
 
-/** 卷宗事件类型 → 人话（详情区状态时间线；kind 由内核 taskCase 固定） */
-const TIMELINE_LABEL: Record<string, string> = {
-  created: "建单", assign: "派单", report: "回报", reject: "打回", approve: "验收",
-  transition: "状态", artifact: "产物", note: "记录", session: "会话",
-};
+

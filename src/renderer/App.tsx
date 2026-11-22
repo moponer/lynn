@@ -12,7 +12,7 @@ import { DELTA_FRAME_MIN_GAP_MS } from "../shared/stream";
 import { SettingsModal } from "./components/SettingsModal";
 import { Icon } from "./components/Icon";
 import { DeskView } from "./desk/Desk";
-import { useUiPlugins } from "./desk/ui-host";
+import { StageFrame, useUiPlugins } from "./desk/ui-host";
 import { pluginsForSlot } from "../shared/ui-plugin";
 import { consoleViewOf } from "./console/registry";
 import { deskFromSnapshot, type Desk } from "./desk/model";
@@ -30,14 +30,21 @@ import { ZH_STRINGS } from "../shared/i18n-strings";
 import { useVoicePlayer } from "./voice/useVoicePlayer";
 import { AskHost, askConfirm } from "./components/ConfirmCard";
 import { Wallpaper } from "./components/Wallpaper";
+import type { StageView, StageViewOption } from "./components/StageSwitch";
+import { StageSkeleton } from "./components/StageSkeleton";
+import { setVisibleStage } from "./components/stage-visibility";
+import { Freeze } from "./components/Freeze";
 
-/** 舞台视图选择（跨会话记住）：值台 = 原来的桌面，控制台 = stage.console 视图 */
+/** 舞台视图选择（跨会话记住）：任务台 / 全景台 / 占 stage.view 的插件 id（2026-11-21 契约升级） */
 const STAGE_KEY = "lynn.stage.view";
-type StageView = "desk" | "console";
 
+/**
+ * 本地记的只是视图 id：插件被禁用、卡槽变空时由下方解析回落到任务台，
+ * 不存在被本地旧选择卡在空视图里的情况（与 stage.console 同一条纪律）。
+ */
 function readStageView(): StageView {
   try {
-    return localStorage.getItem(STAGE_KEY) === "desk" ? "desk" : "console";
+    return localStorage.getItem(STAGE_KEY) || "console";
   } catch {
     return "console";
   }
@@ -77,7 +84,16 @@ function rpcResultError(res: { error?: string } | undefined, fallback: string): 
 
 /** 增量事件合并：同 id 的卡就地替换，不整表重拉 */
 function upsertCard(feed: FeedCard[], card: FeedCard): FeedCard[] {
-  const i = feed.findIndex((c) => c.id === card.id);
+  /**
+   * 跨群 id 碰撞保护（2026-11-22 三修，对齐 PI「每会话独立数据」原则）：
+   * 每个群的 cardSeq 都从 c-1 起，不同群的卡可能同 id。若 feed 里已有同 id 但
+   * **threadId 不同**的卡，那不是同一张卡——不能合并（否则旧群 c-1 的正文会盖掉新群 c-1）。
+   * 判据：两者 threadId 都有且不等 → 视为不同卡。
+   */
+  const sameCard = (c: FeedCard) =>
+    c.id === card.id &&
+    !(c.threadId && card.threadId && c.threadId !== card.threadId);
+  const i = feed.findIndex(sameCard);
   if (i < 0) {
     /**
      * 与内核同一条排序纪律（2026-11-16）：她的实时输出卡永远留在末尾，
@@ -102,13 +118,13 @@ function upsertCard(feed: FeedCard[], card: FeedCard): FeedCard[] {
    * 前端把卡挪了、内核快照又把它打回原位，用户看到卡片"跳一下又弹回去"。
    * 现在完全照内核的边界：只有卡在 live 之前、且不紧邻 live 时才挪到 live 前。
    */
-  const liveIdx = next.findIndex((c) => c.kind === "lynn" && c.streaming && c.id !== card.id);
+  const liveIdx = next.findIndex((c) => c.kind === "lynn" && c.streaming && !sameCard(c));
   if (liveIdx >= 0) {
-    const iNow = next.findIndex((c) => c.id === card.id);
+    const iNow = next.findIndex(sameCard);
     // 与内核一致：i < live 且不紧邻（i !== live-1）才挪
     if (iNow >= 0 && iNow < liveIdx && iNow !== liveIdx - 1) {
       next.splice(iNow, 1);
-      const l = next.findIndex((c) => c.kind === "lynn" && c.streaming && c.id !== card.id);
+      const l = next.findIndex((c) => c.kind === "lynn" && c.streaming && !sameCard(c));
       if (l >= 0) next.splice(l, 0, card);
       else next.push(card);
     }
@@ -149,13 +165,23 @@ export default function App() {
   /**
    * `stage.console` 卡槽：哪个插件占了它、用注册表里的哪个视图。
    * 启用状态来自主进程（_state.json），不在本地记「当前是不是大屏」——
-   * 禁用插件 → 卡槽空 → 自动回落值台，不存在被暗开关卡在空视图里的情况。
+   * 禁用插件 → 卡槽空 → 自动回落任务台，不存在被暗开关卡在空视图里的情况。
    */
   const { enabled: uiPlugins } = useUiPlugins();
   const consoleSlot = pluginsForSlot(uiPlugins, "stage.console")[0];
+  const consoleView = consoleSlot ? consoleViewOf(consoleSlot.view) : null;
   /**
-   * 值台 / 控制台二选一。选择记在本地（不是插件启停状态）：
-   * 插件被禁用 → 卡槽空 → 无论记的是什么都回落值台，不会卡在空视图里。
+   * `stage.view` 卡槽（2026-11-21 契约升级）：第三方 U 档整屏舞台视图。
+   * 插件自带 iframe 文档，与任务台/全景台并列进切换器；数据经 StageFrame 数据桥喂入，
+   * 插件拿不到通用 RPC。禁用即从列表消失，本地记的旧 id 自动回落。
+   */
+  const stageViewPlugins = useMemo(
+    () => pluginsForSlot(uiPlugins, "stage.view").filter((p) => p.url || p.html),
+    [uiPlugins],
+  );
+  /**
+   * 舞台视图选择。选择记在本地（不是插件启停状态）：
+   * 插件被禁用 → 视图列表里没有它 → 无论记的是什么都回落任务台，不会卡在空视图里。
    */
   const [stageView, setStageView] = useState<StageView>(readStageView);
   const chooseStage = useCallback((v: StageView) => {
@@ -166,7 +192,60 @@ export default function App() {
       /* 隐私模式下不记住也不影响本次切换 */
     }
   }, []);
-  const ConsoleHost = consoleSlot && stageView === "console" ? consoleViewOf(consoleSlot.view) : null;
+  const StagePluginHost = stageViewPlugins.find((p) => p.id === stageView) ?? null;
+  const ConsoleHost = stageView === "console" ? consoleView : null;
+  /** 顶栏切换器认"真正在呈现的视图"，而不是本地偏好（插件停用时偏好仍是旧 id） */
+  const activeStage: StageView = StagePluginHost
+    ? stageView
+    : ConsoleHost
+      ? "console"
+      : "desk";
+  /**
+   * 内置舞台 keep-alive（2026-11-21）。
+   *
+   * 病灶：每次切视图都整棵卸载再重建 —— 全景台要重画球面离屏层，任务台要把
+   * 最多 80 张往来重新过一遍 Markdown 解析。第一次切过去那一下最明显。
+   * 现在：**显示过的内置舞台留在树上**，切回来只是把 hidden 拿掉，同步显示。
+   *
+   * 为什么只对 desk / console 做：插件舞台是 iframe，留在后台等于让第三方文档继续跑。
+   * 隐藏的那一栏通过 components/stage-visibility 的外部仓库得知"我被藏起来了"，
+   * 画布停 rAF、时钟停跳、事件归约停听（隐藏视图零空转）。
+   *
+   * 骨架屏只在**第一次**挂载时出现：已经在树上的视图切回来是同步的，
+   * 再盖一层骨架反而闪（见 Skeleton.tsx 头注的同一套纪律）。
+   */
+  // 只挂当前真正呈现的那一个：启动时不替用户多渲染一整棵隐藏的树
+  const [mountedStages, setMountedStages] = useState<ReadonlySet<string>>(() => new Set([activeStage]));
+  /** 正在为哪个视图铺骨架屏（null = 没有在等） */
+  const [pendingStage, setPendingStage] = useState<StageView | null>(null);
+  useEffect(() => {
+    // 插件舞台是 iframe：切过去时内置舞台整块卸载（第三方文档不该留在后台跑），
+    // 所以挂载记录要一起清掉 —— 否则切回来时会以为"还在树上"，跳过骨架屏却要重建整棵树。
+    if (activeStage !== "desk" && activeStage !== "console") {
+      setMountedStages((prev) => (prev.size ? new Set() : prev));
+      return;
+    }
+    if (mountedStages.has(activeStage)) return;
+    // 双 rAF：先让骨架屏真的画到屏上（一帧交给合成器），再挂载那棵重树。
+    // 单帧不够 —— React 在同一帧里 setState 会把骨架屏和重树一起提交，用户看到的
+    // 仍然是"点了没反应"。
+    setPendingStage(activeStage);
+    let inner = 0;
+    const outer = window.requestAnimationFrame(() => {
+      inner = window.requestAnimationFrame(() => {
+        setMountedStages((prev) => new Set(prev).add(activeStage));
+        setPendingStage(null);
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(outer);
+      if (inner) window.cancelAnimationFrame(inner);
+    };
+  }, [activeStage, mountedStages]);
+  // 告诉所有舞台"现在谁在屏幕上"：外部仓库，穿得过 <Freeze>（隐藏层被冻住时 props 不再更新）
+  useEffect(() => {
+    setVisibleStage(activeStage);
+  }, [activeStage]);
   /**
    * 截图结果：只进输入框的「本轮随附」，不自动发送。
    * 记录所属会话（threadId）：截图只落进当时那个会话的输入台，切会话不带着走。
@@ -198,6 +277,15 @@ export default function App() {
   }, []);
   /** M3-08：界面语言字典（内置 ⊕ 语言包插件），lang 变化即重拉 */
   const [i18nStrings, setI18nStrings] = useState<Record<string, string>>(ZH_STRINGS);
+  /** 切换器的视图列表：desk 恒在，console 看官方卡槽，插件视图按声明顺序跟在后面 */
+  const stageViews: StageViewOption[] = useMemo(
+    () => [
+      { id: "desk", label: i18nStrings["app.desk"] },
+      ...(consoleView ? [{ id: "console", label: i18nStrings["app.console"] }] : []),
+      ...stageViewPlugins.map((p) => ({ id: p.id, label: p.name })),
+    ],
+    [consoleView, stageViewPlugins, i18nStrings],
+  );
   /** 版本握手：内核比界面旧（改了代码没重启）时给一条可见提示 + 一键重启 */
   const [staleBackend, setStaleBackend] = useState(false);
   const lang = snap?.prefs.lang ?? "zh";
@@ -304,7 +392,13 @@ export default function App() {
     const seq = ++refreshSeq.current;
     try {
       const next = await rpc("session.snapshot");
-      if (seq === refreshSeq.current) setSnap(next);
+      if (seq === refreshSeq.current) {
+        // 视图会话 id 以权威快照为准，且在**这里同步**更新，不等渲染后的 effect：
+        // 切群瞬间（如点「新群」）旧群那一轮可能还在收尾、继续发 card 事件；
+        // 若 viewId 还停在旧群，那些事件会被当成"本群"并进新群列表（串群，2026-11-21）。
+        threadIdRef.current = next.thread?.id ?? "";
+        setSnap(next);
+      }
     } catch (err) {
       if (seq === refreshSeq.current) setNotice(`读取会话失败：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -390,12 +484,32 @@ export default function App() {
     };
     // 增量事件：卡片 upsert / 流式补字 / 回合状态；只有完成与错误才拉权威快照
     const off = window.lynn.onEvent((ev: KernelEvent) => {
+      /**
+       * 按群过滤（2026-11-20）：A 群在跑时用户可能正看着新开的 B 群。
+       * 以前事件不带群 id，A 的流式正文与卡片被直接 upsert 进 B 的列表——
+       * 这就是「新建的群出现了执行任务那个群的消息」。别群的事件只触发一次合并刷新
+       * （更新未读/在跑状态），绝不写当前会话的 feed。
+       */
+      const viewId = threadIdRef.current;
+      /**
+       * 严格归属（2026-11-22 二修）：只有「事件 threadId 与当前视图 id **都非空且相等**」
+       * 才写本群 feed。以前 foreign 在 viewId 或 tid 为空时一律放行（视为本群），
+       * 一旦切群瞬间 viewId 还没更新、或某事件带了空 threadId，旧群的卡就会 upsert 进新群。
+       * 现在：空则保守——不写 feed，只触发一次合并刷新（快照会带回正确归属）。
+       */
+      const ownCurrent = (tid?: string) =>
+        Boolean(tid) && Boolean(viewId) && tid === viewId;
       if (ev.type === "card") {
+        if (!ownCurrent(ev.threadId)) {
+          refreshSoon();
+          return;
+        }
         clearPendingDelta();
         setSnap((s) => (s ? { ...s, feed: upsertCard(s.feed, ev.card) } : s));
         return;
       }
       if (ev.type === "delta" && ev.cardId) {
+        if (!ownCurrent(ev.threadId)) return;
         pendingDelta.current = { id: ev.cardId, text: ev.text, thinking: ev.thinking };
         if (deltaTimer.current === null) {
           deltaTimer.current = window.setTimeout(() => {
@@ -425,6 +539,11 @@ export default function App() {
         return;
       }
       if (ev.type === "turn") {
+        if (!ownCurrent(ev.threadId)) {
+          // 别群的回合推进（或归属不明）：只刷新"谁在跑"的提示，本群输入台保持自己的状态
+          refreshSoon();
+          return;
+        }
         setSnap((s) => (s ? { ...s, turn: ev.turn } : s));
         return;
       }
@@ -447,9 +566,11 @@ export default function App() {
         return;
       }
       if (ev.type === "done" || ev.type === "error") {
-        // 终态一律以权威快照为准，且 refresh 有序号保护，旧响应不会覆盖新状态
+        // 终态一律以权威快照为准，且 refresh 有序号保护，旧响应不会覆盖新状态。
+        // 别群的终态只做合并刷新：整页重拉会让用户正在看的群抖一次。
         clearPendingDelta();
-        void refresh();
+        if (!ownCurrent(ev.threadId)) refreshSoon();
+        else void refresh();
         return;
       }
       refreshSoon();
@@ -490,7 +611,7 @@ export default function App() {
     threadIdRef.current = desk?.thread.id ?? "";
   }, [desk?.thread.id]);
 
-  /** 启动页 → 值台的交接：快照就绪后让进度补满并淡出，再切主界面（不是直接闪过去） */
+  /** 启动页 → 任务台的交接：快照就绪后让进度补满并淡出，再切主界面（不是直接闪过去） */
   const [bootDone, setBootDone] = useState(false);
   useEffect(() => {
     if (!desk || !snap) return;
@@ -545,14 +666,26 @@ export default function App() {
           ? shotAtStart.shot.id
           : null;
       try {
-        const r = await rpc("feed.send", { text, mode, ...(attachments ? { attachments } : {}) });
+        const r = await rpc("feed.send", {
+          text,
+          mode,
+          // 认群（2026-11-20）：把输入台所在群一起带上，避免切群与发送之间的竞态把消息送错群
+          ...(threadIdRef.current ? { threadId: threadIdRef.current } : {}),
+          ...(attachments ? { attachments } : {}),
+        });
         const resError = (r as { error?: string } | undefined)?.error;
-        if (resError) {
-          const msg = rpcErrorText(new Error(resError), "发送失败");
+        if (resError || r.ok === false) {
+          const msg = rpcErrorText(new Error(resError ?? "发送失败"), "发送失败");
           setNotice(msg);
           return msg;
         }
-        if (r.queued) setNotice(`已排队（${text.slice(0, 20)}${text.length > 20 ? "…" : ""}）`);
+        if (r.queued) {
+          setNotice(
+            (r as { deferred?: boolean }).deferred
+              ? `另一个群正在执行，这条已排进本群（排队中，轮到本群就会发）`
+              : `已排队（${text.slice(0, 20)}${text.length > 20 ? "…" : ""}）`,
+          );
+        }
         if (sentShotId) {
           setCaptureShot((cur) => (cur && cur.shot.id === sentShotId ? null : cur));
         }
@@ -601,8 +734,10 @@ export default function App() {
   }, [refresh]);
 
   const onQueue = useCallback(
-    async (action: "clear" | "remove", id?: string) => {
-      await rpc("session.queue", { action, id });
+    async (action: "clear" | "remove" | "update" | "now", id?: string, text?: string) => {
+      setNotice(null);
+      const r = await rpc("session.queue", { action, id, text });
+      if (r.ok === false && r.error) setNotice(r.error);
       await refresh();
     },
     [refresh],
@@ -615,7 +750,17 @@ export default function App() {
   const onNew = useCallback(async () => {
     setNotice(null);
     try {
-      await rpc("session.new", {});
+      const r = await rpc("session.new", {});
+      // 立刻把本地视图切成"新群 + 空列表"，再拉权威快照：
+      // 这样点「新群」的瞬间不可能还显示旧群的记录（旧版实测会整屏显示旧群全部记录，重启才消失）。
+      const newId = r?.threadId;
+      if (newId) {
+        threadIdRef.current = newId;
+        // 标题走 i18n（与顶栏「新群」同一个 key）：数据层不写文案，渲染处也不写
+        setSnap((s) =>
+          s ? { ...s, feed: [], thread: { ...s.thread, id: newId, title: i18nStrings["top.newThread"] } } : s,
+        );
+      }
       await refresh();
     } catch (err) {
       setNotice(`新对话失败：${err instanceof Error ? err.message : String(err)}`);
@@ -656,6 +801,24 @@ export default function App() {
     [refresh],
   );
 
+  /** 使用设置里的默认工作区（工作区菜单的第三项）：不设过就如实说，不猜 home 路径 */
+  const onUseDefaultWorkspace = useCallback(async () => {
+    setNotice(null);
+    try {
+      const prefs = await rpc("workspace.prefs");
+      const def = prefs.defaultWorkspace;
+      if (!def) {
+        setNotice("还没有设置默认工作区：在「我的风铃 → 数据 → 工作区」里选一个。");
+        return;
+      }
+      const r = await rpc("project.setRoot", { root: def });
+      if (!r.ok) setNotice(r.error ?? "切换默认工作区失败");
+      await refresh();
+    } catch (err) {
+      setNotice(rpcErrorText(err, "切换默认工作区失败"));
+    }
+  }, [refresh]);
+
   /** 这次不用工作区：主根清空，任务产出落卷宗沙箱 */
   const onClearWorkspace = useCallback(async () => {
     setNotice(null);
@@ -668,7 +831,7 @@ export default function App() {
     }
   }, [refresh]);
 
-  /** 控制台 `cd`：空 = 选目录；- = 回默认；--none = 不用工作区；其它按路径（相对基于当前根） */
+  /** 全景台 `cd`：空 = 选目录；- = 回默认；--none = 不用工作区；其它按路径（相对基于当前根） */
   const onCd = useCallback(
     async (arg: string): Promise<string> => {
       const a = arg.trim();
@@ -1035,7 +1198,7 @@ export default function App() {
       <AskHost />
       {/* 右下角提示堆叠（2026-11-16）：版本提示与错误条同时出现时按列排、按内容各自长高，
           不再靠两条各自写死 bottom 错开（错误文案换行变高就会压到上一条）。
-          两条都复用 stale-bar 骨相；err-bar 把图标换成红线色——铜色读作"提示"，出事要一眼看出来。 */}
+          两条都复用 stale-bar 骨相；err-bar 把图标换成红线色——浅绿色读作"提示"，出事要一眼看出来。 */}
       {(staleBackend || notice) && (
         <div className="toast-stack">
           {staleBackend && (
@@ -1061,8 +1224,8 @@ export default function App() {
               </button>
             </div>
           )}
-          {/* 全局错误条：发送/裁决等失败必须值台、审查台、控制台都看得见——
-              此前只挂在值台输入框下面，审查台与控制台里失败等于静默。 */}
+          {/* 全局错误条：发送/裁决等失败必须任务台、审查台、全景台都看得见——
+              此前只挂在任务台输入框下面，审查台与全景台里失败等于静默。 */}
           {notice && (
             <div className="stale-bar err-bar" role="alert">
               <Icon name="warn" size="sm" />
@@ -1079,205 +1242,248 @@ export default function App() {
           )}
         </div>
       )}
-      {ConsoleHost ? (
-        <ConsoleHost
+      {StagePluginHost ? (
+        /* stage.view 插件视图（2026-11-21）：整屏 iframe + 数据桥，数据与任务台同源；
+           stage-exit 由宿主兑现，右下角常驻宿主兜底切换器——插件再不合规也困不住人 */
+        <StageFrame
+          plugin={StagePluginHost}
           desk={desk}
-          permission={snap.permission}
-          configured={snap.model.configured}
           onExit={() => chooseStage("desk")}
-          onSend={(t) => void onSend(t, "queue")}
-          onCd={onCd}
-          onAbort={() => void onAbort()}
-          onHalt={() => void onHalt()}
-          onPermission={(m) => void onPermission(m)}
-          onOpenSettings={() => {
-            setSettingsTab(undefined);
-            setSettingsOpen(true);
-          }}
-          onDecisionResolve={(id, a, t, always) => void onDecisionResolve(id, a, t, always)}
-          onDecision={(taskId, action, reason) => void onDecision(taskId, action, reason)}
-          onCancelTask={(taskId) => {
-            void rpc("task.cancel", { taskId }).then(async (r) => {
-              if (!r.ok) setNotice(rpcResultError(r, "停不下来"));
-              await refresh();
-            });
-          }}
-          onDismissTask={(taskId) => {
-            void rpc("task.dismiss", { taskId }).then(async (r) => {
-              if (!r.ok) setNotice(rpcResultError(r, "取消失败"));
-              await refresh();
-            });
-          }}
-          onRemoveTask={(taskId) => {
-            setNotice(null);
-            void rpc("task.remove", { taskId })
-              .then(async (r) => {
-                if (!r.ok) setNotice(rpcResultError(r, "删除失败"));
-                else if (r.kept?.length) setNotice(`已删工单与卷宗；${r.kept.join("、")} 里的文件没动。`);
-                await refresh();
-              })
-              .catch((err) => setNotice(rpcErrorText(err, "删除失败")));
-          }}
-          onGrantRead={onGrantRead}
-          onReopenTask={(taskId) => {
-            setNotice(null);
-            void rpc("task.decide", { taskId, action: "reopen" })
-              .then(async (r) => {
-                if (!r.ok) setNotice(rpcResultError(r, "重开失败"));
-                await refresh();
-              })
-              .catch((err) => setNotice(rpcErrorText(err, "重开失败")));
-          }}
-          onPurgeOrphans={() => {
-            setNotice(null);
-            void rpc("task.purgeOrphans")
-              .then(async (r) => {
-                setNotice(
-                  `清掉 ${r.removed} 张无主单${r.kept ? `，${r.kept} 张目录被占用没删掉` : ""}。`,
-                );
-                await refresh();
-              })
-              .catch((err) => setNotice(rpcErrorText(err, "清理失败")));
-          }}
+          stageViews={stageViews}
+          onStage={chooseStage}
         />
       ) : (
-      <DeskView
-        desk={desk}
-        permission={snap.permission}
-        configured={snap.model.configured}
-        ambient={ambient}
-        ambientMode={ambientMode}
-        onPermission={(m) => void onPermission(m)}
-        onSend={(t, mode, att) => onSend(t, mode, att)}
-        onFileSearch={(q) => rpc("files.search", { q }).then((r) => r.files)}
-        onAbort={() => void onAbort()}
-        onQueue={(a, id) => void onQueue(a, id)}
-        onDecision={(id, a, reason) => onDecision(id, a, reason)}
-        onDecisionResolve={(id, a, text) => void onDecisionResolve(id, a, text)}
-        onFeedAction={onFeedAction}
-        onHalt={() => void onHalt()}
-        onOpenSettings={() => {
-          setSettingsTab(undefined);
-          setSettingsOpen(true);
-        }}
-        onManageTeam={() => {
-          setSettingsTab("team");
-          setSettingsOpen(true);
-        }}
-        onOpenCapability={() => {
-          setSettingsTab("plugins");
-          setSettingsOpen(true);
-        }}
-        onPickProject={() => void onPickProject()}
-        onTrustProject={(trusted) => void onTrustProject(trusted)}
-        onRenameProject={(name) => void onRenameProject(name)}
-        onClearWorkspace={() => void onClearWorkspace()}
-        onAddReadRoots={() => void onAddReadRoots()}
-        onRemoveReadRoot={(p) => void onRemoveReadRoot(p)}
-        onSnapshotProject={(id) => void onSnapshotProject(id)}
-        onExportTask={(id) => void onExportTask(id)}
-        onOpenDeliverable={(id, ref) => void onOpenDeliverable(id, ref)}
-        onRevealDeliverable={(id, ref) => void onRevealDeliverable(id, ref)}
-        onRemoveDeliverable={(id, ref, del) => void onRemoveDeliverable(id, ref, del)}
-        onStandby={() => setStandby(true)}
-        onNew={() => void onNew()}
-        onUndo={() => void onUndo()}
-        onThread={(id) => {
-          setNotice(null);
-          void rpc("thread.switch", { id }).then(() => refresh());
-        }}
-        onThreadNew={() => void onNew()}
-        onThreadSearch={(q) => rpc("thread.search", { q }).then((r) => r.results)}
-        onThreadRename={(id, title) => {
-          setNotice(null);
-          void rpc("thread.rename", { id, title })
-            .then(() => refresh())
-            .catch((err) => setNotice(`会话改名失败：${err instanceof Error ? err.message : String(err)}`));
-        }}
-        onThreadPin={(id, pinned) => {
-          setNotice(null);
-          void rpc("thread.pin", { id, pinned })
-            .then(() => refresh())
-            .catch((err) => setNotice(`置顶失败：${err instanceof Error ? err.message : String(err)}`));
-        }}
-        onAnnounce={(text) => {
-          setNotice(null);
-          const id = desk.thread.id;
-          void rpc("thread.announcement", { id, text })
-            .then(() => refresh())
-            .catch((err) => setNotice(`群公告没存上：${err instanceof Error ? err.message : String(err)}`));
-        }}
-        onThreadRemove={(id) => {
-          setNotice(null);
-          void rpc("thread.remove", { id })
-            .then((r) => {
-              // 会话=任务容器：删会话会连带清掉它名下的工单，清了几张必须说出来，
-              // 否则用户只会发现"工单自己消失了"，比留着更让人不安
-              const n = r.removedTasks ?? 0;
-              const kept = r.keptTasks ?? 0;
-              if (n || kept) {
-                setNotice(
-                  `已删会话，连带清掉 ${n} 张工单${kept ? `（还有 ${kept} 张目录被占用，留在台账里）` : ""}。`,
-                );
-              } else if (r.threadsLeft === 0) {
-                setNotice("会话都删光了。说一句话就会顺手再开一条。");
-              }
-              return refresh();
-            })
-            .catch((err) => setNotice(`删除会话失败：${err instanceof Error ? err.message : String(err)}`));
-        }}
-        onTaskFeed={(taskId) => rpc("task.feed", { taskId })}
-        onCancelTask={(taskId) => {
-          void rpc("task.cancel", { taskId }).then(async (r) => {
-            if (!r.ok) setNotice(rpcResultError(r, "停不下来"));
-            await refresh();
-          });
-        }}
-        onDismissTask={(taskId) => {
-          setNotice(null);
-          void rpc("task.dismiss", { taskId })
-            .then(async (r) => {
-              if (!r.ok) setNotice(rpcResultError(r, "取消失败"));
-              await refresh();
-            })
-            .catch((err) => setNotice(rpcErrorText(err, "取消失败")));
-        }}
-        onRemoveTask={(taskId) => {
-          setNotice(null);
-          void rpc("task.remove", { taskId })
-            .then(async (r) => {
-              if (!r.ok) setNotice(rpcResultError(r, "删除失败"));
-              else if (r.kept?.length) setNotice(`已删工单与卷宗；${r.kept.join("、")} 里的文件没动。`);
-              await refresh();
-            })
-            .catch((err) => setNotice(rpcErrorText(err, "删除失败")));
-        }}
-        onGrantRead={onGrantRead}
-        onRevokeRead={(taskId) => {
-          setNotice(null);
-          void rpc("task.revokeRead", { taskId })
-            .then(async (r) => {
-              if (!r.ok) setNotice(rpcResultError(r, "撤销失败"));
-              await refresh();
-            })
-            .catch((err) => setNotice(rpcErrorText(err, "撤销失败")));
-        }}
-        onCreateTeam={(name) => {
-          void rpc("team.create", { name }).then(async (r) => {
-            if (!r.ok) setNotice(`建团队失败：${r.error ?? "未知原因"}`);
-            await refresh();
-          });
-        }}
-        captureShot={captureShot && captureShot.threadId === desk.thread.id ? captureShot.shot : null}
-      />
-      )}
-      {/* 有控制台可用、但当前不在控制台时才给入口（插件停用 → 卡槽空 → 入口一并消失） */}
-      {consoleSlot && !ConsoleHost && !settingsOpen && (
-        <div className="cs-viewswitch" role="group" aria-label={i18nStrings["app.viewSwitch"]}>
-          <span className="cs-vs-cur">{i18nStrings["app.desk"]}</span>
-          <button type="button" onClick={() => chooseStage("console")} title={i18nStrings["app.toConsole"]}>
-            {i18nStrings["app.console"]} <span aria-hidden="true">›</span>
-          </button>
+        /* 内置舞台叠放（2026-11-21 keep-alive）：显示过的视图留在树上，切换只是把
+           当前那一层抬到最前（见 .stage-pane）。隐藏层 visibility:hidden 而不是
+           display:none —— 后者会让画布尺寸归零，切回来又要重建一次球面离屏层。 */
+        <div className="stage-stack">
+          {/* 冷启动骨架屏（2026-11-21）：只盖"第一次挂载"那两帧。已经在树上的视图
+              切回来是同步的，再盖一层反而闪（与 Skeleton.tsx 同一条纪律）。
+              首次切到任务台同样要建树（最多 80 张往来 + Markdown），所以它也盖。 */}
+          {pendingStage && (
+            <StageSkeleton kind={pendingStage === "console" ? "console" : pendingStage === "desk" ? "desk" : "plugin"} />
+          )}
+          {ConsoleHost && (
+            <div
+              className="stage-pane"
+              data-hidden={activeStage !== "console" ? "1" : undefined}
+              aria-hidden={activeStage !== "console" || undefined}
+            >
+              <Freeze frozen={activeStage !== "console"}>
+                <ConsoleHost
+                  desk={desk}
+                  permission={snap.permission}
+                  configured={snap.model.configured}
+                  stageViews={stageViews}
+                  onStage={chooseStage}
+                  onExit={() => chooseStage("desk")}
+                  onSend={(t) => void onSend(t, "queue")}
+                  onCd={onCd}
+                  onAbort={() => void onAbort()}
+                  onHalt={() => void onHalt()}
+                  onPermission={(m) => void onPermission(m)}
+                  onOpenSettings={() => {
+                    setSettingsTab(undefined);
+                    setSettingsOpen(true);
+                  }}
+                  onDecisionResolve={(id, a, t, always) => void onDecisionResolve(id, a, t, always)}
+                  onDecision={(taskId, action, reason) => void onDecision(taskId, action, reason)}
+                  onCancelTask={(taskId) => {
+                    void rpc("task.cancel", { taskId }).then(async (r) => {
+                      if (!r.ok) setNotice(rpcResultError(r, "停不下来"));
+                      await refresh();
+                    });
+                  }}
+                  onDismissTask={(taskId) => {
+                    void rpc("task.dismiss", { taskId }).then(async (r) => {
+                      if (!r.ok) setNotice(rpcResultError(r, "取消失败"));
+                      await refresh();
+                    });
+                  }}
+                  onRemoveTask={(taskId) => {
+                    setNotice(null);
+                    void rpc("task.remove", { taskId })
+                      .then(async (r) => {
+                        if (!r.ok) setNotice(rpcResultError(r, "删除失败"));
+                        else if (r.kept?.length) setNotice(`已删工单与卷宗；${r.kept.join("、")} 里的文件没动。`);
+                        await refresh();
+                      })
+                      .catch((err) => setNotice(rpcErrorText(err, "删除失败")));
+                  }}
+                  onGrantRead={onGrantRead}
+                  onReopenTask={(taskId) => {
+                    setNotice(null);
+                    void rpc("task.decide", { taskId, action: "reopen" })
+                      .then(async (r) => {
+                        if (!r.ok) setNotice(rpcResultError(r, "重开失败"));
+                        await refresh();
+                      })
+                      .catch((err) => setNotice(rpcErrorText(err, "重开失败")));
+                  }}
+                  onPurgeOrphans={() => {
+                    setNotice(null);
+                    void rpc("task.purgeOrphans")
+                      .then(async (r) => {
+                        setNotice(
+                          `清掉 ${r.removed} 张无主单${r.kept ? `，${r.kept} 张目录被占用没删掉` : ""}。`,
+                        );
+                        await refresh();
+                      })
+                      .catch((err) => setNotice(rpcErrorText(err, "清理失败")));
+                  }}
+                />
+              </Freeze>
+            </div>
+          )}
+          {mountedStages.has("desk") && (
+            <div
+              className="stage-pane"
+              data-hidden={activeStage !== "desk" ? "1" : undefined}
+              aria-hidden={activeStage !== "desk" || undefined}
+            >
+              <Freeze frozen={activeStage !== "desk"}>
+                <DeskView
+                desk={desk}
+                permission={snap.permission}
+                configured={snap.model.configured}
+                ambient={ambient}
+                ambientMode={ambientMode}
+                onPermission={(m) => void onPermission(m)}
+                onSend={(t, mode, att) => onSend(t, mode, att)}
+                onFileSearch={(q) => rpc("files.search", { q }).then((r) => r.files)}
+                onAbort={() => void onAbort()}
+                onQueue={(a, id, text) => void onQueue(a, id, text)}
+                onDecision={(id, a, reason) => onDecision(id, a, reason)}
+                onDecisionResolve={(id, a, text) => void onDecisionResolve(id, a, text)}
+                onFeedAction={onFeedAction}
+                onHalt={() => void onHalt()}
+                onOpenSettings={() => {
+                  setSettingsTab(undefined);
+                  setSettingsOpen(true);
+                }}
+                onManageTeam={() => {
+                  setSettingsTab("team");
+                  setSettingsOpen(true);
+                }}
+                onOpenCapability={() => {
+                  setSettingsTab("plugins");
+                  setSettingsOpen(true);
+                }}
+                onPickProject={() => void onPickProject()}
+                onTrustProject={(trusted) => void onTrustProject(trusted)}
+                onRenameProject={(name) => void onRenameProject(name)}
+                onClearWorkspace={() => void onClearWorkspace()}
+                onUseDefaultWorkspace={() => void onUseDefaultWorkspace()}
+                onAddReadRoots={() => void onAddReadRoots()}
+                onRemoveReadRoot={(p) => void onRemoveReadRoot(p)}
+                onSnapshotProject={(id) => void onSnapshotProject(id)}
+                onExportTask={(id) => void onExportTask(id)}
+                onOpenDeliverable={(id, ref) => void onOpenDeliverable(id, ref)}
+                onRevealDeliverable={(id, ref) => void onRevealDeliverable(id, ref)}
+                onRemoveDeliverable={(id, ref, del) => void onRemoveDeliverable(id, ref, del)}
+                stageViews={stageViews}
+                stage={activeStage}
+                onStage={chooseStage}
+                onStandby={() => setStandby(true)}
+                onNew={() => void onNew()}
+                onUndo={() => void onUndo()}
+                onThread={(id) => {
+                  setNotice(null);
+                  // 2026-11-22：切群瞬间先把视图 id 切过去并清空 feed，再拉快照。
+                  // 否则在 thread.switch 往返的几十毫秒里，界面还挂着旧群的 feed，
+                  // 旧群此刻的 card 事件（viewId 尚未更新）会被 upsert 进旧群视图、切过去又残留——
+                  // 这是"切/新建群时冒出旧群消息"的窗口。与 onNew 的乐观清空保持同一口径。
+                  threadIdRef.current = id;
+                  setSnap((s) => (s ? { ...s, feed: [], thread: { ...s.thread, id } } : s));
+                  void rpc("thread.switch", { id }).then(() => refresh());
+                }}
+                onThreadNew={() => void onNew()}
+                onThreadSearch={(q) => rpc("thread.search", { q }).then((r) => r.results)}
+                onThreadRename={(id, title) => {
+                  setNotice(null);
+                  void rpc("thread.rename", { id, title })
+                    .then(() => refresh())
+                    .catch((err) => setNotice(`会话改名失败：${err instanceof Error ? err.message : String(err)}`));
+                }}
+                onThreadPin={(id, pinned) => {
+                  setNotice(null);
+                  void rpc("thread.pin", { id, pinned })
+                    .then(() => refresh())
+                    .catch((err) => setNotice(`置顶失败：${err instanceof Error ? err.message : String(err)}`));
+                }}
+                onAnnounce={(text) => {
+                  setNotice(null);
+                  const id = desk.thread.id;
+                  void rpc("thread.announcement", { id, text })
+                    .then(() => refresh())
+                    .catch((err) => setNotice(`群公告没存上：${err instanceof Error ? err.message : String(err)}`));
+                }}
+                onThreadRemove={(id) => {
+                  setNotice(null);
+                  void rpc("thread.remove", { id })
+                    .then((r) => {
+                      // 会话=任务容器：删会话会连带清掉它名下的工单，清了几张必须说出来，
+                      // 否则用户只会发现"工单自己消失了"，比留着更让人不安
+                      const n = r.removedTasks ?? 0;
+                      const kept = r.keptTasks ?? 0;
+                      if (n || kept) {
+                        setNotice(
+                          `已删会话，连带清掉 ${n} 张工单${kept ? `（还有 ${kept} 张目录被占用，留在台账里）` : ""}。`,
+                        );
+                      } else if (r.threadsLeft === 0) {
+                        setNotice("会话都删光了。说一句话就会顺手再开一条。");
+                      }
+                      return refresh();
+                    })
+                    .catch((err) => setNotice(`删除会话失败：${err instanceof Error ? err.message : String(err)}`));
+                }}
+                onTaskFeed={(taskId) => rpc("task.feed", { taskId })}
+                onCancelTask={(taskId) => {
+                  void rpc("task.cancel", { taskId }).then(async (r) => {
+                    if (!r.ok) setNotice(rpcResultError(r, "停不下来"));
+                    await refresh();
+                  });
+                }}
+                onDismissTask={(taskId) => {
+                  setNotice(null);
+                  void rpc("task.dismiss", { taskId })
+                    .then(async (r) => {
+                      if (!r.ok) setNotice(rpcResultError(r, "取消失败"));
+                      await refresh();
+                    })
+                    .catch((err) => setNotice(rpcErrorText(err, "取消失败")));
+                }}
+                onRemoveTask={(taskId) => {
+                  setNotice(null);
+                  void rpc("task.remove", { taskId })
+                    .then(async (r) => {
+                      if (!r.ok) setNotice(rpcResultError(r, "删除失败"));
+                      else if (r.kept?.length) setNotice(`已删工单与卷宗；${r.kept.join("、")} 里的文件没动。`);
+                      await refresh();
+                    })
+                    .catch((err) => setNotice(rpcErrorText(err, "删除失败")));
+                }}
+                onGrantRead={onGrantRead}
+                onRevokeRead={(taskId) => {
+                  setNotice(null);
+                  void rpc("task.revokeRead", { taskId })
+                    .then(async (r) => {
+                      if (!r.ok) setNotice(rpcResultError(r, "撤销失败"));
+                      await refresh();
+                    })
+                    .catch((err) => setNotice(rpcErrorText(err, "撤销失败")));
+                }}
+                onCreateTeam={(name) => {
+                  void rpc("team.create", { name }).then(async (r) => {
+                    if (!r.ok) setNotice(`建团队失败：${r.error ?? "未知原因"}`);
+                    await refresh();
+                  });
+                }}
+                captureShot={captureShot && captureShot.threadId === desk.thread.id ? captureShot.shot : null}
+              />
+              </Freeze>
+            </div>
+          )}
         </div>
       )}
       {fullAsk && (

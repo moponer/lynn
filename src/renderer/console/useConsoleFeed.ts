@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import type { FeedCard, KernelEvent, TurnPhase } from "../../shared/contract";
 import { jobsInThread, type Desk } from "../desk/model";
+import { useStageVisible } from "../components/stage-visibility";
 
 /**
- * 控制台事件归约：把内核推送压成「数据流行 + 印章状态」。
+ * 全景台事件归约：把内核推送压成「数据流行 + 印章状态」。
  *
- * 2026-11-15 重做（用户：控制台不能因为简化就丢重要信息）：
- *  - **进视图先回填权威 feed**：切到控制台 / 换群时，流水直接拿 `desk.feed` 的历史，
+ * 2026-11-15 重做（用户：全景台不能因为简化就丢重要信息）：
+ *  - **进视图先回填权威 feed**：切到全景台 / 换群时，流水直接拿 `desk.feed` 的历史，
  *    不再从空白开始等新事件（此前"刚才发生了什么"在切视图瞬间全部消失）；
  *  - **一律以 card 事件建行**：内核 `emit()` 保证每条工具事件都会先落一张卡，
  *    所以 card 是超集；此前只认 tool 事件、把非流式的卡直接丢掉，结果成员回报、
- *    她的汇报、进度里程碑、卡住告警在控制台一个字都看不到；
+ *    她的汇报、进度里程碑、卡住告警在全景台一个字都看不到；
  *  - 流式卡：开头建一行、delta 就地补字、终态用 replaced 卡收尾，不另起一行。
  *
  * 其余纪律不变：只订阅 `window.lynn.onEvent`，**不额外发 rpc**；rAF 合帧；
@@ -102,7 +103,7 @@ function trim(list: ConsoleLine[]): ConsoleLine[] {
   return list.length > MAX_LINES ? list.slice(list.length - MAX_LINES) : list;
 }
 
-/** 权威 feed → 初始流水（控制台打开就有历史，不必等新事件） */
+/** 权威 feed → 初始流水（全景台打开就有历史，不必等新事件） */
 function seedFromFeed(feed: FeedCard[]): ConsoleLine[] {
   return feed.slice(-SEED_LINES).map((c, i) => ({
     id: `seed-${c.id || i}`,
@@ -156,7 +157,7 @@ export function useConsoleFeed(desk: Desk): ConsoleFeed {
   const frame = useRef<number | null>(null);
   const seq = useRef(0);
 
-  // 进视图 / 换群：用权威 feed 回填历史（此前切进控制台是一片空白）
+  // 进视图 / 换群：用权威 feed 回填历史（此前切进全景台是一片空白）
   useEffect(() => {
     const tid = desk.thread.id;
     const changed = seededThread.current !== tid;
@@ -168,7 +169,37 @@ export function useConsoleFeed(desk: Desk): ConsoleFeed {
     setLines(seedFromFeed(desk.feed));
   }, [desk.feed, desk.thread.id]);
 
+  /**
+   * 视图被 keep-alive 藏起来时停掉事件归约（2026-11-21）。
+   *
+   * 隐藏的全景台仍然挂在树上，窗口事件照样能送到它的监听器 —— 如果继续归约，
+   * 后台每来一条流式 delta 都会 setLines，把一张没人看的流水表重渲染一遍。
+   * 隐藏期间干脆不听：可见性一变就重挂监听（切回来的第一帧照常回填权威历史，
+   * 所以不会丢内容）。
+   */
+  const visible = useStageVisible("console");
+
+  /**
+   * 从隐藏切回可见：隐藏期间没听事件，流水会落后 —— 直接拿权威历史重铺一次。
+   * 不做增量补齐：权威 feed 本来就是超集，重铺最简单也最不会错。
+   */
+  const wasVisible = useRef(visible);
   useEffect(() => {
+    if (!visible) {
+      wasVisible.current = false;
+      return;
+    }
+    if (!wasVisible.current) {
+      wasVisible.current = true;
+      liveId.current = null;
+      seededThread.current = desk.thread.id;
+      seededCount.current = desk.feed.length;
+      setLines(seedFromFeed(desk.feed));
+    }
+  }, [visible, desk.feed, desk.thread.id]);
+
+  useEffect(() => {
+    if (!visible) return;
     const newId = (): string => `ln-${(seq.current += 1)}`;
 
     const push = (
@@ -268,7 +299,7 @@ export function useConsoleFeed(desk: Desk): ConsoleFeed {
         frame.current = null;
       }
     };
-  }, []);
+  }, [visible]);
 
   return { lines, phase: phaseOf(desk.turn.phase, desk), busy };
 }

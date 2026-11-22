@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { useT } from "../i18n";
 import { Icon } from "./Icon";
 import { fmtTokens } from "../desk/model";
-import { cacheHitRate, type UsageView } from "../../shared/contract";
+import { cacheHitRate, totalPromptInput, type UsageView } from "../../shared/contract";
 import { UsageDetail } from "./UsageDetail";
 
 export function UsageMeter({
@@ -28,7 +28,13 @@ export function UsageMeter({
   const t = useT();
   const rate = cacheHitRate(usage);
   const ctxPct = usage.contextPercent;
-  const total = usage.sessionIn + usage.sessionOut;
+  /**
+   * 总计与明细同源（2026-11-20）：tokensUsed 是内核里另一份计数器，
+   * Pi 主路径从来不更新它 —— 实机上出现「胶囊 559.9K / 明细输入 1680.1K」这种自相矛盾。
+   * 现在两个数都由 usage 现算；tokensUsed 只在 usage 还空（老快照）时兜底。
+   */
+  const computed = totalPromptInput(usage) + usage.sessionOut;
+  const total = computed > 0 ? computed : (tokensUsed ?? 0);
   const over = budget ? budget.spent >= budget.soft : false;
 
   useLayoutEffect(() => {
@@ -75,9 +81,29 @@ export function UsageMeter({
         aria-expanded={open}
       >
         <Icon name="gauge" size="sm" />
-        <span className="um-tokens mono">{tokensUsed != null ? fmtTokens(tokensUsed) : fmtTokens(total)}</span>
-        {rate !== undefined && <span className="um-cache">{rate.toFixed(0)}%</span>}
-        {ctxPct != null && <span className="um-ctx">{Math.round(ctxPct)}%</span>}
+        {/* 三个数各带一个短标签（2026-11-20）：单看 216K / 87% / 3% 读不出是"多少 / 命中 / 上下文"。
+            标签窄窗下由 CSS 隐藏（.um-lab），数字本身仍带各自 title，不会丢信息。 */}
+        <span className="um-tokens mono">
+          <em className="um-lab">{t("usage.scopeSession")}</em>
+          {fmtTokens(total)}
+        </span>
+        {rate !== undefined ? (
+          <span className="um-cache" title={t("usage.hit")}>
+            <em className="um-lab">{t("usage.hit")}</em>
+            {rate.toFixed(0)}%
+          </span>
+        ) : usage.cacheFieldsReported === false ? (
+          /* 端点没报缓存：显示「—」而不是 0%（0% 会被误读成"缓存全没命中/很浪费"） */
+          <span className="um-cache unreported" title={t("usage.hitUnreported")}>
+            <em className="um-lab">{t("usage.hit")}</em>—
+          </span>
+        ) : null}
+        {ctxPct != null && (
+          <span className="um-ctx" title={t("usage.context")}>
+            <em className="um-lab">{t("usage.context")}</em>
+            {Math.round(ctxPct)}%
+          </span>
+        )}
       </button>
       {open &&
         createPortal(

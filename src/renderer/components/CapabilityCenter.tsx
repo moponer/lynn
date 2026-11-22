@@ -7,15 +7,16 @@
  *  - 开关统一用 role="switch" 的小开关（不是按钮），点了就落配置并即时生效；
  *  - 外部应用的凭据只显示"填了没有"，值永不出内核；测连接是真请求，失败如实带原因。
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { RpcContracts } from "../../shared/contract";
 import { useUiPlugins } from "../desk/ui-host";
 import { PluginImportPanel } from "./PluginImportPanel";
+import { PluginDetail, groupPlugins, type PluginGroup } from "./PluginDetail";
 import { fmtTime } from "../desk/model";
 import { useT } from "../i18n";
 import { askConfirm } from "./ConfirmCard";
 import { applyPluginIcons, IconTile, TONE_OF } from "./Icon";
-import { Cloud, Database, FileText, Globe, Mail, Server, Workflow } from "lucide-react";
+import { allocateCardIcons, CardIcon, type CardIconInput } from "./CardIcon";
 
 type Section = "plugins" | "mcp" | "skills" | "auto" | "apps";
 
@@ -69,33 +70,6 @@ function Switch({ on, onToggle, title, disabled }: { on: boolean; onToggle: () =
     >
       <i />
     </button>
-  );
-}
-
-/** 外部应用图标：自绘几何字形，不用商标 */
-/**
- * 能力卡图标：与全站同一套 lucide（2026-11-19）。
- * 原来这里是第三套手抄 SVG（stroke 1.6），和值台/设置的图标粗细对不上。
- */
-const CAP_ICON = {
-  mail: Mail,
-  cloud: Cloud,
-  server: Server,
-  webhook: Workflow,
-  browser: Globe,
-  doc: FileText,
-  db: Database,
-  default: Workflow,
-} as const;
-
-type CapIconName = keyof typeof CAP_ICON;
-
-function CapGlyph({ icon, size = 24 }: { icon: string; size?: number }) {
-  const Comp = CAP_ICON[(icon as CapIconName) in CAP_ICON ? (icon as CapIconName) : "default"];
-  return (
-    <span className={`cap-glyph${icon ? ` ${icon}` : ""}`} style={{ width: size, height: size }}>
-      <Comp size={Math.round(size * 0.55)} strokeWidth={2} />
-    </span>
   );
 }
 
@@ -232,10 +206,10 @@ export function CapabilityCenter({
             : `${counts.apps}/${counts.appsTotal}`;
 
   /** 预装卡（四类共用）：来源、先决条件、配套技能、已装状态 */
-  const PresetCard = ({ p }: { p: PresetRow }) => (
+  const PresetCard = ({ p, icon }: { p: PresetRow; icon: ReactNode }) => (
     <div className="sf-market-card" key={`${p.kind}:${p.id}`}>
       <div className="sf-market-head">
-        <CapGlyph icon={p.icon ?? "pkg"} size={22} />
+        {icon}
         <b title={p.id}>{p.name}</b>
         {p.installed && <span className="sf-badge ok">{t("cap.installed")}</span>}
       </div>
@@ -284,7 +258,7 @@ export function CapabilityCenter({
         <div className="sf-group-body">
           <div className="sf-market">
             {list.map((p) => (
-              <PresetCard key={`${p.kind}:${p.id}`} p={p} />
+              <PresetCard key={`${p.kind}:${p.id}`} p={p} icon={cardIcon(`preset:${p.kind}:${p.id}`, p.name)} />
             ))}
           </div>
         </div>
@@ -293,6 +267,14 @@ export function CapabilityCenter({
   };
 
   // ---------- 插件 ----------
+  /** 卡片图标按"这是个什么"给（主题=调色板 / 界面=层 / 工具=方块），不再全部用一个层图标 */
+  const iconOf = (p: PluginRow): "palette" | "layers" | "cube" | "network" | "pkg" => {
+    if (p.theme || p.style) return "palette";
+    if ((p.slots?.length ?? 0) > 0 || p.view) return "layers";
+    if (p.tier === "L1") return "cube";
+    if (p.tier === "L2") return "network";
+    return "pkg";
+  };
   const kindOf = (p: PluginRow): { label: string; title: string } => {
     if (p.theme || p.style) return { label: t("plugins.kindTheme"), title: `L0 · ${p.tier}` };
     if ((p.slots?.length ?? 0) > 0 || p.view) return { label: t("plugins.kindView"), title: `L0 · ${p.tier}` };
@@ -301,26 +283,57 @@ export function CapabilityCenter({
     return { label: t("plugins.kindDeclarative"), title: p.tier };
   };
   /**
-   * 插件版本面板（P12-1）：改插件不用卸载重装。
-   * 展开在列表下方而不是弹窗——版本列表通常只有几条，弹窗反而更绕。
+   * 插件详情（2026-11-20）：列表按名称合并同名包，点「详情」进整页详情。
+   *
+   * 为什么改成整页而不是列表里就地展开：版本列表、文件树、README 一起塞进列表行，
+   * 会让"已装插件"变成一锅粥（用户原话："插件页的消息和列表不符合我们标准"）。
+   * 详情页给足宽度，列表页只留"是什么 + 开没开 + 进去看"。
    */
-  const [verOf, setVerOf] = useState<string | null>(null);
-  const [vers, setVers] = useState<{ dir: string; version: string; at: string; bytes: number }[]>([]);
-  const [verKeep, setVerKeep] = useState(5);
-  const openVersions = async (id: string) => {
-    if (verOf === id) {
-      setVerOf(null);
-      return;
-    }
-    const r = await window.lynn.rpc("plugins.versions", { id });
-    setVers(r.versions ?? []);
-    setVerKeep(r.keep ?? 5);
-    setVerOf(id);
+  const [detailKey, setDetailKey] = useState<string | null>(null);
+  const groups = useMemo(() => groupPlugins(plugins), [plugins]);
+  const detail = detailKey ? (groups.find((g) => g.key === detailKey) ?? null) : null;
+
+  const togglePkg = (id: string, enabled: boolean) => {
+    void window.lynn.rpc("plugins.toggle", { id, enabled }).then(() => {
+      void refreshPlugins();
+      window.dispatchEvent(new Event("lynn:ui-plugins"));
+    });
+  };
+  /** 卡片上的开关按组落：一个产品的几个包一起启停（要分开就进详情逐个开） */
+  const toggleGroup = (g: PluginGroup, enabled: boolean) => {
+    for (const r of g.rows) if (r.enabled !== enabled) togglePkg(r.id, enabled);
   };
   const slotOnly = uiPlugins.filter((u) => !plugins.some((p) => p.id === u.id));
   const themePlugins = plugins.filter((p) => p.theme && p.enabled);
 
-  const pluginsPane = (
+  /**
+   * 全能力中心一次分配图标（2026-11-20）：一张卡一个唯一视觉。
+   * 官方名优先，撞名的自动降级成汉字色块；三类卡共用一个 used 集合，
+   * 连"插件卡 cube"和"预置卡 pkg"撞车也能错开。
+   */
+  const cardIcons = useMemo(() => {
+    const items: CardIconInput[] = [
+      ...groups.map((g) => ({ id: `plugin:${g.key}`, name: g.name, official: iconOf(g.rows[0]) })),
+      ...presets.map((p) => ({ id: `preset:${p.kind}:${p.id}`, name: p.name, official: p.icon })),
+      ...(conn?.catalog ?? []).map((s) => ({ id: `app:${s.id}`, name: pick(lang, s.name), official: s.icon })),
+    ];
+    return allocateCardIcons(items);
+  }, [groups, presets, conn, lang]);
+  /** 取一张卡已分配好的图标；id 必然来自上面三项数据源，漏了就给汉字兜底 */
+  const cardIcon = (id: string, name: string) => {
+    const spec = cardIcons.get(id) ?? allocateCardIcons([{ id, name }]).get(id)!;
+    return <CardIcon spec={spec} size={24} />;
+  };
+
+  const pluginsPane = detail ? (
+    <PluginDetail
+      group={detail}
+      onBack={() => setDetailKey(null)}
+      onToggle={togglePkg}
+      onChanged={() => void refreshPlugins()}
+      onMsg={(text, ok) => setMsg({ ok, text })}
+    />
+  ) : (
     <>
       <div className="sf-group">
         <div className="sf-group-head">
@@ -351,102 +364,46 @@ export function CapabilityCenter({
           {plugins.length === 0 ? (
             <p className="sf-empty">{t("plugins.empty")}</p>
           ) : (
-            <div className="sf-list">
-              {plugins.map((p) => {
-                const kind = kindOf(p);
+            /* 一个产品一张卡（2026-11-20）：同名包（工具 + 工作台）合并，
+               点「详情」进整页看结构/代码/版本——列表只回答"是什么、开没开"。 */
+            <div className="plug-grid">
+              {groups.map((g) => {
+                const on = g.rows.every((r) => r.enabled);
+                const someOn = g.rows.some((r) => r.enabled);
+                const kinds = [...new Set(g.rows.map((r) => kindOf(r).label))];
+                const desc = g.rows.find((r) => r.description)?.description ?? "";
                 return (
-                  <div className="sf-row" key={p.id}>
-                    <div className="sf-row-main">
-                      <b>
-                        {p.name}
-                        <span className="sf-badge" title={kind.title}>
-                          {kind.label}
-                        </span>
-                      </b>
-                      <small title={p.description || p.id}>{p.description || p.id}</small>
-                      <small className="mono">
-                        {p.id} · v{p.version}
-                        {p.slots?.includes("stage.console") ? ` · ${t("plugins.slotConsole")}` : ""}
-                      </small>
+                  <div className={`plug-card${someOn ? "" : " off"}`} key={g.key}>
+                    <div className="plug-card-h">
+                      {cardIcon(`plugin:${g.key}`, g.name)}
+                      <div className="plug-card-t">
+                        <b title={g.name}>
+                          {g.name}
+                          {kinds.map((k) => (
+                            <span className="sf-badge" key={k}>
+                              {k}
+                            </span>
+                          ))}
+                        </b>
+                        <small title={desc}>{desc || g.rows.map((r) => r.id).join(" · ")}</small>
+                      </div>
+                      <Switch
+                        on={on}
+                        title={on ? t("plugins.disable") : t("common.enable")}
+                        onToggle={() => toggleGroup(g, !on)}
+                      />
                     </div>
-                    <button
-                      type="button"
-                      className="sf-btn"
-                      onClick={() =>
-                        void window.lynn.rpc("plugins.probe", { id: p.id }).then((r) =>
-                          setMsg({ ok: r.ok, text: t("plugins.probeResult", { id: p.id, detail: r.detail }) }),
-                        )
-                      }
-                    >
-                      {t("plugins.probe")}
-                    </button>
-                    {/* P12-1：改插件不用卸载重装——看历史版本、一键回滚 */}
-                    <button
-                      type="button"
-                      className="sf-btn"
-                      onClick={() => void openVersions(p.id)}
-                    >
-                      {t("plugins.versions")}
-                    </button>
-                    <Switch
-                      on={p.enabled}
-                      title={p.enabled ? t("plugins.disable") : t("common.enable")}
-                      onToggle={() =>
-                        void window.lynn.rpc("plugins.toggle", { id: p.id, enabled: !p.enabled }).then(() => {
-                          void refreshPlugins();
-                          window.dispatchEvent(new Event("lynn:ui-plugins"));
-                        })
-                      }
-                    />
+                    <div className="plug-card-f">
+                      <span className="mono" title={g.rows.map((r) => r.id).join(" · ")}>
+                        {g.rows.map((r) => `${r.id} · v${r.version}`).join("  ·  ")}
+                      </span>
+                      <button type="button" className="sf-btn" onClick={() => setDetailKey(g.key)}>
+                        {t("plugins.detail")}
+                      </button>
+                    </div>
                   </div>
                 );
               })}
-            </div>
-          )}
-          {/*
-            版本面板（P12-1）：展开在列表下方。
-            空态要说清"更新之后才会有历史版本"——否则用户会以为坏了。
-          */}
-          {verOf && (
-            <div className="sf-group">
-              <div className="sf-group-head">
-                <b>{t("plugins.versionsOf", { id: verOf })}</b>
-                <small>{t("plugins.versionsKeep", { n: verKeep })}</small>
-              </div>
-              {vers.length === 0 ? (
-                <p className="sf-empty">{t("plugins.versionsEmpty")}</p>
-              ) : (
-                <div className="sf-list">
-                  {vers.map((v) => (
-                    <div className="sf-row" key={v.dir}>
-                      <div className="sf-row-main">
-                        <b>v{v.version}</b>
-                        <small className="mono">
-                          {v.dir} · {(v.bytes / 1024).toFixed(1)}KB
-                        </small>
-                      </div>
-                      <button
-                        type="button"
-                        className="sf-btn"
-                        onClick={() =>
-                          void window.lynn.rpc("plugins.rollbackVersion", { id: verOf, versionDir: v.dir }).then((r) => {
-                            setMsg({
-                              ok: r.ok,
-                              text: r.ok ? t("plugins.rollbackVersionOk", { version: r.version ?? "" }) : r.issues.map((i) => i.message).join("；"),
-                            });
-                            if (r.ok) {
-                              setVerOf(null);
-                              void refreshPlugins();
-                            }
-                          })
-                        }
-                      >
-                        {t("plugins.rollbackToThis")}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
           )}
           {pluginErrors.length > 0 && <div className="sf-result bad">{pluginErrors.join("；")}</div>}
@@ -667,6 +624,7 @@ export function CapabilityCenter({
                   <small>
                     {t("mcp.toolCount", { n: s.tools })}
                     {s.error ? ` · ${s.error}` : ""}
+                    {s.note ? ` · ${s.note}` : ""}
                   </small>
                 </div>
                 <Switch
@@ -868,7 +826,7 @@ export function CapabilityCenter({
     return (
       <div className="cap-app" key={spec.id}>
         <div className="cap-app-head">
-          <CapGlyph icon={spec.icon} />
+          {cardIcon(`app:${spec.id}`, pick(lang, spec.name))}
           <b>{pick(lang, spec.name)}</b>
           <span className="cap-cat">{CAT_LABEL[spec.category] ? t(CAT_LABEL[spec.category]) : spec.category}</span>
           <span className={`sf-badge ${enabled ? "ok" : ""}`}>

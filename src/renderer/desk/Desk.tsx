@@ -3,6 +3,7 @@ import { type CaptureShot, type FeedCard, type PermissionMode } from "../../shar
 import { jobsInThread, type Desk, type OpenPreview } from "./model";
 
 import { AmbientLayer } from "./AmbientLayer";
+import { useStageVisible } from "../components/stage-visibility";
 import type { AmbientMode, AmbientParams } from "../../shared/ambient";
 import { PreviewDrawer } from "../components/PreviewDrawer";
 import { RefMenu } from "./Menus";
@@ -13,6 +14,7 @@ import { Sheet } from "./Sheet";
 import { ComposerZone } from "./Composer";
 import { ReviewDesk } from "./Review";
 import { TopRail } from "./TopRail";
+import type { StageView, StageViewOption } from "../components/StageSwitch";
 import { CommandPalette, KeymapOverlay } from "./Palette";
 
 // ============================ LEDGER ============================
@@ -46,6 +48,7 @@ export function DeskView({
   onPickProject,
   onRenameProject,
   onClearWorkspace,
+  onUseDefaultWorkspace,
   onAddReadRoots,
   onRemoveReadRoot,
   onTrustProject,
@@ -75,6 +78,9 @@ export function DeskView({
   onRevealDeliverable,
   onRemoveDeliverable,
   captureShot,
+  stage,
+  stageViews,
+  onStage,
 }: {
   desk: Desk;
   permission: PermissionMode;
@@ -91,7 +97,7 @@ export function DeskView({
   /** 项目工作区文件检索（@ 提及补全，M1-16） */
   onFileSearch?: (q: string) => Promise<{ path: string; size: number }[]>;
   onAbort: () => void;
-  onQueue: (action: "clear" | "remove", id?: string) => void;
+  onQueue: (action: "clear" | "remove" | "update" | "now", id?: string, text?: string) => void;
   /** 裁决结果：null = 已受理，字符串 = 失败原因（审查台打回据此保留或放行三要素） */
   onDecision: (
     taskId: string,
@@ -107,6 +113,8 @@ export function DeskView({
   onRenameProject?: (name: string) => void;
   /** 这次不用工作区（产出落卷宗沙箱） */
   onClearWorkspace?: () => void;
+  /** 使用设置里的默认工作区 */
+  onUseDefaultWorkspace?: () => void;
   /** 给当前会话加只读目录（可多选） */
   onAddReadRoots?: () => void;
   onRemoveReadRoot?: (path: string) => void;
@@ -153,9 +161,20 @@ export function DeskView({
   onRemoveDeliverable?: (taskId: string, ref: string, deleteFile: boolean) => void;
   /** 全局快捷键截好的图（只进本轮随附；App 已按所属会话过滤，别群的截图不会传进来） */
   captureShot?: CaptureShot | null;
+  /** 顶栏视图切换：任务台 / 全景台（固定在同一槽位，不浮在内容上） */
+  /** 当前真正呈现的主视图 id（插件停用时由 App 回落，这里只透传给顶栏切换器） */
+  stage: StageView;
+  /** 可选主视图全列表（desk 恒在 + console + stage.view 插件） */
+  stageViews: StageViewOption[];
+  onStage: (v: StageView) => void;
 }) {
   /** 本群的活（2026-11-15）：右栏印章、顶栏待办数、频道提示都只认它，别群的单不串进来。
-   *  口径统一在 model.jobsInThread——控制台与态势球也走同一处，避免各写一遍后漂移。 */
+   *  口径统一在 model.jobsInThread——全景台与态势球也走同一处，避免各写一遍后漂移。 */
+  /**
+   * 可见性走外部仓库（2026-11-21）：舞台 keep-alive 之后，隐藏那一栏被 <Freeze>
+   * 冻住，props 不再更新 —— 但动效层必须知道"我在后台"，否则会一直全速画。
+   */
+  const deskVisible = useStageVisible("desk");
   const jobsHere = useMemo(() => jobsInThread(desk), [desk]);
   const waitingFirst = useMemo(() => {
     // 归档/已取消的单不能再被默认选中：否则左栏「工单 0」，主区却霸着一张旧单的详情，
@@ -225,12 +244,22 @@ export function DeskView({
   /** 内置预览抽屉：交付箱 / 证据链 / 验收标准三处共用，不启外部程序 */
   const [preview, setPreview] = useState<{ taskId: string; ref: string } | null>(null);
   const openPreview = useCallback<OpenPreview>((taskId, ref) => setPreview({ taskId, ref }), []);
-  /** 当前打开的插件工作台（右栏优先显示它；关掉后回到编制栏） */
+  /** 当前打开的插件工作台（占满中栏：中栏 + 原右栏；关掉后回到会话与编制栏） */
   const [workbench, setWorkbench] = useState<UiPluginEntry | null>(null);
   const openWorkbench = useCallback((p: UiPluginEntry) => {
     setWorkbench(p);
-    setRightOpen(true); // 窄窗下右栏是抽屉，打开工作台要把它拉出来
+    setRightOpen(false); // 插件页接管中栏，右栏必须让位；窄窗也不能再弹抽屉挡住它
   }, []);
+  /**
+   * 切群 / 切单 / 新建会话时退出工作台。
+   *
+   * 工作台是「当前会话视图」的一个区域，不是全局浮层：用户切到别的群，
+   * 期望看到那个群的对话，而不是上一屏还挂着清理台。会话 id 或当前单变化
+   * 都算离开当前视图；放在 effect 里，所有入口（左栏线程、工单、快捷键）都覆盖。
+   */
+  useEffect(() => {
+    setWorkbench(null);
+  }, [desk.thread.id, activeId]);
   /** 产物右键菜单（2026-11-13）：对话里的产物 chip 也能定位文件 / 复制路径 */
   const [refMenu, setRefMenu] = useState<{ taskId: string; ref: string; label: string; x: number; y: number } | null>(null);
 
@@ -257,13 +286,15 @@ export function DeskView({
   }, [activeId, desk.jobs]);
 
   useEffect(() => {
-    if (!rightOpen) return;
+    if (!rightOpen && !workbench) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setRightOpen(false);
+      if (e.key !== "Escape") return;
+      setRightOpen(false);
+      setWorkbench(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [rightOpen]);
+  }, [rightOpen, workbench]);
 
   if (reviewJob) {
     return (
@@ -293,7 +324,9 @@ export function DeskView({
 
   return (
     <div className="scene">
-      <AmbientLayer params={ambient} mode={ambientMode} standby={false} />
+      {/* 隐藏时直接关帧（不是"降档"）：舞台是 keep-alive 的，任务台切走后还在树上，
+          降到 5fps 仍然在后台烧 GPU —— mode="off" 才真的不起 rAF（见 ambient.ts 的 frameInterval）。 */}
+      <AmbientLayer params={ambient} mode={deskVisible ? ambientMode : "off"} standby={false} />
       <TopRail
         desk={desk}
         permission={permission}
@@ -305,11 +338,18 @@ export function DeskView({
         onToggleRight={() => setRightOpen((v) => !v)}
         onPickProject={onPickProject}
         onClearWorkspace={onClearWorkspace}
+        onUseDefaultWorkspace={onUseDefaultWorkspace}
+        defaultWorkspace={desk.defaultWorkspace}
         onAddReadRoots={onAddReadRoots}
         onRemoveReadRoot={onRemoveReadRoot}
         onTrustProject={onTrustProject}
+        stageViews={stageViews}
+        stage={stage}
+        onStage={onStage}
       />
-      {rightOpen && <button type="button" className="right-backdrop only-narrow" aria-label="close" onClick={() => setRightOpen(false)} />}
+      {rightOpen && !workbench && (
+        <button type="button" className="right-backdrop only-narrow" aria-label="close" onClick={() => setRightOpen(false)} />
+      )}
       <div className="body">
         <Ledger
           desk={desk}
@@ -334,7 +374,15 @@ export function DeskView({
           onRemoveDeliverable={onRemoveDeliverable}
           onOpenWorkbench={openWorkbench}
           />
-        <main className="center">
+        <main className={`center${workbench ? " center-plugin" : ""}`}>
+          {workbench ? (
+            <PluginWorkbench
+              plugin={workbench}
+              onClose={() => setWorkbench(null)}
+              onOpenSettings={onOpenCapability}
+            />
+          ) : (
+            <>
           <div className="sheet-wrap">
             <Sheet
               key={current?.id ?? "none"}
@@ -364,6 +412,7 @@ export function DeskView({
               onPickProject={onPickProject}
               onRenameProject={onRenameProject}
               onRefMenu={(taskId, ref, label, x, y) => setRefMenu({ taskId, ref, label, x, y })}
+              turn={desk.turn}
             />
           </div>
           <ComposerZone
@@ -373,10 +422,22 @@ export function DeskView({
             key={`${desk.thread.id || "none"}#${draftSeq}`}
             threadId={desk.thread.id}
             projectLabel={desk.workspaceProjectName ?? (desk.workspacePrimary ? desk.project : undefined)}
+            onPickProject={onPickProject}
+            onClearWorkspace={onClearWorkspace}
+            onUseDefaultWorkspace={onUseDefaultWorkspace}
+            onAddReadRoots={onAddReadRoots}
+            onRemoveReadRoot={onRemoveReadRoot}
+            onTrustProject={onTrustProject}
+            workspacePrimary={desk.workspacePrimary}
+            workspaceExtras={desk.workspaceExtras}
+            defaultWorkspace={desk.defaultWorkspace}
+            projectGated={desk.projectGated}
+            projectTrusted={desk.projectTrusted}
             initialDraft={draftByThread.current.get(desk.thread.id) ?? ""}
             onDraftChange={saveDraft}
             configured={configured}
             turn={desk.turn}
+            busyElsewhere={desk.busyElsewhere}
             queue={desk.queue}
             members={mentionMembers}
             pendingAt={atTarget}
@@ -389,14 +450,10 @@ export function DeskView({
             onQueue={onQueue}
             captureShot={captureShot}
           />
+            </>
+          )}
         </main>
-        {workbench ? (
-          <PluginWorkbench
-            plugin={workbench}
-            onClose={() => setWorkbench(null)}
-            onOpenSettings={onOpenCapability}
-          />
-        ) : (
+        {!workbench && (
         <Roster
           desk={desk}
           current={current}
@@ -418,7 +475,6 @@ export function DeskView({
             onThread?.(id);
           }}
           open={rightOpen}
-          onClose={() => setRightOpen(false)}
         />
         )}
       </div>

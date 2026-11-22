@@ -3,7 +3,7 @@ import { ConsoleDesk } from "./ConsoleDesk";
 import type { ConsoleViewProps } from "./types";
 
 /**
- * 内置控制台视图注册表（`stage.console` 卡槽的唯一出口）。
+ * 内置全景台视图注册表（`stage.console` 卡槽的唯一出口）。
  *
  * 为什么不收插件代码：整屏主视图要读快照、订阅事件、画 Canvas，这些都在宿主进程里，
  * iframe 沙箱（U 档）拿不到。所以插件只在 manifest 里写「占这个卡槽 + 用哪个视图」，
@@ -21,7 +21,3 @@ export function consoleViewOf(id: string | undefined): ComponentType<ConsoleView
   return CONSOLE_VIEWS[id] ?? null;
 }
 
-/** 注册表里有哪些视图（设置面板给用户看可选值） */
-export function consoleViewIds(): string[] {
-  return Object.keys(CONSOLE_VIEWS);
-}

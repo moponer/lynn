@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /**
  * 桌面壁纸层（2026-11-19）。
@@ -17,23 +17,48 @@ import { useEffect, useState } from "react";
  * 侧栏/顶栏这些结构性大面再单独用 color-mix 透一点，壁纸主要从那儿透出来。
  */
 export function Wallpaper() {
-  const [src, setSrc] = useState<string | null>(null);
+  /** 壁纸内容：静态图或视频（2026-11-20 起支持 mp4 / webm）。 */
+  const [src, setSrc] = useState<{ url: string; kind: "image" | "video" } | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const [strength, setStrength] = useState(0);
-  const [layers, setLayers] = useState({ rail: 78, center: 85, card: 92, blur: 12 });
+  // paper：纸面明暗（100 = 原纸白，越低越往墨色压）。只影响开壁纸时的中栏。
+  const [layers, setLayers] = useState({ rail: 78, paper: 80, blur: 12 });
+  /**
+   * 壁纸只在**暗色**下生效（2026-11-20 用户拍板）。
+   *
+   * 浅色 + 照片壁纸这条路试了三轮都不成立：亮图要么把字压死（面板调透），
+   * 要么纸面白得刺眼（面板调实），没有中间值。所以浅色一律回到原样：
+   * 不渲染壁纸层、不写 data-wallpaper —— 所有壁纸样式都挂在这个属性上，
+   * 属性的消失即"完全恢复原设计"，不需要第二套覆盖。
+   *
+   * 监听 data-mode 而不是接 props：主题切换由 App 直接写根属性，
+   * 组件自己盯着这个属性，切换即时生效（不用重开应用）。
+   */
+  const [mode, setMode] = useState<"light" | "dark">(() =>
+    typeof document !== "undefined" && document.documentElement.dataset.mode === "dark" ? "dark" : "light",
+  );
+  useEffect(() => {
+    const mo = new MutationObserver(() => {
+      setMode(document.documentElement.dataset.mode === "dark" ? "dark" : "light");
+    });
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-mode"] });
+    return () => mo.disconnect();
+  }, []);
+  const active = Boolean(src) && mode === "dark";
 
   useEffect(() => {
     let alive = true;
     const pull = async () => {
       try {
         const snap = await window.lynn.rpc("session.snapshot");
-        const p = (snap as { prefs?: { wallpaper?: string; wallpaperStrength?: number; wallpaperLayers?: { rail?: number; center?: number; card?: number; blur?: number } } })?.prefs;
+        const p = (snap as { prefs?: { wallpaper?: string; wallpaperStrength?: number; wallpaperLayers?: { rail?: number; paper?: number; blur?: number } } })?.prefs;
         if (!alive) return;
         const path = p?.wallpaper ?? "";
         // 下限 50（不是 30）：中间栏纸面现在也半透（85%），两个数是一对算出来的。
         // scrim 低于 50% 时，纯黑壁纸 + 85% 纸面会让占位符文字跌破 3.0。
         const s = Math.max(50, Math.min(100, Number(p?.wallpaperStrength ?? 60)));
         const bound = (v: number | undefined, d: number, min: number, max: number) => v !== undefined && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : d;
-        setLayers({ rail: bound(p?.wallpaperLayers?.rail, 78, 75, 100), center: bound(p?.wallpaperLayers?.center, 85, 85, 100), card: bound(p?.wallpaperLayers?.card, 92, 92, 100), blur: bound(p?.wallpaperLayers?.blur, 12, 0, 18) });
+        setLayers({ rail: bound(p?.wallpaperLayers?.rail, 65, 50, 100), paper: bound(p?.wallpaperLayers?.paper, 80, 1, 100), blur: bound(p?.wallpaperLayers?.blur, 12, 0, 18) });
         if (!path) {
           setSrc(null);
           setStrength(0);
@@ -43,7 +68,7 @@ export function Wallpaper() {
         const r = await window.lynn.rpc("app.readWallpaper", { path });
         if (!alive) return;
         if (r?.ok && r.dataUrl) {
-          setSrc(r.dataUrl);
+          setSrc({ url: r.dataUrl, kind: r.kind === "video" ? "video" : "image" });
           setStrength(s);
         } else {
           setSrc(null);
@@ -67,12 +92,11 @@ export function Wallpaper() {
   // 放 effect 里而不是渲染期（渲染期写 DOM 是副作用，StrictMode 会跑两次）。
   useEffect(() => {
     const root = document.documentElement;
-    if (src) {
+    if (active) {
       root.setAttribute("data-wallpaper", "on");
       root.style.setProperty("--wall-strength", String(strength));
       root.style.setProperty("--wall-rail", `${layers.rail}%`);
-      root.style.setProperty("--wall-center", `${layers.center}%`);
-      root.style.setProperty("--wall-card", `${layers.card}%`);
+      root.style.setProperty("--wall-paper", `${layers.paper}%`);
       root.style.setProperty("--wall-blur", `${layers.blur}px`);
     } else {
       root.removeAttribute("data-wallpaper");
@@ -81,12 +105,50 @@ export function Wallpaper() {
     return () => {
       root.removeAttribute("data-wallpaper");
     };
-  }, [src, strength, layers]);
+  }, [active, strength, layers]);
 
-  if (!src) return null;
+  /**
+   * 视频壁纸的省电纪律（2026-11-20）：
+   *   · 窗口隐藏 / 失焦 → pause()，切回来再 play()；
+   *   · prefers-reduced-motion → 停在首帧不播；
+   *   · 只在这一层播，绝不给面板加每帧合成的东西。
+   */
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || !active || src?.kind !== "video") return;
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    const sync = () => {
+      if (reduced || document.hidden || !document.hasFocus()) v.pause();
+      else void v.play().catch(() => {});
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("blur", sync);
+    window.addEventListener("focus", sync);
+    return () => {
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("blur", sync);
+      window.removeEventListener("focus", sync);
+    };
+  }, [active, src]);
+
+  if (!active || !src) return null;
   return (
     <>
-      <div className="wall" style={{ backgroundImage: `url("${src}")` }} aria-hidden="true" />
+      {src.kind === "video" ? (
+        <video
+          ref={videoRef}
+          className="wall-video"
+          src={src.url}
+          autoPlay
+          muted
+          loop
+          playsInline
+          aria-hidden="true"
+        />
+      ) : (
+        <div className="wall" style={{ backgroundImage: `url("${src.url}")` }} aria-hidden="true" />
+      )}
       <div className="wall-scrim" aria-hidden="true" />
     </>
   );

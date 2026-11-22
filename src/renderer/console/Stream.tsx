@@ -49,10 +49,20 @@ export function Stream({
   const view = lines.slice(Math.max(0, lines.length - max));
   // 没有事件就不占位：空态不该在球面两侧留两行"无输出"的噪音
   if (!view.length) return null;
+  // 两个类名写成字面量（不是模板拼出来的）：死类名检查按文本匹配，
+  // 拼出来的 `cs-flow-${side}` 会让 lint:design 把这两条规则判成没人用。
+  const sideCls = side === "left" ? "cs-flow-left" : "cs-flow-right";
 
   return (
-    <div className={`cs-flow ${side}`}>
-      <div className={`cs-flow-cap ${side}`}>
+    /**
+     * 侧别类名必须带 cs-flow- 前缀（2026-11-20）。
+     * 原来容器的类名是「cs-flow 加一个裸的 side 单词」，于是类名里多出裸的 right：
+     * 任务台壁纸规则 `html[data-wallpaper="on"] .right`（+ 任务台的 .right 本身）
+     * 就把它当成右栏命中，给数据流铺了 78% 的 --desk-2 + 12px 模糊 ——
+     * 表现是"右侧一条半透明底板盖住态势球"。类名一撞，选择器就跨组件连坐。
+     */
+    <div className={`cs-flow ${sideCls}`}>
+      <div className={`cs-flow-cap ${sideCls}`}>
         <i />
         {side === "left" ? "参谋" : "席位"}
         <span className="mono">{String(view.length).padStart(2, "0")}</span>

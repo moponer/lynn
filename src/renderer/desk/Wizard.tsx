@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useT } from "../i18n";
-import type { ModelConfigView, PermissionMode } from "../../shared/contract";
+import type { ModelConfigView } from "../../shared/contract";
 import { Icon } from "../components/Icon";
 import { WindowControls } from "../components/WindowControls";
 import { THEMES, type ThemeId, type ThemeMode } from "./theme";
@@ -66,13 +66,8 @@ export function Wizard({
     <div className="scene">
       <header className="rail-top">
         <div className="brand">
-          <div className="brand-mark">
-            <Icon name="bell" />
-          </div>
-          <div>
-            <div className="brand-name">{t("wizard.brand")}</div>
-            <div className="brand-sub">Lynn</div>
-          </div>
+          <div className="brand-mark" aria-hidden="true" />
+          <div className="brand-name">{t("wizard.brand")}</div>
         </div>
         <div className="spacer" />
         <div className="crumbs">
@@ -96,7 +91,7 @@ export function Wizard({
 
       <div className="body" style={{ padding: 0 }}>
         <div className="wiz">
-          {/* 步骤条复用值台的 .steps 语言（同一个组件、同一套视觉）。
+          {/* 步骤条复用任务台的 .steps 语言（同一个组件、同一套视觉）。
               2026-11-18 之前这里发明了 .step .n / .step-line 两个类名，
               但样式表里从未定义它们 —— 序号继承 body 的 16px，连接线是一个空 span。 */}
           <div className="steps wiz-steps">
@@ -455,5 +450,3 @@ export function Wizard({
   );
 }
 
-/** 造铃完成后的权限档位默认值（首启不吓人：询问） */
-export const DEFAULT_PERMISSION: PermissionMode = "ask";

@@ -10,8 +10,8 @@ import type { SealedPhase } from "./useConsoleFeed";
  */
 
 /**
- * 色阶与值台一致（2026-11-15）：进行中（拆解/研判/推进/已交付）= 青瓷；
- * 「待你拍板」与「需干预（卡点）」= 朱砂。铜色只表示预算/消耗，不参与状态。
+ * 色阶与任务台一致（2026-11-15）：进行中（拆解/研判/推进/已交付）= 青瓷；
+ * 「待你拍板」与「需干预（卡点）」= 朱砂。浅绿色只表示预算/消耗，不参与状态。
  */
 const LABEL: Record<SealedPhase, { cn: string; en: string; tone: "blue" | "brass" | "seal" | "quiet" }> = {
   listen: { cn: "侦听中", en: "LISTENING", tone: "quiet" },
@@ -65,9 +65,6 @@ const MARK: Record<SealedPhase, ReactNode> = {
   ),
 };
 
-export function sealLabel(phase: SealedPhase): string {
-  return LABEL[phase].cn;
-}
 
 export function Seal({
   phase,

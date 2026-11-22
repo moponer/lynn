@@ -7,7 +7,6 @@
  * 马赛克也从原图取样（不读当前画布），保证重放结果与第一次完全一致。
  */
 import type { Point } from "../../shared/capture-geometry";
-import type { CaptureRect } from "../../shared/contract";
 
 export type Tool = "select" | "rect" | "ellipse" | "arrow" | "pen" | "mosaic" | "text" | "number";
 export type DrawTool = Exclude<Tool, "select">;
@@ -39,16 +38,6 @@ export function shapeFromDrag(tool: DrawTool, color: string, width: number, poin
   return { tool, color, width, points, ...(text !== undefined ? { text } : {}), ...(no !== undefined ? { no } : {}) };
 }
 
-export function shapeRect(points: Point[]): CaptureRect {
-  const a = points[0] ?? { x: 0, y: 0 };
-  const b = points[points.length - 1] ?? a;
-  return {
-    x: Math.min(a.x, b.x),
-    y: Math.min(a.y, b.y),
-    width: Math.abs(b.x - a.x),
-    height: Math.abs(b.y - a.y),
-  };
-}
 
 function drawShape(g: DrawContext, s: Shape): void {
   const { ctx, scale } = g;

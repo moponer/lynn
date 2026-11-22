@@ -93,11 +93,12 @@ export function ModelSwitcher({ threadId }: { threadId?: string }) {
         <Menu
           x={pos.left}
           y={pos.top}
-          estW={300}
-          estH={Math.min(360, 60 + models.length * 44)}
+          estW={320}
+          estH={Math.min(420, 80 + models.length * 56)}
           label={t("model.topTitle")}
           onClose={() => setOpen(false)}
           ignore={wrapRef}
+          className="modelmenu"
         >
           <div className="jobmenu-h">
             <Icon name="cpu" size="sm" />
@@ -113,15 +114,19 @@ export function ModelSwitcher({ threadId }: { threadId?: string }) {
               key={m.id}
               type="button"
               role="menuitem"
-              className={`jobmenu-item${m.id === activeId ? " lead" : ""}`}
+              className={`jobmenu-item model-item${m.id === activeId ? " on" : ""}`}
               onClick={() => void pick(m.id)}
             >
-              <VendorBadge provider={m.provider} label={m.label} baseUrl={m.baseUrl} size={16} />
-              <span className="jobmenu-title">
-                {m.label}
-                {m.isDefault && <em className="jobmenu-badge">{t("model.topDefault")}</em>}
+              <VendorBadge provider={m.provider} label={m.label} baseUrl={m.baseUrl} size={20} />
+              {/* 名称与 id 分两行：id 是"这一行到底是哪个模型"的唯一凭据，不能挤在 10px 的 <small> 里 */}
+              <span className="model-item-text">
+                <span className="jobmenu-title">
+                  {m.label}
+                  {m.isDefault && <em className="jobmenu-badge">{t("model.topDefault")}</em>}
+                </span>
+                <span className="mono model-item-meta">{m.provider} / {m.model}</span>
               </span>
-              <small className="mono">{m.provider} / {m.model}</small>
+              {m.id === activeId && <Icon name="check" size="sm" />}
             </button>
           ))}
           {threadId2 !== null && (

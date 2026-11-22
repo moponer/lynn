@@ -11,6 +11,8 @@ import { endpointRiskLevel } from "../../shared/endpoint-risk";
 import type { AvatarState } from "../../shared/avatar";
 import type { AmbientMode } from "../../shared/ambient";
 import { AVATARS, avatarById, avatarFor } from "../../shared/avatars";
+import { BuiltinWallpaperPicker } from "./BuiltinWallpaperPicker";
+import { normalizeVoice, VOICE_PRESETS } from "../../shared/member-voice";
 import { MemberAvatar } from "../desk/MemberAvatar";
 import { PerfPanel } from "./PerfPanel";
 import { AboutPane } from "./settings/AboutPane";
@@ -18,10 +20,12 @@ import { ImSettingsPane } from "./settings/ImSettingsPane";
 import { PersonaPane } from "./settings/PersonaPane";
 import { askConfirm } from "./ConfirmCard";
 import { CapabilityCenter } from "./CapabilityCenter";
+import { MemberIdentity } from "./MemberIdentity";
 import { useT } from "../i18n";
 import type { I18nKey } from "../../shared/i18n-strings";
 import { Icon, type IconName , IconTile, TONE_OF} from "./Icon";
 import { VendorBadge } from "./VendorBadge";
+import { Skeleton } from "./Skeleton";
 
 // 桌宠/形象暂时停用（2026-11-15）：气泡文案随预览一起注释。
 // const BUBBLE: Record<AvatarState, string> = {
@@ -34,12 +38,13 @@ import { VendorBadge } from "./VendorBadge";
 //   standby: "待机中，随时叫我。",
 // };
 
+// 与 src/main/providers.ts 的 PRESETS 保持同源（2026-11-22 按 pi-ai@1.6.0 + 官方文档核对）
 const PRESETS = [
-  { name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
-  { name: "智谱 GLM", baseUrl: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4.6" },
-  { name: "Kimi", baseUrl: "https://api.moonshot.cn/v1", model: "kimi-k2-0905-preview" },
-  { name: "Qwen", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
-  { name: "MiniMax", baseUrl: "https://api.minimax.chat/v1", model: "MiniMax-M2" },
+  { name: "DeepSeek", baseUrl: "https://api.deepseek.com", model: "deepseek-flash" },
+  { name: "智谱 GLM", baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4", model: "glm-5.3" },
+  { name: "Kimi", baseUrl: "https://api.moonshot.cn/v1", model: "kimi-k3.1-pro" },
+  { name: "Qwen", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen4-max" },
+  { name: "MiniMax", baseUrl: "https://api.minimaxi.com/v1", model: "MiniMax-M3.1-Flash" },
 ];
 
 type Tab = "overview" | "model" | "persona" | "memory" | "team" | "auto" | "plugins" | "safety" | "im" | "look" | "data" | "about";
@@ -153,7 +158,7 @@ export function SettingsModal({
   wallpaper?: string;
   /** 壁纸旧版整体强度 */
   wallpaperStrength?: number;
-  wallpaperLayers?: { rail?: number; center?: number; card?: number; blur?: number };
+  wallpaperLayers?: { rail?: number; paper?: number; blur?: number };
   project?: { root: string; trusted: boolean; hasMcp: boolean; gated?: { mcp: boolean; skills: boolean } };
   usage: UsageView;
   onPrefs: (p: {
@@ -171,7 +176,7 @@ export function SettingsModal({
     voiceProxy?: string;
     wallpaper?: string;
     wallpaperStrength?: number;
-    wallpaperLayers?: { rail?: number; center?: number; card?: number; blur?: number };
+    wallpaperLayers?: { rail?: number; paper?: number; blur?: number };
   }) => void;
   onTheme: (id: ThemeId, mode: ThemeMode) => void;
   onAvatar: (on: boolean) => void;
@@ -258,6 +263,8 @@ export function SettingsModal({
   const [teamPending, setTeamPending] = useState("");
   /** 正在给哪个成员挑头像：`teamId:name`；展开的是就地的一排头像，不另开弹窗 */
   const [avatarPick, setAvatarPick] = useState<string | null>(null);
+  /** 正在查看谁的「角色与提示词」：`teamId:name`（就地展开，只读） */
+  const [inspectKey, setInspectKey] = useState<string | null>(null);
 
   /** 后台旧版本会把 team.* 当成未知方法抛出来：翻成"重启应用"，不把裸错误甩给用户 */
   const teamErrorText = (raw: string): string => {
@@ -321,6 +328,26 @@ export function SettingsModal({
       }
       setAvatarPick(null);
       setTeamMsg(`「${name}」的头像底色已换。`);
+      await refreshTeams();
+      onSaved();
+    } finally {
+      setTeamBusy(false);
+    }
+  };
+
+  /**
+   * 换语气（2026-11-20）：写的是**那一句话**本身，不是种子 id。
+   * 风铃可以自由写（≤40 字），用户在这里只能从种子里挑——种子即参考，不是白名单。
+   */
+  const chooseVoice = async (teamId: string, name: string, voice: string) => {
+    setTeamBusy(true);
+    try {
+      const r = await window.lynn.rpc("team.member.save", { teamId, name, voice });
+      if (!r.ok) {
+        setTeamMsg(teamErrorText(r.error));
+        return;
+      }
+      setTeamMsg(`「${name}」的语气已更新：下一单生效。`);
       await refreshTeams();
       onSaved();
     } finally {
@@ -594,6 +621,8 @@ export function SettingsModal({
   const [plugins, setPlugins] = useState<
     { id: string; name: string; version: string; tier: string; enabled: boolean; loadable: boolean; description?: string; slots?: string[]; view?: string }[]
   >([]);
+  /** 插件列表是否加载完（未加载完时概览待办用骨架屏，避免"没有待办"闪一下再冒出来） */
+  const [pluginsLoaded, setPluginsLoaded] = useState(false);
   /** 心跳巡检开关（M3-01）：null = 还没读到；开关走 config.prefs 即时生效 */
   const [heartbeat, setHeartbeat] = useState<boolean | null>(null);
   /** 顾问审阅开关（2026-11-14）：成员交回报后另一个模型独立审一遍 */
@@ -762,6 +791,7 @@ export function SettingsModal({
     try {
       const r = await window.lynn.rpc("plugins.list");
       const list = Array.isArray(r?.plugins) ? r.plugins : [];
+      setPluginsLoaded(true);
       setPlugins(
         list.map((p) => ({
           id: p.id,
@@ -1489,57 +1519,113 @@ export function SettingsModal({
                 }
                 const key = `remove:${tm.id}:${m.name}`;
                 const avKey = `${tm.id}:${m.name}`;
+                const meKey = `${tm.id}:${m.name}`;
+                const dissolved = tm.status !== "active";
+                const inspecting = inspectKey === meKey;
                 const currentAvatar = (avatarById(m.avatarId) ?? avatarFor(m.name)).id;
                 return (
-                  <div className="team-member" key={m.name}>
-                    <div className="sf-row">
+                  <div className={`team-member${inspecting ? " open" : ""}`} key={m.name}>
+                    {/* 头像与姓名必须在同一行（2026-11-20 修）：原来是 .sf-row + flex-wrap，
+                        长目标把整行挤断，头像被顶到上一行，看着像"卡片排版散了"。 */}
+                    <div className="tm-head">
                       <button
                         type="button"
                         className="team-av-btn"
                         title={t("team.avatarPick")}
-                        disabled={teamBusy || tm.status !== "active"}
+                        disabled={teamBusy || dissolved}
                         onClick={() => setAvatarPick(avatarPick === avKey ? null : avKey)}
                       >
-                        <MemberAvatar name={m.name} avatarId={m.avatarId} size={34} />
+                        <MemberAvatar name={m.name} avatarId={m.avatarId} size={36} />
                       </button>
-                      <div className="sf-row-main">
-                        <b>
-                          {m.name}
-                          <span className="sf-badge ok">{m.role}</span>
-                        </b>
-                        <small>{m.goal}</small>
-                        <small className="mono">{m.tools.length ? m.tools.join(" · ") : t("team.noTools")}</small>
+                      <div className="tm-id">
+                        <div className="tm-name">
+                          <b title={m.name}>{m.name}</b>
+                          <span className="sf-badge ok" title={t("team.role")}>{m.role}</span>
+                          {/* 语气（2026-11-20）：说话的样子。只影响腔调，不影响交付结构。 */}
+                          <select
+                            className="sf-input tm-voice"
+                            aria-label={t("team.voice")}
+                            title={m.voice || t("team.voiceHint")}
+                            value={
+                              VOICE_PRESETS.some((v) => v.line === normalizeVoice(m.voice))
+                                ? (VOICE_PRESETS.find((v) => v.line === normalizeVoice(m.voice))?.id ?? "")
+                                : m.voice
+                                  ? "__custom"
+                                  : ""
+                            }
+                            disabled={teamBusy || dissolved}
+                            onChange={(e) => {
+                              const id = e.target.value;
+                              if (id === "__custom") return;
+                              const line = VOICE_PRESETS.find((v) => v.id === id)?.line ?? "";
+                              void chooseVoice(tm.id, m.name, line);
+                            }}
+                          >
+                            <option value="">{t("team.voiceDefault")}</option>
+                            {m.voice && !VOICE_PRESETS.some((v) => v.line === normalizeVoice(m.voice)) && (
+                              <option value="__custom">{m.voice}</option>
+                            )}
+                            {VOICE_PRESETS.map((v) => (
+                              <option key={v.id} value={v.id} title={v.line}>
+                                {v.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <small className="tm-goal" title={m.goal}>{m.goal || t("team.goalEmpty")}</small>
                       </div>
-                      <div className="sf-inline">
+                    </div>
+                    <div className="tm-foot">
+                      <small className="tm-tools mono" title={m.tools.join(" · ")}>
+                        {m.tools.length ? m.tools.join(" · ") : t("team.noTools")}
+                      </small>
+                      <div className="tm-acts">
                         <button
                           type="button"
                           className="sf-btn"
-                          disabled={teamBusy || tm.status !== "active"}
                           onClick={() => {
-                            setTeamMsg("");
-                            setTeamPending("");
-                            setEditingMember({ teamId: tm.id, name: m.name, role: m.role, goal: m.goal, body: m.body });
+                            setAvatarPick(null);
+                            setInspectKey(inspecting ? null : meKey);
                           }}
                         >
-                          {t("team.edit")}
+                          {inspecting ? t("common.close") : t("team.inspect")}
                         </button>
+                        {!dissolved && (
+                          <button
+                            type="button"
+                            className="sf-btn"
+                            disabled={teamBusy}
+                            onClick={() => {
+                              setTeamMsg("");
+                              setTeamPending("");
+                              setInspectKey(null);
+                              setEditingMember({ teamId: tm.id, name: m.name, role: m.role, goal: m.goal, body: m.body });
+                            }}
+                          >
+                            {t("team.edit")}
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="sf-btn danger"
-                          disabled={teamBusy || tm.status !== "active"}
+                          disabled={teamBusy}
+                          title={dissolved ? t("team.removeForeverHint") : t("team.removeHint")}
                           onClick={() => {
                             if (teamPending !== key) {
                               setTeamPending(key);
-                              setTeamMsg(t("team.removeConfirm"));
+                              setTeamMsg(dissolved ? t("team.removeForeverConfirm") : t("team.removeConfirm"));
                               return;
                             }
                             void removeMember(tm.id, m.name);
                           }}
                         >
-                          {teamPending === key ? t("team.confirm") : t("team.remove")}
+                          {teamPending === key ? t("team.confirm") : dissolved ? t("team.removeForever") : t("team.remove")}
                         </button>
                       </div>
                     </div>
+                    {inspecting && (
+                      <MemberIdentity teamId={tm.id} name={m.name} avatarId={m.avatarId} onClose={() => setInspectKey(null)} />
+                    )}
                     {avatarPick === avKey && (
                       <div className="team-av-pick" role="group" aria-label={`${m.name} 的头像`}>
                         {/* 12 个槽位各是一款画风（2026-11-13）：选的是"哪张脸"，不是底色 */}
@@ -2226,9 +2312,21 @@ export function SettingsModal({
                   </span>
                   {wallpaper && (
                     <small className="sf-hint" title={wallpaper}>
-                      {wallpaper}
+                      {wallpaper.startsWith("builtin:") ? `${t("look.wallBuiltin")} · ${wallpaper.slice(8)}` : wallpaper}
                     </small>
                   )}
+                </span>
+              </div>
+              <div className="sf-prop">
+                <span className="sf-prop-k">{t("look.wallBuiltin")}</span>
+                <span className="sf-prop-v">
+                  <BuiltinWallpaperPicker
+                    current={wallpaper}
+                    onPick={(id) => {
+                      onPrefs({ trayOnClose, notify, lang, wallpaper: id });
+                      window.dispatchEvent(new Event("lynn:wallpaper"));
+                    }}
+                  />
                 </span>
               </div>
               <div className="sf-prop">
@@ -2261,28 +2359,35 @@ export function SettingsModal({
                 <span className="sf-prop-v">
                   <span className="sf-inline">
                     <button type="button" className="sf-btn" disabled={!wallpaper || !wallpaperLayers} onClick={() => {
-                      onPrefs({ trayOnClose, notify, lang, wallpaperLayers: { rail: 78, center: 85, card: 92, blur: 12 } });
+                      onPrefs({ trayOnClose, notify, lang, wallpaperLayers: { rail: 65, paper: 80, blur: 12 } });
                       window.dispatchEvent(new Event("lynn:wallpaper"));
                     }}>{t("look.wallReset")}</button>
                   </span>
+                  {/* 壁纸只在暗色下生效（2026-11-20）；浅色下这里只是保留设置。 */}
+                  {/* 三个滑块：面板不透明度 / 纸面明暗 / 壁纸磨砂。 */}
+                  {/* 三栏同一层，所以只有一个「面板不透明度」。 */}
                   {([
-                    ["rail", "look.wallRail", 78, 75, 100],
-                    ["center", "look.wallCenter", 85, 85, 100],
-                    ["card", "look.wallCard", 92, 92, 100],
+                    ["rail", "look.wallRail", 65, 50, 100],
+                    ["paper", "look.wallPaper", 80, 1, 100],
                     ["blur", "look.wallBlur", 12, 0, 18],
-                  ] as const).map(([key, label, fallback, min, max]) => (
-                    <label className="sf-inline" key={key}>
-                      <span>{t(label)}</span>
-                      <input type="range" min={min} max={max} step={key === "blur" ? 2 : 1}
-                        value={wallpaperLayers?.[key] ?? fallback} disabled={!wallpaper}
-                        onChange={(e) => {
-                          onPrefs({ trayOnClose, notify, lang, wallpaperLayers: { rail: wallpaperLayers?.rail ?? 78, center: wallpaperLayers?.center ?? 85, card: wallpaperLayers?.card ?? 92, blur: wallpaperLayers?.blur ?? 12, [key]: Number(e.target.value) } });
-                          window.dispatchEvent(new Event("lynn:wallpaper"));
-                        }} aria-label={t(label)} />
-                      <span className="mono">{wallpaperLayers?.[key] ?? fallback}{key === "blur" ? "px" : "%"}</span>
-                    </label>
-                  ))}
+                  ] as const).map(([key, label, fallback, min, max]) => {
+                    return (
+                      <label className="sf-inline" key={key}>
+                        <span>{t(label)}</span>
+                        <input type="range" min={min} max={max} step={key === "blur" ? 2 : 1}
+                          value={wallpaperLayers?.[key] ?? fallback} disabled={!wallpaper}
+                          onChange={(e) => {
+                            onPrefs({ trayOnClose, notify, lang, wallpaperLayers: { rail: wallpaperLayers?.rail ?? 65, paper: wallpaperLayers?.paper ?? 80, blur: wallpaperLayers?.blur ?? 12, [key]: Number(e.target.value) } });
+                            window.dispatchEvent(new Event("lynn:wallpaper"));
+                          }} aria-label={t(label)} />
+                        <span className="mono">
+                          {`${wallpaperLayers?.[key] ?? fallback}${key === "blur" ? "px" : "%"}`}
+                        </span>
+                      </label>
+                    );
+                  })}
                   <small className="sf-hint">{t("look.wallAdvancedHint")}</small>
+                  {mode === "light" && <small className="sf-hint">{t("look.wallLightHint")}</small>}
                 </span>
               </div>
             </div>
@@ -2806,7 +2911,9 @@ export function SettingsModal({
 <IconTile name="target" tone={TONE_OF.target} size={24} />
 <b>{t("overview.todoTitle")}</b>
           </div>
-          {todos.length === 0 ? (
+          {!pluginsLoaded ? (
+            <Skeleton rows={2} label={t("overview.loadingTodos")} />
+          ) : todos.length === 0 ? (
             <p className="sf-empty">{t("overview.allClear")}</p>
           ) : (
             <div className="sf-list">

@@ -12,6 +12,25 @@
 
 import type { FeedCard } from "../../shared/contract";
 
+/**
+ * 按 seq 稳定排序（P1-E，2026-11-22）。
+ *
+ * 为什么：卡片物理位置会被"结论挪末/进度贴底"搬动，顺序不能只信数组位置。
+ * seq 是落卡/搬卡时赋予的逻辑序；缺 seq 的卡（老数据）用其原索引兜底。
+ * 稳定：seq 相同（如贴 live 的进度卡与 live）保持原数组顺序。
+ */
+export function orderBySeq<T extends { seq?: number }>(cards: readonly T[]): T[] {
+  return [...cards]
+    .map((c, i) => ({ c, i }))
+    .sort((a, b) => {
+      const sa = typeof a.c.seq === "number" ? a.c.seq : a.i;
+      const sb = typeof b.c.seq === "number" ? b.c.seq : b.i;
+      if (sa !== sb) return sa - sb;
+      return a.i - b.i;
+    })
+    .map((x) => x.c);
+}
+
 /** 一页补回多少条 */
 export const FEED_PAGE_SIZE = 80;
 /** 渲染窗口上限（C2）：到顶后不再加，防止 DOM 里挂着全部历史 */
@@ -73,10 +92,12 @@ export interface FeedWindowOptions {
  * 算一次窗口。纯函数：给定同样的输入永远同样的输出（因此可以被 memo / 单测）。
  */
 export function feedWindow(cards: readonly FeedCard[], opts: FeedWindowOptions): FeedWindow {
-  const split = feedSplitIndex(cards, opts.collapseHistory);
+  // P1-E：先按 seq 排成权威顺序，再做窗口切分（切分点/最近 N 条都基于正确顺序）。
+  const ordered = orderBySeq(cards);
+  const split = feedSplitIndex(ordered, opts.collapseHistory);
   const historyCount = split > 0 ? split : 0;
   const base =
-    opts.collapseHistory && !opts.showHistory && split > 0 ? cards.slice(split) : cards;
+    opts.collapseHistory && !opts.showHistory && split > 0 ? ordered.slice(split) : ordered;
   const capped = opts.visibleCount >= FEED_MAX_VISIBLE;
   const recent = base.slice(-Math.min(opts.visibleCount, FEED_MAX_VISIBLE));
 
@@ -86,7 +107,7 @@ export function feedWindow(cards: readonly FeedCard[], opts: FeedWindowOptions):
    * 现在取最近 3 张，并且跳过已经在 recent 里的（不重复渲染）。
    */
   const recentIds = new Set(recent.map((c) => c.id));
-  const pinned = cards
+  const pinned = ordered
     .filter((c) => c.kind === "system" && Boolean(c.code) && Boolean(c.action) && c.action !== "none")
     .filter((c) => !recentIds.has(c.id))
     .slice(-FEED_MAX_PINNED);
@@ -107,4 +128,37 @@ export function feedWindow(cards: readonly FeedCard[], opts: FeedWindowOptions):
 /** 下一窗口的条数：有上限，到顶就不再涨（C2） */
 export function nextVisibleCount(current: number): number {
   return Math.min(FEED_MAX_VISIBLE, current + FEED_PAGE_SIZE);
+}
+
+/**
+ * 合并连续的系统消息（2026-11-20）。
+ *
+ * 为什么：心跳巡检、群公告、清理提示这类系统事件常连着来两三条，
+ * 每条都占一行"系统 + 时间 + 正文"，把真正的对话挤得没地方 —— 那是纯噪音。
+ *
+ * 规则（保守，不改语义）：
+ *  · 只有**相邻**且**同 tone** 的系统消息合并；
+ *  · 合并后保留第一条的 id / 时间，正文用换行拼接；
+ *  · 带 action 的**不合并**（它可能有"去处理"按钮，合并会让按钮指向不明）；
+ *  · 错误（bad）不合并 —— 每条错误都要单独看见。
+ */
+export function mergeSystemCards(cards: readonly FeedCard[]): FeedCard[] {
+  const out: FeedCard[] = [];
+  for (const c of cards) {
+    const prev = out[out.length - 1];
+    const mergeable =
+      c.kind === "system" &&
+      prev?.kind === "system" &&
+      (prev.systemTone ?? "notice") === (c.systemTone ?? "notice") &&
+      !c.code &&
+      !prev.code &&
+      (!c.action || c.action === "none") &&
+      (!prev.action || prev.action === "none");
+    if (mergeable) {
+      out[out.length - 1] = { ...prev, text: `${prev.text ?? ""}\n${c.text ?? ""}` };
+      continue;
+    }
+    out.push(c);
+  }
+  return out;
 }

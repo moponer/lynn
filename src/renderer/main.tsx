@@ -13,7 +13,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { CaptureOverlay } from "./capture/CaptureOverlay";
 // 样式表加载顺序（顺序即优先级，同选择器后者胜）：
 //   tokens.css     值（颜色/字号/间距/圆角/层级/阴影）—— 唯一来源
-//   dispatch.css   值台布局与专有组件
+//   dispatch.css   任务台布局与专有组件
 //   components.css 跨页面组件原语（按钮/卡片/表单/徽章/空态）
 //   capture.css    截图窗（独立窗口，只借令牌）
 // components.css 放在 dispatch.css 之后：原语是唯一真相，页面样式里的

@@ -42,9 +42,6 @@ export const AVATARS: AvatarSpec[] = [
   { id: "a12", label: "卡通头 12", color: "#9a8f7a", seed: "温砚-12", style: "toonHead" },
 ];
 
-/** 兼容旧引用名 */
-export const CHAR_AVATARS = AVATARS;
-export const ALL_AVATARS = AVATARS;
 
 export function isAvatarId(id: unknown): id is string {
   return typeof id === "string" && AVATARS.some((a) => a.id === id);

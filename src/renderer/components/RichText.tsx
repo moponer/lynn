@@ -1,4 +1,4 @@
-import { memo, useMemo, type ReactNode } from "react";
+import { isValidElement, memo, useMemo, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import hljs from "highlight.js/lib/core";
@@ -60,6 +60,14 @@ export function langOf(extOrLang: string): string | undefined {
   return ALIAS[key];
 }
 
+/** 路径/文件名 → 扩展名（取 basename 最后一个点之后，小写；没有点就不猜） */
+export function extOf(path?: string): string {
+  if (!path) return "";
+  const base = String(path).split(/[\\/]/).pop() ?? "";
+  const dot = base.lastIndexOf(".");
+  return dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
+}
+
 function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
@@ -87,10 +95,13 @@ export function HighlightedCode({
   path?: string;
   lineNumbers?: boolean;
 }) {
-  const html = useMemo(() => highlightHtml(code, lang || path || ""), [code, lang, path]);
+  // path 是完整相对路径（插件详情的 "plugin.json"、预览抽屉的 "artifacts/x.md"），
+  // 必须拆出扩展名再选语言——整串喂给 langOf 永远认不出，详情页就会一直"没有代码高亮"（2026-11-21）。
+  const ext = extOf(path);
+  const html = useMemo(() => highlightHtml(code, lang || ext), [code, lang, ext]);
   // 高亮 HTML 可能由跨行 span 组成，只能完整注入；行号另从原始源码计算，绝不拆高亮结果。
   const numbers = useMemo(() => code.split("\n").map((_, index) => index + 1), [code]);
-  const label = langOf(lang || path || "") ?? (path ? path.split(".").pop() : undefined);
+  const label = langOf(lang || ext) ?? (ext || undefined);
   return (
     <div className={`hl-code${lineNumbers ? " hl-numbered" : ""}`} data-lang={label || undefined}>
       {label && <span className="hl-lang mono">{label}</span>}
@@ -119,6 +130,19 @@ function nodeText(node: ReactNode): string {
 }
 
 const COMPONENTS: Components = {
+  /**
+   * 模型常用「单独一行 **粗体**」当小节标题（不是 Markdown 的 ###）。
+   * 如果原样当 <p>，它和正文同字号、同字重，长回复就会糊成一堵墙。
+   * 这里只认「整段只有一个 strong」的段落，抬成 .md-section；带正文的加粗不受影响。
+   */
+  p({ children }) {
+    const list = Array.isArray(children) ? children : [children];
+    const meaningful = list.filter((ch) => !(typeof ch === "string" && ch.trim() === ""));
+    if (meaningful.length === 1 && isValidElement(meaningful[0]) && meaningful[0].type === "strong") {
+      return <p className="md-section">{meaningful[0]}</p>;
+    }
+    return <p>{children}</p>;
+  },
   a({ href, children, ...props }) {
     return (
       <a

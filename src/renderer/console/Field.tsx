@@ -199,14 +199,20 @@ export function Field({
   scope = "all",
   focusId = null,
   onStats,
+  visible = true,
 }: {
   desk: Desk;
   onPick?: (jobId: string | null, at?: { x: number; y: number }) => void;
   /** all = 全量（所有在办工单的簇）；node = 只留 focusId 那一簇 */
   scope?: "all" | "node";
   focusId?: string | null;
-  /** 读数：节点 / 链路 / 帧（原型右下角的那三个数字，节流上报，不每帧 setState） */
-  onStats?: (s: { nodes: number; links: number; fps: number }) => void;
+  /**
+   * 视图是否真的在屏幕上（2026-11-21 keep-alive）：切走后停止 rAF 循环，
+   * 切回来再起。隐藏的全景台不该继续以 60fps 画一张没人看的球面。
+   */
+  visible?: boolean;
+  /** 读数：节点 / 链路（节流上报，不每帧 setState；调用方应写到外部仓库，别 setState 在这里的父级） */
+  onStats?: (s: { nodes: number; links: number }) => void;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const cvRef = useRef<HTMLCanvasElement>(null);
@@ -379,6 +385,26 @@ export function Field({
       c.globalAlpha = 1;
     };
 
+    /**
+     * 球层重建要**推迟到空闲帧**（2026-11-21）。
+     *
+     * buildGlobe 要在整块画布上画 150 颗星 + 五层外辉 + 球面明暗（dpr 2 时是
+     * 2000×1800 像素），同步跑就是切进全景台那一下的卡顿本体。
+     * 主循环在 G.globe 为空时会退回纯色底（见 frameDraw），所以推迟是安全的：
+     * 先出画面，再补质感。
+     */
+    let globeJob: number | null = null;
+    const scheduleGlobe = () => {
+      if (globeJob !== null) return;
+      const run = () => {
+        globeJob = null;
+        buildGlobe();
+      };
+      const idle = (window as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
+        .requestIdleCallback;
+      globeJob = idle ? idle(run, { timeout: 400 }) : window.setTimeout(run, 0);
+    };
+
     const resize = () => {
       const w = wrap.clientWidth;
       const h = wrap.clientHeight;
@@ -391,7 +417,8 @@ export function Field({
       g.current.H = h;
       g.current.dpr = dpr;
       g.current.pal = readPal();
-      buildGlobe();
+      // 首帧不建球层（见上）：先让画面出来
+      scheduleGlobe();
       layoutClusters(g.current);
     };
 
@@ -401,18 +428,26 @@ export function Field({
     // 主题切换会改 data-mode：球层的颜色与明暗要跟着重建
     const mo = new MutationObserver(() => {
       g.current.pal = readPal();
-      buildGlobe();
+      scheduleGlobe();
     });
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-mode", "data-theme", "class"] });
 
     return () => {
       ro.disconnect();
       mo.disconnect();
+      if (globeJob !== null) {
+        const cancel = (window as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+        if (cancel) cancel(globeJob);
+        else window.clearTimeout(globeJob);
+      }
     };
   }, []);
 
   // ---------- 主循环 ----------
+  // visible = false（视图被 keep-alive 隐藏）时整条循环不启动：省电，也避免切回时
+  // 两套 rAF 同时画同一张画布。
   useEffect(() => {
+    if (!visible) return;
     const cv = cvRef.current;
     const wrap = wrapRef.current;
     if (!cv || !wrap) return;
@@ -422,12 +457,11 @@ export function Field({
     let raf = 0;
     let last = performance.now();
     let statAt = last;
-    let statFrames = 0;
 
     const syncGraph = () => {
       const deskNow = dataRef.current;
       const { scope: sc, focusId: fid } = viewRef.current;
-      // 只画**本群**的簇（2026-11-15）：与值台同一口径，别群的单不占球面
+      // 只画**本群**的簇（2026-11-15）：与任务台同一口径，别群的单不占球面
       // （否则在 B 群会看到 A 群的节点亮着，点开还是别群的单）。
       const all = jobsInThread(deskNow).filter((j) => j.group !== "archived");
       // 节点视图：只画被锁定的那一簇（没锁就退回全量，别把球面清空）
@@ -451,7 +485,10 @@ export function Field({
           G.clusters.push(c);
           G.ripples.push({ x: G.W / 2, y: G.H / 2, r: 6, a: 1, color: "phos" });
         }
-        for (const n of nodesOf(job, deskNow)) {
+        // nodesOf 每帧每单只算一次（2026-11-21）：原来在建节点与过滤旧节点时各调一次，
+        // 而它内部要遍历全部成员 —— 节点数 × 成员数的纯浪费，且在 60fps 循环里。
+        const want = nodesOf(job, deskNow);
+        for (const n of want) {
           let gn = c.nodes.find((x) => x.id === n.id);
           if (!gn) {
             gn = {
@@ -473,8 +510,9 @@ export function Field({
           gn.label = n.label;
           gn.state = n.state;
         }
-        const want = nodesOf(job, deskNow);
-        c.nodes = c.nodes.filter((gn) => want.some((n) => n.id === gn.id));
+        // 同一个 want 复用：只留还在的节点（用 Set 查，别在循环里 some 扫数组）
+        const alive = new Set(want.map((n) => n.id));
+        c.nodes = c.nodes.filter((gn) => alive.has(gn.id));
         if (job.action === "unblock" || job.status === "blocked") c.alertUntil = performance.now() + 800;
       }
       G.clusters = G.clusters.filter((c) => live.some((j) => j.id === c.jobId));
@@ -907,12 +945,10 @@ export function Field({
       });
 
       // 读数节流上报：每 900ms 一次，避免每帧 setState 把 React 拖成幻灯片
-      statFrames += 1;
       if (now - statAt >= 900) {
         const nodes = G.clusters.reduce((a, c) => a + c.nodes.length, 0);
         const links = G.clusters.reduce((a, c) => a + c.edges.length, 0);
-        statsRef.current?.({ nodes, links, fps: Math.round((statFrames * 1000) / (now - statAt)) });
-        statFrames = 0;
+        statsRef.current?.({ nodes, links });
         statAt = now;
       }
 
@@ -923,7 +959,23 @@ export function Field({
     return () => {
       window.cancelAnimationFrame(raf);
     };
-  }, []);
+  }, [visible]);
+
+  /**
+   * Esc 解除球面锁定（2026-11-20）。
+   * 提示里一直写着 Esc，但从来没绑过键 —— 用户按了没反应，比不写更糟。
+   * 这里补上：只在真的锁着东西时才处理，且不阻止冒泡（其它 Esc 用途照常）。
+   */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (!g.current.locked) return;
+      g.current.locked = null;
+      onPick?.(null, { x: 0, y: 0 });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onPick]);
 
   // ---------- 命中测试：悬停光标 / 点击锁定 ----------
   const hit = (mx: number, my: number): GNode | null => {

@@ -6,6 +6,7 @@ import { useT } from "../i18n";
 import { Icon } from "../components/Icon";
 import { Slot, SandboxAction, useUiPlugins } from "./ui-host";
 import { ModelSwitcher } from "./ModelSwitcher";
+import { WorkspaceMenu } from "./WorkspaceMenu";
 
 import { useTick } from "./use-tick";
 import type { CaptureShot, QueueItem, UsageView } from "../../shared/contract";
@@ -22,6 +23,17 @@ export function ComposerZone({
   onAbort,
   onQueue,
   captureShot,
+  busyElsewhere,
+  onClearWorkspace,
+  onUseDefaultWorkspace,
+  onAddReadRoots,
+  onRemoveReadRoot,
+  onTrustProject,
+  workspacePrimary,
+  workspaceExtras = [],
+  defaultWorkspace,
+  projectGated,
+  projectTrusted,
   members,
   pendingAt,
   // usage / tokensUsed 仍由 Desk 传入（接口不变），但输入台不再渲染第二枚用量计：
@@ -32,6 +44,7 @@ export function ComposerZone({
   onDraftChange,
   threadId,
   projectLabel,
+  onPickProject,
 }: {
   configured: boolean;
   turn: Desk["turn"];
@@ -50,14 +63,14 @@ export function ComposerZone({
   /** @ 提及的项目文件检索（M1-16） */
   onFileSearch?: (q: string) => Promise<{ path: string; size: number }[]>;
   onAbort: () => void;
-  onQueue: (action: "clear" | "remove", id?: string) => void;
+  onQueue: (action: "clear" | "remove" | "update" | "now", id?: string, text?: string) => void;
   /** 全局快捷键截好的图：按 id 注入本轮随附，用户自己决定发不发 */
   captureShot?: CaptureShot | null;
   /** 群里可点名的人（本群成员排前面，由 DeskView 排好序） */
   members?: { name: string; role?: string }[];
   /** 右键成员「@他说话」：把名字插进输入框 */
   pendingAt?: { name: string; nonce: number } | null;
-  /** 会话用量（保留在入参里：控制台/未来的紧凑输入台仍可能需要） */
+  /** 会话用量（保留在入参里：全景台/未来的紧凑输入台仍可能需要） */
   usage: UsageView;
   tokensUsed: number;
   /**
@@ -69,13 +82,35 @@ export function ComposerZone({
   onDraftChange?: (draft: string) => void;
   /** 当前会话 id：输入台上方的模型切换器按它刷新 */
   threadId?: string;
-  /** 当前工作区显示名（输入台上方提示，点开在顶栏管理） */
+  /** 当前工作区显示名（输入台上方提示，点和顶栏一样换工作区） */
   projectLabel?: string;
+  /** 换工作区：点输入台上方的工作区片先出菜单（顶栏同名入口同一份菜单） */
+  onPickProject?: () => void;
+  /** 别群正在执行：本群输入台据此说明"消息会排在本群" */
+  busyElsewhere?: { id: string; title: string };
+  onClearWorkspace?: () => void;
+  onUseDefaultWorkspace?: () => void;
+  onAddReadRoots?: () => void;
+  onRemoveReadRoot?: (path: string) => void;
+  onTrustProject?: (trusted: boolean) => void;
+  workspacePrimary?: string;
+  workspaceExtras?: { path: string; mode: "rw" | "ro"; label?: string }[];
+  /** 设置里的默认工作区（菜单第三项） */
+  defaultWorkspace?: string;
+  projectGated?: { mcp: boolean; skills: boolean };
+  projectTrusted?: boolean;
 }) {
   /** P9-1：插件崩了要能一键停用（卡槽里的错误卡会用到） */
   const { toggle: toggleUi } = useUiPlugins();
   const [draft, setDraft] = useState(initialDraft ?? "");
   const [mode, setMode] = useState<"queue" | "steer">("queue");
+  /** 工作区菜单（2026-11-20）：点芯片先出菜单，不直接弹系统目录框 */
+  const [wsMenu, setWsMenu] = useState(false);
+  const [wsPos, setWsPos] = useState({ top: 0, left: 0 });
+  const wsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const wsWrapRef = useRef<HTMLDivElement | null>(null);
+  /** 排队消息的就地编辑（一次只编一条） */
+  const [qEdit, setQEdit] = useState<{ id: string; text: string } | null>(null);
   const busy = turn.busy;
   const now = useTick(busy && Boolean(turn.activity));
   const elapsed = turn.activityAt ? Math.max(0, Math.floor((now - turn.activityAt) / 1000)) : 0;
@@ -277,12 +312,49 @@ export function ComposerZone({
       <div className="composer-top">
         <div className="composer-top-left">
           <ModelSwitcher threadId={threadId} />
-          {projectLabel && (
-            <span className="composer-proj" title={t("top.projectHint", { dir: projectLabel })}>
+          {/* 工作区芯片（2026-11-20 重做）：点一下先出菜单——本次不设工作区 / 选择目录 /
+              使用默认工作区 / 只读目录。以前直接弹系统目录框，想"这单先不用工作区"的人
+              被逼着先选一个目录才能开始。没有工作区时也常显，芯片写「无工作区」，
+              保证入口永远在。 */}
+          <div className="wsmenu-wrap" ref={wsWrapRef}>
+            <button
+              type="button"
+              ref={wsBtnRef}
+              className="composer-proj"
+              title={workspacePrimary ?? t("top.noWorkspaceHint")}
+              aria-haspopup="menu"
+              aria-expanded={wsMenu}
+              onClick={() => {
+                const r = wsBtnRef.current?.getBoundingClientRect();
+                if (r) setWsPos({ top: r.bottom + 6, left: r.left });
+                setWsMenu((v) => !v);
+              }}
+            >
               <Icon name="folder" size="sm" />
-              <span>{projectLabel}</span>
-            </span>
-          )}
+              <span>{projectLabel ?? t("top.noWorkspace")}</span>
+              <Icon name="chev" size="xs" />
+            </button>
+            {wsMenu && (
+              <WorkspaceMenu
+                x={wsPos.left}
+                y={wsPos.top}
+                label={projectLabel ?? t("top.noWorkspace")}
+                primary={workspacePrimary}
+                extras={workspaceExtras}
+                defaultWorkspace={defaultWorkspace}
+                gated={projectGated}
+                trusted={projectTrusted}
+                onClose={() => setWsMenu(false)}
+                ignore={wsWrapRef}
+                onPickProject={onPickProject}
+                onClearWorkspace={onClearWorkspace}
+                onUseDefault={onUseDefaultWorkspace}
+                onAddReadRoots={onAddReadRoots}
+                onRemoveReadRoot={onRemoveReadRoot}
+                onTrustProject={onTrustProject}
+              />
+            )}
+          </div>
         </div>
         <div className="composer-top-right">{captureBtn}</div>
       </div>
@@ -301,22 +373,81 @@ export function ComposerZone({
               {elapsed > 0 ? ` · ${t("composer.elapsed", { s: elapsed })}` : ""}
             </span>
           )}
-          {queue.length > 0 && (
-            <>
-              <span className="dchip">{t("composer.queued", { n: queue.length })}</span>
-              {queue.map((q) => (
-                <span key={q.id} className="dchip" title={q.text}>
-                  {q.text.slice(0, 12)}
-                  <button type="button" className="x" onClick={() => onQueue("remove", q.id)} title={t("composer.withdraw")}>
-                    ×
-                  </button>
-                </span>
-              ))}
-              <button type="button" className="strip-link" onClick={() => onQueue("clear")}>
-                {t("common.clear")}
-              </button>
-            </>
+        </div>
+      )}
+
+      {/* 排队面板（2026-11-20）：只要本群有排队就显示（不再只在 busy 时出），
+          每条都能「立即发送 / 编辑 / 删除」。别群在跑时也看得见自己的消息排在这里。 */}
+      {queue.length > 0 && (
+        <div className="queue-strip" role="list" aria-label={t("composer.queueTitle")}>
+          <span className="lbl">
+            {t("composer.queued", { n: queue.length })}
+            {busyElsewhere ? ` · ${t("composer.queueElsewhere", { name: busyElsewhere.title })}` : ""}
+          </span>
+          {queue.map((q) =>
+            qEdit?.id === q.id ? (
+              <span className="queue-item editing" key={q.id} role="listitem">
+                <input
+                  className="qin"
+                  value={qEdit.text}
+                  autoFocus
+                  aria-label={t("composer.queueEdit")}
+                  onChange={(e) => setQEdit({ id: q.id, text: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      const text = qEdit.text.trim();
+                      if (text) onQueue("update", q.id, text);
+                      setQEdit(null);
+                    } else if (e.key === "Escape") {
+                      setQEdit(null);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="qact on"
+                  title={t("composer.queueSave")}
+                  onClick={() => {
+                    const text = qEdit.text.trim();
+                    if (text) onQueue("update", q.id, text);
+                    setQEdit(null);
+                  }}
+                >
+                  <Icon name="check" size="xs" />
+                </button>
+                <button type="button" className="qact" title={t("composer.queueCancel")} onClick={() => setQEdit(null)}>
+                  <Icon name="close" size="xs" />
+                </button>
+              </span>
+            ) : (
+              <span className="queue-item" key={q.id} role="listitem" title={q.text}>
+                <span className="qtext">{q.text}</span>
+                <button type="button" className="qact" title={t("composer.queueNow")} onClick={() => onQueue("now", q.id)}>
+                  <Icon name="send" size="xs" />
+                </button>
+                <button
+                  type="button"
+                  className="qact"
+                  title={t("composer.queueEdit")}
+                  onClick={() => setQEdit({ id: q.id, text: q.text })}
+                >
+                  <Icon name="pen" size="xs" />
+                </button>
+                <button
+                  type="button"
+                  className="qact"
+                  title={t("composer.queueRemove")}
+                  onClick={() => onQueue("remove", q.id)}
+                >
+                  <Icon name="close" size="xs" />
+                </button>
+              </span>
+            ),
           )}
+          <button type="button" className="strip-link" onClick={() => onQueue("clear")}>
+            {t("common.clear")}
+          </button>
         </div>
       )}
 
@@ -476,8 +607,9 @@ export function ComposerZone({
 
       {/* 只有真有状态才出这一行（排队/发送中/失败）；没状态就完全不渲染，
           不再留一个空 div 占高度——截图按钮已经移到上方顶部栏了。 */}
-      {(busy || sending || sendErr || captureErr) && (
+      {(busy || sending || sendErr || captureErr || busyElsewhere) && (
         <div className="composer-hint">
+          {busyElsewhere && <span className="mono">{t("composer.queueElsewhere")}</span>}
           {busy && <span className="mono">{t("composer.canQueue")}</span>}
           {sending && <span className="mono">{t("composer.sending")}</span>}
           {sendErr && <span className="capture-err">{t("composer.sendFail", { err: sendErr })}</span>}

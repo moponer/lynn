@@ -1,8 +1,9 @@
 import type { PermissionMode } from "../../shared/contract";
+import type { StageViewOption } from "../components/StageSwitch";
 import type { Desk } from "../desk/model";
 
 /**
- * 控制台视图的入参（`stage.console` 卡槽传给注册表里的组件）。
+ * 全景台视图的入参（`stage.console` 卡槽传给注册表里的组件）。
  *
  * 约定：视图只读 Desk 模型与回调，**不自己发 rpc 取业务数据**——
  * 快照与事件订阅在 App 里已经拉好，视图重渲染不产生新的后端请求。
@@ -11,22 +12,30 @@ export interface ConsoleViewProps {
   desk: Desk;
   permission: PermissionMode;
   configured: boolean;
-  /** 退回值台（桌面版） */
+  /** 退回任务台（桌面版） */
   onExit: () => void;
+  /**
+   * 切到别的舞台视图（2026-11-21 契约升级）：stage.view 插件视图与任务台/全景台
+   * 并列进切换器，全景台的顶栏不再只有"回任务台"一条路。
+   */
+  onStage?: (id: string) => void;
+  /** 可选舞台视图全列表（desk 恒在 + console + stage.view 插件），切换器按它画档位 */
+  stageViews: StageViewOption[];
+
   onSend: (text: string) => void;
   /**
-   * 控制台 `cd` 命令：空参数 = 选目录；`-` = 回默认工作区；`--none` = 这次不用工作区；
+   * 全景台 `cd` 命令：空参数 = 选目录；`-` = 回默认工作区；`--none` = 这次不用工作区；
    * 其它按路径解析（相对路径基于当前根）。返回一句人话回执。
    */
   onCd?: (arg: string) => Promise<string>;
   onAbort: () => void;
   /**
    * 终止本群（2026-11-15）：成员停机 + 当前回合中断 + 心跳/巡检/验收叫醒/定时任务全停。
-   * 与「停止本轮」是两件事，值台在频道标题栏有入口，控制台放在底栏。
+   * 与「停止本轮」是两件事，任务台在频道标题栏有入口，全景台放在底栏。
    */
   onHalt?: () => void;
   onOpenSettings: () => void;
-  /** 底栏权限档（plan / ask / auto / full）：与值台同一个 RPC，控制台不另存一份状态 */
+  /** 底栏权限档（plan / ask / auto / full）：与任务台同一个 RPC，全景台不另存一份状态 */
   onPermission: (mode: PermissionMode) => void;
   onDecisionResolve: (
     id: string,

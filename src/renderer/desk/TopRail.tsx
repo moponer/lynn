@@ -2,11 +2,13 @@
 import { useRef, useState } from "react";
 import { useT } from "../i18n";
 import { Icon } from "../components/Icon";
-import { Menu, MenuCap } from "../components/Menu";
+import { WorkspaceMenu } from "./WorkspaceMenu";
 import { WindowControls } from "../components/WindowControls";
 import { Slot, SandboxHtml } from "./ui-host";
 import { fmtTokens } from "./model";
 import { UsageMeter } from "../components/UsageMeter";
+import { ContextCapacityCard } from "../components/ContextCapacityCard";
+import { StageSwitch, type StageView, type StageViewOption } from "../components/StageSwitch";
 import type { Desk } from "./model";
 import type { PermissionMode } from "../../shared/contract";
 import type { I18nKey } from "../../shared/i18n-strings";
@@ -29,6 +31,11 @@ export function TopRail({
   onAddReadRoots,
   onRemoveReadRoot,
   onTrustProject,
+  defaultWorkspace,
+  onUseDefaultWorkspace,
+  stage,
+  stageViews,
+  onStage,
 }: {
   desk: Desk;
   permission: PermissionMode;
@@ -40,7 +47,7 @@ export function TopRail({
   rightOpen?: boolean;
   onToggleRight?: () => void;
   mode?: "desk" | "review";
-  /** 审查台返回值台（E2）：唯一的深页面必须有显式出口，不能靠空态里的斜体链接 */
+  /** 审查台返回任务台（E2）：唯一的深页面必须有显式出口，不能靠空态里的斜体链接 */
   onBack?: () => void;
   /** 换当前会话的工作区（项目根） */
   onPickProject?: () => void;
@@ -52,18 +59,28 @@ export function TopRail({
   onRemoveReadRoot?: (path: string) => void;
   /** 改当前项目的信任（项目级 MCP 与技能只在信任时生效） */
   onTrustProject?: (trusted: boolean) => void;
+  /** 设置里的默认工作区（工作区菜单的「使用默认工作区」） */
+  defaultWorkspace?: string;
+  onUseDefaultWorkspace?: () => void;
+  /** 当前主视图；只有 Desk 会传（审查台是深页面，不显示视图切换） */
+  stage?: StageView;
+  /** 可选主视图全列表：只剩一档时切换器整个不出现（2026-11-21 起为动态列表） */
+  stageViews?: StageViewOption[];
+  /** 切主视图：固定在品牌右侧，档位并列 */
+  onStage?: (v: StageView) => void;
 }) {
   const [wsMenu, setWsMenu] = useState(false);
   /** 菜单用 fixed 定位：顶栏与图纸都有 overflow / 层叠上下文，absolute 会被裁掉或盖住 */
   const [wsPos, setWsPos] = useState({ top: 0, left: 0 });
   const wsRef = useRef<HTMLDivElement | null>(null);
   const wsBtnRef = useRef<HTMLButtonElement | null>(null);
-  const shortName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
   const extras = desk.workspaceExtras;
+  const t = useT();
+  /** 没有工作区时不要把数据层兜底的"临时"印在芯片上（2026-11-20） */
+  const wsLabel = desk.workspaceProjectName ?? (desk.workspacePrimary ? desk.project : t("top.noWorkspace"));
   /** 信任：只有目录里真有"被信任才生效"的东西时才给入口（2026-11-13） */
   const projectGated = desk.projectGated;
   const projectTrusted = desk.projectTrusted ?? false;
-  const t = useT();
   return (
     <header
       className="rail-top"
@@ -77,13 +94,12 @@ export function TopRail({
       }}
     >
       <div className="brand">
-        <div className="brand-mark" aria-label="Lynn" />
-        <div>
-          <div className="brand-name">{t("top.brand")}</div>
-          <div className="brand-sub">Lynn</div>
-        </div>
+        <div className="brand-mark" aria-hidden="true" />
+        <div className="brand-name">{t("top.brand")}</div>
       </div>
-      <div className="vr" />
+      {mode !== "review" && onStage && (
+        <StageSwitch views={stageViews ?? []} active={stage ?? "desk"} onSelect={onStage} />
+      )}
       {mode === "review" && onBack && (
         <button type="button" className="ghost-btn" onClick={onBack} title={t("top.backTitle")}>
           <Icon name="undo" size="sm" /> {t("top.back")}
@@ -101,111 +117,31 @@ export function TopRail({
               if (r) setWsPos({ top: r.bottom + 6, left: r.left });
               setWsMenu((v) => !v);
             }}
-            title={desk.workspacePrimary ?? t("top.projectHint", { dir: desk.project })}
+            title={desk.workspacePrimary ?? t("top.noWorkspaceHint")}
           >
-            <Icon name="folder" size="sm" /> {desk.project}
+            <Icon name="folder" size="sm" /> {wsLabel}
             {extras.length > 0 && <span className="wsmenu-badge">{extras.length}</span>}
             <Icon name="chev" size="sm" />
           </button>
           {wsMenu && (
-            <Menu
+            <WorkspaceMenu
               x={wsPos.left}
               y={wsPos.top}
-              estW={286}
-              estH={320}
-              className="wsmenu"
-              label={desk.project}
+              label={wsLabel}
+              primary={desk.workspacePrimary}
+              extras={extras}
+              defaultWorkspace={defaultWorkspace}
+              gated={projectGated}
+              trusted={projectTrusted}
               onClose={() => setWsMenu(false)}
-              // 触发按钮由它自己 toggle，不能被"点外面"先关一次
               ignore={wsRef}
-            >
-              {/* 头和右键菜单同一套：先回答"这是哪个目录"，再列能做的事 */}
-              <div className="jobmenu-h">
-                <Icon name="folder" size="sm" />
-                <span className="jobmenu-title">{desk.project}</span>
-              </div>
-              {desk.workspacePrimary && (
-                <div className="jobmenu-sub mono" title={desk.workspacePrimary}>
-                  {desk.workspacePrimary}
-                </div>
-              )}
-              <button
-                type="button"
-                role="menuitem"
-                className="jobmenu-item lead"
-                onClick={() => {
-                  setWsMenu(false);
-                  onPickProject?.();
-                }}
-              >
-                换工作区…
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="jobmenu-item"
-                onClick={() => {
-                  setWsMenu(false);
-                  onClearWorkspace?.();
-                }}
-              >
-                这次不用工作区
-              </button>
-              {/* 信任：只在目录里真有"被信任才生效"的东西时才出现（2026-11-13） */}
-              {projectGated?.mcp || projectGated?.skills ? (
-                <>
-                  <MenuCap>{t("top.thisProject")}</MenuCap>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="jobmenu-item"
-                    onClick={() => {
-                      setWsMenu(false);
-                      onTrustProject?.(!projectTrusted);
-                    }}
-                    title={
-                      projectTrusted
-                        ? "取消信任：项目级 MCP 与技能不再加载"
-                        : "信任：加载这个目录里的项目级 MCP 与技能（项目级 MCP 会启动外部进程）"
-                    }
-                  >
-                    {projectTrusted ? "取消信任这个项目" : "信任这个项目"}
-                    <span className="wsmenu-badge">
-                      {[projectGated.mcp && "MCP", projectGated.skills && "技能"].filter(Boolean).join(" + ")}
-                    </span>
-                  </button>
-                </>
-              ) : null}
-              <MenuCap>{t("top.readRoots")}</MenuCap>
-              {extras.length === 0 && <div className="wsmenu-empty">{t("top.noReadRoots")}</div>}
-              {extras.map((x) => (
-                <div className="wsmenu-row" key={x.path}>
-                  <span className="nm" title={`${x.path}（${x.mode === "rw" ? "可写" : "只读"}）`}>
-                    {x.label ?? shortName(x.path)}
-                    {x.mode === "rw" && <b className="rw">{t("top.writable")}</b>}
-                  </span>
-                  <button
-                    type="button"
-                    className="wsmenu-x"
-                    title={t("top.removeRoot")}
-                    onClick={() => onRemoveReadRoot?.(x.path)}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-              <button
-                type="button"
-                role="menuitem"
-                className="jobmenu-item"
-                onClick={() => {
-                  setWsMenu(false);
-                  onAddReadRoots?.();
-                }}
-              >
-                添加只读目录…
-              </button>
-            </Menu>
+              onPickProject={onPickProject}
+              onClearWorkspace={onClearWorkspace}
+              onUseDefault={onUseDefaultWorkspace}
+              onAddReadRoots={onAddReadRoots}
+              onRemoveReadRoot={onRemoveReadRoot}
+              onTrustProject={onTrustProject}
+            />
           )}
         </div>
       </div>
@@ -244,7 +180,6 @@ export function TopRail({
             ))}
           </div>
 
-          <div className="vr" />
         </>
       )}
 
@@ -262,7 +197,7 @@ export function TopRail({
         }
       />
 
-      {/* D3：会话级预算——真的配了软上限才出现（黄铜=预算的唯一样式归属，不画假数据） */}
+      {/* D3：会话级预算——真的配了软上限才出现（浅绿=预算的唯一样式归属，不画假数据） */}
       {desk.budget && (
         <span
           className={`budget-chip${desk.budget.spent >= desk.budget.soft ? " over" : ""}`}
@@ -279,7 +214,10 @@ export function TopRail({
           替代原来的「上下文 12 格仪表 + 缓存命中率徽章」两个分散元素，口径统一（D3）。 */}
       <UsageMeter usage={desk.usage} budget={desk.budget} tokensUsed={desk.tokensUsed} />
 
-      <div className="vr" />
+      {/* 上下文容量卡（2026-11-21）：点开看上下文构成 + 全员（含成员）token 消耗。
+          放在用量计旁边——都是"花了多少、花在哪"的入口，口径互相补足，不互相取代。 */}
+      {desk.capacity && <ContextCapacityCard capacity={desk.capacity} />}
+
       {desk.turn.canUndo && onUndo && (
         <button
           className="ghost-btn"
@@ -303,7 +241,7 @@ export function TopRail({
 }
 
 /**
- * 值台（Dispatch Desk）—— 设计规范 §4 的三栏骨架：
+ * 任务台（Dispatch Desk）—— 设计规范 §4 的三栏骨架：
  * 台账 258 / 图纸 flex / 编制表 384，底部指令台。
  * 三种声音：成员产出（等宽）/ 风铃（纸边批注）/ 你（朱砂印章）。
  */

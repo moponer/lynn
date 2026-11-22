@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../i18n";
 import type { I18nKey } from "../../shared/i18n-strings";
-import { Icon } from "../components/Icon";
+import { Icon, IconTile } from "../components/Icon";
 import { FileIcon } from "../components/FileIcon";
 import { MemberAvatar } from "./MemberAvatar";
 import type { TaskStatus } from "../../shared/contract";
@@ -29,6 +29,14 @@ import type { UiPluginEntry } from "./ui-host";
 
 
 const THREAD_SEARCH_DEBOUNCE_MS = 300;
+
+/** 验收状态徽标（与内核 acceptanceView 同一口径） */
+const ACCEPT_KEY: Record<string, I18nKey> = {
+  pass: "accept.pass",
+  pending: "accept.pending",
+  blocked: "accept.blocked",
+  na: "accept.na",
+};
 
 export function Ledger({
   desk,
@@ -165,7 +173,7 @@ export function Ledger({
    * （实机：audit-report.md 出现两次，任务号不同）。产出是**文件**不是记录——
    * 按物理路径合并成一条，后更新的那张单上位，并标出被更新过几次。
    */
-  // 交付箱口径抽到 model.outputsOf（值台与控制台共用）：按解析后的绝对路径合并，
+  // 交付箱口径抽到 model.outputsOf（任务台与全景台共用）：按解析后的绝对路径合并，
   // 只认 deliverables，含归档单，后写的单上位。
   const outputs = useMemo<DeskOutput[]>(() => outputsOf(desk), [desk]);
   const openableRef = (ref: string) => !!ref && !/^[a-zA-Z]:[\\/]/.test(ref) && !ref.startsWith("/");
@@ -309,11 +317,14 @@ export function Ledger({
                 </button>
               ))
             : [...desk.threads]
-                // 微信式群列表：置顶的排最前，其余按最近动的排
+                // 微信式群列表：置顶的排最前，其余按**最近有消息**的时刻排。
+                // 2026-11-22 修：原用 updatedAt 排序，而点开群会因 setProjectId/setRoots 等
+                // 元数据写入刷新 updatedAt → 一"点开"就跳到列表顶部，来回移动像在乱跳。
+                // updatedAt 现在只作兜底（老群没有 lastAt），主序用 lastAt（真有消息才变）。
                 .sort(
                   (a, b) =>
                     Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
-                    (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""),
+                    (b.lastAt ?? b.updatedAt ?? "").localeCompare(a.lastAt ?? a.updatedAt ?? ""),
                 )
                 .map((th) => {
                 const on = th.id === desk.thread.id;
@@ -356,7 +367,7 @@ export function Ledger({
                           <span className="thread-main">
                             <span className="thread-row1">
                               <span className="thread-name">
-                                {th.title || t("ledger.untitled")}
+                                <span className="thread-name-text">{th.title || t("ledger.untitled")}</span>
                                 {th.pinned && <span className="thread-pin">{t("ledger.pinned")}</span>}
                               </span>
                               <span className="thread-time mono">{fmtTime(th.updatedAt)}</span>
@@ -682,7 +693,7 @@ export function Ledger({
               <button
                 type="button"
                 key={o.abs}
-                className="thread-row out-row"
+                className="out-card"
                 disabled={!openable}
                 title={
                   `${o.abs}\n这是「${o.job.title}」的产出` +
@@ -697,15 +708,11 @@ export function Ledger({
                   setOutMenu({ out: o, x: e.clientX, y: e.clientY });
                 }}
               >
-                {/* 第一行只放文件名：此前 <b> 不截断，长名字被挤成 "audit-" / "report.md" 两行。
-                    左侧彩色类型图标（2026-11-15）：资源管理器那样按扩展名分色，扫一眼就知道是表格还是音频。 */}
                 <FileIcon name={name} />
-                <span className="out-body">
-                  <b title={o.abs}>{name}</b>
-                  {/* 第二行回答"这是什么"：出自哪张单（标题占满一行，时间移到第三行，
-                      否则长标题会把时间挤成省略号，两个都读不出来） */}
-                  <small title={o.job.title}>{o.job.title}</small>
-                  <small className="mono out-meta">
+                <span className="out-card-main">
+                  <b className="out-card-name" title={o.abs}>{name}</b>
+                  <span className="out-card-job" title={o.job.title}>{o.job.title}</span>
+                  <span className="mono out-card-meta">
                     {[
                       o.jobs > 1 ? `更新 ${o.jobs} 次` : "",
                       o.updatedAt ? fmtTime(o.updatedAt) : "",
@@ -713,7 +720,7 @@ export function Ledger({
                     ]
                       .filter(Boolean)
                       .join(" · ")}
-                  </small>
+                  </span>
                 </span>
               </button>
             );
@@ -721,29 +728,37 @@ export function Ledger({
         </div>
       )}
 
-      {/* 插件工作台入口（2026-11-19）：只列带 workbench 声明的已启用插件；
-          没有插件时整组不出现，不占位置。默认展开，可收起。 */}
+      {/* 插件工作台入口（2026-11-20 重做）：只列带 workbench 声明的已启用插件；
+          没有插件时整组不出现，不占位置。标题行缩成分组标签，条目变成
+          「图标方块 + 名称 + 一句说明」的卡片——原来那排纯文字行看着像没做完的设置项。 */}
       {workbenchPlugins.length > 0 && (
-        <div className="plugin-rail">
+        <section className="plugin-rail" aria-label={t("workbench.plugins")}>
           <button type="button" className="plugin-rail-h" onClick={() => setWbOpen((v) => !v)} aria-expanded={wbOpen}>
-            <span>{t("workbench.plugins")}</span>
+            <span className="t">{t("workbench.plugins")}</span>
             <span className="n">{workbenchPlugins.length}</span>
             <Icon name={wbOpen ? "chev-up" : "chev-down"} size="xs" />
           </button>
-          {wbOpen && workbenchPlugins.map((p) => (
-            <button
-              type="button"
-              key={p.id}
-              className="plugin-rail-item"
-              onClick={() => onOpenWorkbench?.(p)}
-              title={p.description ?? p.workbench?.title ?? p.name}
-            >
-              <Icon name="plug" size="sm" />
-              <span>{p.workbench?.title ?? p.name}</span>
-              <Icon name="chev-right" size="xs" />
-            </button>
-          ))}
-        </div>
+          {wbOpen && (
+            <div className="plugin-rail-list">
+              {workbenchPlugins.map((p) => (
+                <button
+                  type="button"
+                  key={p.id}
+                  className="plugin-rail-item"
+                  onClick={() => onOpenWorkbench?.(p)}
+                  title={p.description ?? p.workbench?.title ?? p.name}
+                >
+                  <IconTile name="plug" tone="green" size={24} />
+                  <span className="body">
+                    <b>{p.workbench?.title ?? p.name}</b>
+                    <small>{p.description ?? t("workbench.open")}</small>
+                  </span>
+                  <Icon name="chev-right" size="xs" className="go" />
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
       )}
 
       {/* 自动化 / 能力与插件 / 编制统一从「我的风铃」进（相同功能入口只留一个） */}
@@ -806,6 +821,16 @@ export function JobRow({
           {running && <span className="pip" />}
           {t(STATUS_KEY[job.status] ?? "status.todo")}
         </span>
+        {/* 验收看板（2026-11-20）：台账就能扫到"已归档/受阻"，不用点进详情 */}
+        {job.verdict && job.verdict !== "pending" && (
+          <span
+            className={`job-verdict ${job.verdict}`}
+            title={job.blocker ?? ""}
+          >
+            {t(ACCEPT_KEY[job.verdict] ?? "accept.pending")}
+            {job.blockerStreak !== undefined && job.blockerStreak >= 2 ? ` ×${job.blockerStreak}` : ""}
+          </span>
+        )}
       </div>
       <div className="job-title" title={job.title}>{job.title}</div>
       {/* 阶段账（2026-11-15）：全局进展在台账就能看见走到第几段，不用点开详情问风铃 */}
@@ -845,7 +870,7 @@ const ARCHIVE_PREVIEW = 5;
 /** 台账分组（数组顺序即渲染顺序）；空组直接不渲染，不留占位假条目 */
 const GROUP_META: { k: Exclude<JobGroup, "archived">; labelKey: I18nKey; color: string; stoppable: boolean }[] = [
   { k: "waiting", labelKey: "ledger.awaiting", color: "var(--seal)", stoppable: false },
-  // 卡住=朱砂（2026-11-15 拍板）：与"等你拍板"同色，靠文案区分；铜色只留给预算
+  // 卡住=朱砂（2026-11-15 拍板）：与"等你拍板"同色，靠文案区分；浅绿色只留给预算
   { k: "stuck", labelKey: "ledger.stuck", color: "var(--seal)", stoppable: true },
   { k: "running", labelKey: "ledger.running", color: "var(--blue)", stoppable: true },
   { k: "queued", labelKey: "ledger.queued", color: "var(--ink-4)", stoppable: false },

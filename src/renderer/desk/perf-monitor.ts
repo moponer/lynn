@@ -98,11 +98,3 @@ export function usePerfStats(): { longTasks: LongTaskStats; fcpMs: number | null
   }, []);
   return snap;
 }
-
-/** 测试用：清空采集（避免用例之间互相污染） */
-export function resetPerfMonitor(): void {
-  store.longTasks.length = 0;
-  store.fcpMs = null;
-  store.started = false;
-  listeners.clear();
-}

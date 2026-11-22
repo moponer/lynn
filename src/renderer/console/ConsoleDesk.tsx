@@ -13,10 +13,15 @@ import {
   type DeskOutput,
 } from "../desk/model";
 import { WindowControls } from "../components/WindowControls";
-import { IconTile } from "../components/Icon";
+import { Icon, IconTile } from "../components/Icon";
+import { FileIcon } from "../components/FileIcon";
 import { TONE_OF } from "../components/Icon";
 import { PreviewDrawer } from "../components/PreviewDrawer";
+import { StageSwitch } from "../components/StageSwitch";
+import { useStageVisible } from "../components/stage-visibility";
+import { useNow } from "../components/useNow";
 import { Field } from "./Field";
+import { resetFieldStats, setFieldStats, useFieldStats } from "./field-stats";
 import { LynnCore } from "./Seal";
 import { Stream } from "./Stream";
 import { useConsoleFeed } from "./useConsoleFeed";
@@ -27,10 +32,10 @@ import type { ConsoleViewProps } from "./types";
 import "./console.css";
 
 /**
- * 沉浸控制台（`stage.console` 卡槽的内置视图 `console`）。
+ * 全景台（`stage.console` 卡槽的内置视图 `console`）。
  *
  * 布局照 2026-11-08 原型走，一个字都不省：
- *   顶栏  品牌 / 会话 / 侦听  ┃ 任务·待判读数 / 档案 / 用量 / 配置 / 流水 / 时钟 / 值台 / 窗口键
+ *   顶栏  品牌 / 切换 / 会话 / 侦听  ┃ 任务·待判读数 / 档案 / 用量 / 配置 / 流水 / 时钟 / 窗口键
  *   左栏  来令（200px 定高，含累计-已捞-在池）→ 战局（拆解条 + 任务卡 + 归档条）
  *   中栏  态势球（全量/节点 · 图例 · 节点-链路-帧读数 · 两侧数据流 · 球心 ALERT · 锁定卡）→ 流水栏
  *   右栏  风铃（核心动效 + 军印 + 状态）→ 产出柜（缩略图在上）
@@ -52,14 +57,101 @@ function hhmm(at?: string): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-function clock(): string {
-  const d = new Date();
+function clock(at: number): string {
+  const d = new Date(at);
   const p = (n: number) => String(n).padStart(2, "0");
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
+/**
+ * 顶栏时钟（2026-11-21 拆出）：只订阅共享节拍，每秒重渲染的就是这一个 span，
+ * 不再把整棵三栏树带着跑。舞台被 keep-alive 藏起来时暂停（paused），后台不空转。
+ */
+function Clock({ paused = false }: { paused?: boolean }) {
+  const now = useNow(paused ? 0 : 1000);
+  return <span className="cs-clock mono">{clock(now)}</span>;
+}
+
+/** 风铃面板右上读数：在跑报本轮已用时（真实 startedAt），闲着报上下文占用 */
+function Since({
+  busy,
+  startedAt,
+  ctxPct,
+  paused = false,
+}: {
+  busy: boolean;
+  startedAt?: string;
+  ctxPct: number | null;
+  paused?: boolean;
+}) {
+  const t = useT();
+  const now = useNow(!paused && busy && startedAt ? 1000 : 0);
+  const title = busy ? t("console.elapsed") : t("console.context");
+  if (!busy || !startedAt) {
+    return (
+      <span className="sub mono" title={title}>
+        {ctxPct === null ? t("console.standby") : `${ctxPct}%`}
+      </span>
+    );
+  }
+  // 变量名不叫 t：会遮住 useT() 返回的翻译函数
+  const began = new Date(startedAt).getTime();
+  if (Number.isNaN(began)) {
+    return (
+      <span className="sub mono" title={title}>
+        —
+      </span>
+    );
+  }
+  const sec = Math.max(0, Math.floor((now - began) / 1000));
+  const text = `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+  return (
+    <span className="sub mono" title={title}>
+      {text}
+    </span>
+  );
+}
+
+/**
+ * 「卡了多久」。分钟级信息，所以订阅 30s 节拍而不是 1s：
+ * 原来它挂在父级的每秒时钟上，等于为了"卡了 12 分钟"这几个字每秒重渲染整棵全景台。
+ */
+function TaskStale({ since, inline = false, paused = false }: { since?: number; inline?: boolean; paused?: boolean }) {
+  const t = useT();
+  const now = useNow(paused ? 0 : 30000);
+  const min = since ? Math.max(0, Math.floor((now - since) / 60000)) : -1;
+  if (!since || Number.isNaN(since) || min < 0) return null;
+  // 状态标签已经是「卡住」了，这里只补时长，不重复那两个字
+  const text =
+    min < 1
+      ? t("console.stale.justNow")
+      : min >= 60
+        ? t("console.stale.hours", { h: Math.floor(min / 60), m: min % 60 })
+        : t("console.stale.minutes", { m: min });
+  const hot = now - since >= 30 * 60000;
+  if (inline) return <span className={`cs-t-stale${hot ? " hot" : ""}`}>{text}</span>;
+  return <span className={hot ? "hot" : undefined}>{text}</span>;
+}
+
+/** ISO 时间 → 毫秒（渲染期只做一次转换，别把裸 ISO 直接放进 JSX） */
+function msOf(iso?: string): number | undefined {
+  if (!iso) return undefined;
+  const n = new Date(iso).getTime();
+  return Number.isNaN(n) ? undefined : n;
+}
+
+/** 球面读数（节点 / 链路）：订阅 Field 的外部小仓库，只有它自己重渲染 */
+function FieldSig() {
+  const stats = useFieldStats();
+  return (
+    <div className="cs-map-sig mono">
+      节点 <b>{stats.nodes}</b> · 链路 <b>{stats.links}</b>
+    </div>
+  );
+}
+
 const PERMISSIONS: PermissionMode[] = ["plan", "ask", "auto", "full"];
-/** 底栏档位：枚举值不是给人读的字，文案走 i18n（与值台同一套 key） */
+/** 底栏档位：枚举值不是给人读的字，文案走 i18n（与任务台同一套 key） */
 const PERMISSION_KEY: Record<PermissionMode, I18nKey> = {
   plan: "perm.plan",
   ask: "perm.ask",
@@ -79,6 +171,8 @@ export function ConsoleDesk(props: ConsoleViewProps) {
     permission,
     configured,
     onExit,
+    onStage,
+    stageViews,
     onSend,
     onCd,
     onAbort,
@@ -94,8 +188,19 @@ export function ConsoleDesk(props: ConsoleViewProps) {
     onReopenTask,
     onPurgeOrphans,
   } = props;
+  /**
+   * 可见性走外部仓库而不是 props（2026-11-21）：舞台是 keep-alive 的，
+   * 隐藏那一栏被 <Freeze> 冻住，props 不再更新 —— 但"我被藏起来了"必须传进来，
+   * 否则画布会在后台继续跑 rAF。订阅外部仓库可以绕过冻结自己重渲染。
+   */
+  const visible = useStageVisible("console");
   const { lines, phase } = useConsoleFeed(desk);
-  const [now, setNow] = useState(clock);
+  /**
+   * 时钟不再放在这里（2026-11-21）：此前是 `useState(clock)` + 1s interval，
+   * 每跳一次就把**整棵三栏树**重渲染一遍（战局卡、产出柜、球面外层全跟着跑）。
+   * 现在拆成 <Clock/> / <Since/> / <TaskStale/> 三个小组件，各自订阅共享节拍，
+   * 每秒只重渲染它们自己那一小块。
+   */
   const [drawer, setDrawer] = useState<Drawer>(null);
   /**
    * 战果抽屉的粒度：null = 本轮全部，给了单号 = 只看这一张单的战果。
@@ -124,13 +229,12 @@ export function ConsoleDesk(props: ConsoleViewProps) {
   const [picked, setPicked] = useState<{ jobId: string; left: number; top: number } | null>(null);
   /** 已上膛的删除（第一下上膛、第二下执行）：不可恢复的动作不做静默单击 */
   const [armedRemove, setArmedRemove] = useState<string | null>(null);
-  /** 终止本群同样两段确认：3.6 秒内不点第二下自动收回（与值台标题栏同一手感） */
+  /** 终止本群同样两段确认：3.6 秒内不点第二下自动收回（与任务台标题栏同一手感） */
   const [armedHalt, setArmedHalt] = useState(false);
   /** 全量 / 节点（只留锁定那一簇） */
   const [scope, setScope] = useState<"all" | "node">("all");
   /** 中列流水栏：与原型一致，默认收着（A/B 用顶栏「流水」切换） */
   const [streamOn, setStreamOn] = useState(false);
-  const [stats, setStats] = useState({ nodes: 0, links: 0, fps: 0 });
   /** 打回三要素：后端强制要求，有预填就带出来让用户改，没有就空着等他写 */
   const [reject, setReject] = useState<{
     id: string;
@@ -141,11 +245,12 @@ export function ConsoleDesk(props: ConsoleViewProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const mapRef = useRef<HTMLDivElement>(null);
 
-  // 时钟：1 秒一跳，卸载即清（禁用插件后不留定时器）
+  // 换群 / 卸载：球面读数清零。否则新群的第一帧还挂着上一个群的「节点 7 · 链路 9」，
+  // 等 Field 下一次上报（900ms）才纠正 —— 那 0.9 秒里读数是假的。
   useEffect(() => {
-    const t = window.setInterval(() => setNow(clock()), 1000);
-    return () => window.clearInterval(t);
-  }, []);
+    resetFieldStats();
+    return () => resetFieldStats();
+  }, [desk.thread.id]);
 
   // 「确认终止」3.6 秒后自己收回：上膛不能永久挂着
   useEffect(() => {
@@ -154,7 +259,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
     return () => window.clearTimeout(t);
   }, [armedHalt]);
 
-  // Esc：先收抽屉 → 再解锁节点 → 最后退值台
+  // Esc：先收抽屉 → 再解锁节点 → 最后退任务台
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -166,7 +271,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [drawer, picked, onExit]);
 
-  /** 本群的单（2026-11-15）：控制台不再把别群的单算进任务/待办/球面 */
+  /** 本群的单（2026-11-15）：全景台不再把别群的单算进任务/待办/球面 */
   const mine = useMemo(() => jobsInThread(desk), [desk]);
   const active = useMemo(() => mine.filter((j) => j.group !== "archived"), [mine]);
   /** 锁定卡的工单本体：每次渲染从最新 desk.jobs 取，不拿点击那一刻的旧快照 */
@@ -181,11 +286,11 @@ export function ConsoleDesk(props: ConsoleViewProps) {
   /** 能直接拍板的单（in_review）：验收 / 打回 */
   const waiting = useMemo(() => active.filter((j) => j.group === "waiting"), [active]);
   /**
-   * 卡住的单（blocked）：用户不必动手，但必须知道。值台把它放在右栏印章的第一等位置，
-   * 控制台此前既不算待办、也不触发告警，卡到半小时用户可能永远看不见。
+   * 卡住的单（blocked）：用户不必动手，但必须知道。任务台把它放在右栏印章的第一等位置，
+   * 全景台此前既不算待办、也不触发告警，卡到半小时用户可能永远看不见。
    */
   const stuck = useMemo(() => active.filter((j) => j.group === "stuck"), [active]);
-  /** 别群在办的张数：只报个数（不混进待办、不参与播报），点开值台才能管 */
+  /** 别群在办的张数：只报个数（不混进待办、不参与播报），点开任务台才能管 */
   const others = desk.jobs.filter((j) => j.group !== "archived" && j.threadId && j.threadId !== desk.thread.id).length;
   const pending = desk.decisions;
   const halted = Boolean(desk.thread.halted);
@@ -202,15 +307,6 @@ export function ConsoleDesk(props: ConsoleViewProps) {
   const ctxPct = desk.usage.contextPercent ?? null;
   const currentJobId = desk.turn.taskId ?? null;
 
-  /** 风铃头上的读数：在跑就报本轮已用时（真实 startedAt），闲着报上下文占用 */
-  const since = useMemo(() => {
-    if (!turnBusy || !desk.turn.startedAt) return ctxPct === null ? "待命" : `${ctxPct}%`;
-    const t = new Date(desk.turn.startedAt).getTime();
-    if (Number.isNaN(t)) return "—";
-    // now 每秒跳一次，这里只是让"已用时"跟着走（不做假数据，起点就是后端的 startedAt）
-    const sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
-    return `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
-  }, [turnBusy, desk.turn.startedAt, ctxPct, now]);
 
   /**
    * 「来令」= 你下达、她还没捞走的命令。
@@ -242,7 +338,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
   const mergeCmds = active.reduce((n, j) => n + (cmdCount.get(j.id) ?? 0), 0);
 
   /**
-   * 产出柜 = 真实落盘的交付物，与值台交付箱同一口径（model.outputsOf，2026-11-15 抽出）：
+   * 产出柜 = 真实落盘的交付物，与任务台交付箱同一口径（model.outputsOf，2026-11-15 抽出）：
    *  1. 只认 deliverables（用户要带走的东西），command 证据不是产物；
    *  2. 按**解析后的绝对路径**合并 —— 此前按 ref（artifacts/report.md）合并，会把
    *     两张单的同名产物并成一张，点开看到的是别人的副本；
@@ -265,7 +361,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
   const focusJobId = picked?.jobId ?? currentJobId ?? null;
 
   /**
-   * 一张单现在**真的需要你做的事**（口径与值台印章一致）：
+   * 一张单现在**真的需要你做的事**（口径与任务台印章一致）：
    *   waiting（待判）→ 验收 / 打回
    *   stuck（卡住）→ 只能止损停下：没有交付物，收下等于无证据归档，所以绝不出现"验收"
    *   running / queued → 停下
@@ -309,22 +405,6 @@ export function ConsoleDesk(props: ConsoleViewProps) {
     return list.filter((a) => a.key !== "no");
   })();
 
-  /** 卡住的单最怕"看着像在干活其实早停了"：把卡了多久直接写在卡上，过 30 分钟转红。
-   *  时间取 Date.now()，`now` 只是每秒跳一次的触发器（它变了这张卡才会重算）。 */
-  const staleOf = (job: DeskJob): { text: string; hot: boolean } | null => {
-    if (job.group !== "stuck" || !job.at) return null;
-    // 变量名不叫 t：会遮住 useT() 返回的翻译函数
-    const at = new Date(job.at).getTime();
-    if (Number.isNaN(at)) return null;
-    const min = Math.floor((Date.now() - at) / 60000);
-    if (min < 1) return { text: t("console.stale.justNow"), hot: false };
-    // 状态标签已经是「卡住」了，这里只补时长，不重复那两个字
-    const text = min >= 60
-      ? t("console.stale.hours", { h: Math.floor(min / 60), m: min % 60 })
-      : t("console.stale.minutes", { m: min });
-    return { text, hot: min >= 30 };
-  };
-
   const submitReject = () => {
     if (!reject) return;
     const what = reject.what.trim();
@@ -342,7 +422,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
       inputRef.current?.focus();
       return;
     }
-    // 控制台也认 `cd`：不改命令，只改这个会话的工作区（与顶栏 chip 同一个 RPC）
+    // 全景台也认 `cd`：不改命令，只改这个会话的工作区（与顶栏 chip 同一个 RPC）
     const cd = /^\/?cd(?:\s+([\s\S]*))?$/i.exec(text);
     if (cd && onCd) {
       setDraft("");
@@ -384,14 +464,26 @@ export function ConsoleDesk(props: ConsoleViewProps) {
 
   return (
     <div className="cs-shell">
+
       <header className="cs-top">
         <div className="cs-top-l">
           <span className="cs-brand">LYNN</span>
+          {/* 主视图切换（2026-11-21）：与任务台顶栏同一个槽位；档位是动态列表
+              （desk / console / stage.view 插件），留在全景台不挡你切去别的视图 */}
+          <StageSwitch
+            views={stageViews}
+            active="console"
+            onSelect={(v) => {
+              if (v === "console") return;
+              if (onStage) onStage(v);
+              else onExit();
+            }}
+          />
           <span className="cs-div" />
           <span className="cs-thread" title={desk.thread.title || "没有会话"}>
             {desk.thread.title || "没有会话"}
           </span>
-          {/* 项目身份（2026-11-15）：在控制台发一条命令，得知道它动的是哪个目录 */}
+          {/* 项目身份（2026-11-15）：在全景台发一条命令，得知道它动的是哪个目录 */}
           <span
             className="cs-proj mono"
             title={[
@@ -483,12 +575,9 @@ export function ConsoleDesk(props: ConsoleViewProps) {
             </button>
           </div>
           <span className="cs-div" />
-          {/* 系统区：时钟 / 回值台 / 窗口键 */}
+          {/* 系统区：时钟 / 窗口键（回任务台已由顶栏切换器承担） */}
           <div className="cs-system">
-            <span className="cs-clock mono">{now}</span>
-            <button type="button" className="cs-tool back" onClick={onExit} title={t("console.back.title")}>
-              <span aria-hidden="true">‹</span> 值台
-            </button>
+            <Clock paused={!visible} />
             <WindowControls />
           </div>
         </div>
@@ -566,7 +655,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
                     picked={picked?.jobId === j.id}
                     onPick={() => pickJob(j.id)}
                     acts={actsOf(j)}
-                    stale={staleOf(j)}
+                    stuckAt={j.group === "stuck" ? j.at : undefined}
                     reject={reject?.id === j.id ? reject : null}
                     onRejectChange={(patch) =>
                       setReject((cur) => (cur && cur.id === j.id ? { ...cur, ...patch } : cur))
@@ -632,7 +721,8 @@ export function ConsoleDesk(props: ConsoleViewProps) {
               scope={scope}
               focusId={picked?.jobId ?? currentJobId}
               onPick={pickJob}
-              onStats={setStats}
+              onStats={setFieldStats}
+              visible={visible}
             />
 
             <div className="cs-map-head">
@@ -654,8 +744,11 @@ export function ConsoleDesk(props: ConsoleViewProps) {
                 节点
               </button>
             </div>
+            {/* 只写**真实存在**的操作（2026-11-20）：
+                原来那句"拖动拨动球面"从来没实现过，Esc 也没绑键 —— 提示在教用户做做不到的事。
+                现在：点节点锁定、点空白解锁、Esc 解锁（这三个都是真的）。 */}
             <div className="cs-map-hint mono">
-              点节点锁定 · 拖动拨动球面 <kbd>Esc</kbd>
+              {t("console.mapHint")} <kbd>Esc</kbd>
             </div>
             <div className="cs-map-legend">
               <span>
@@ -675,9 +768,10 @@ export function ConsoleDesk(props: ConsoleViewProps) {
                 待办
               </span>
             </div>
-            <div className="cs-map-sig mono">
-              节点 <b>{stats.nodes}</b> · 链路 <b>{stats.links}</b> · 帧 <b>{stats.fps}</b>
-            </div>
+            {/* 读数只留球面上的真实规模（节点 / 链路）。
+                "帧 60" 是渲染帧率，属于调试数据而不是态势信息：它和"节点 2"并排，
+                用户读不出它是什么，只会觉得满屏都是数字（2026-11-20 移除）。 */}
+            <FieldSig />
 
             <Stream side="left" lines={lines.filter((l) => l.kind !== "cmd")} max={7} />
             <Stream side="right" lines={lines.filter((l) => l.kind === "cmd" || l.kind === "tool")} max={5} />
@@ -836,9 +930,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
           <div className="cs-panel lynn-panel">
             <div className="cs-panel-h">
               <div className="cs-panel-title"><IconTile name="sparkles" tone={TONE_OF.sparkles} size={20} /><h2>{t("console.lynn")}</h2></div>
-              <span className="sub mono" title={turnBusy ? "本轮已用时" : "上下文占用"}>
-                {since}
-              </span>
+              <Since busy={turnBusy} startedAt={desk.turn.startedAt} ctxPct={ctxPct} paused={!visible} />
             </div>
             <div className="cs-lynn">
               <LynnCore
@@ -1020,7 +1112,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
                   <div className="cs-note">{t("console.st.noDecision")}</div>
                 ) : (
                   <>
-                    {/* 先给能直接拍板的单：验收 / 打回，不用再去值台找。
+                    {/* 先给能直接拍板的单：验收 / 打回，不用再去任务台找。
                         验收前必须看得见**要收什么**：交付物、证据核了几条、这是第几次打回。 */}
                     {waiting.map((j) => {
                       const verified = j.evidence.filter((e) => e.verified).length;
@@ -1088,7 +1180,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
                           <span className="cs-dj-m mono">{j.member ?? "未派"}</span>
                         </div>
                         <div className="cs-dj-proof mono">
-                          卡住{staleOf(j) ? ` ${staleOf(j)!.text}` : ""} · 证据 {j.evidenceCount} 条 · 交付物{" "}
+                          卡住 <TaskStale since={msOf(j.at)} /> · 证据 {j.evidenceCount} 条 · 交付物{" "}
                           {(j.deliverables ?? []).length} 件
                         </div>
                         {j.statusNote && <div className="cs-dj-note">{j.statusNote}</div>}
@@ -1193,7 +1285,7 @@ function RejectForm({
         />
       </label>
       <div className="cs-rj-acts">
-        {/* 打回是次级动作（值台 .btn-reject 也是中性），红只落在"第几次打回"这个读数上 */}
+        {/* 打回是次级动作（任务台 .btn-reject 也是中性），红只落在"第几次打回"这个读数上 */}
         <button type="button" className="cs-act" onClick={onSubmit} disabled={!ready}>
           发回去
         </button>
@@ -1212,7 +1304,7 @@ function TaskCard({
   picked,
   onPick,
   acts,
-  stale,
+  stuckAt,
   reject,
   onRejectChange,
   onRejectSubmit,
@@ -1223,7 +1315,8 @@ function TaskCard({
   picked: boolean;
   onPick: () => void;
   acts: Act[];
-  stale: { text: string; hot: boolean } | null;
+  /** 卡住起点（只有卡住的单才有）：时长由 <TaskStale/> 自己按共享节拍算，不牵连父级重渲染 */
+  stuckAt?: string;
   /** 非空 = 这张单正在填打回三要素 */
   reject: { what: string; expect: string; deadline: string } | null;
   onRejectChange: (patch: Partial<{ what: string; expect: string; deadline: string }>) => void;
@@ -1273,7 +1366,7 @@ function TaskCard({
           {/* 待风铃验的单不能写「待审查」：那四个字在用户眼里等于"该我上了" */}
           {job.status === "in_review" && job.reviewer === "lynn" ? "风铃验中" : job.statusLabel}
         </span>
-        {stale && <span className={`cs-t-stale${stale.hot ? " hot" : ""}`}>{stale.text}</span>}
+        {stuckAt && <TaskStale since={msOf(stuckAt)} inline />}
         <span className="cs-t-note" title={t("console.round.title")}>
           {job.member ?? "未派"} · 第 {job.round ?? 1} 轮 · 证据 {job.evidenceCount} ·{" "}
           <span className={`cs-t-rej${job.rejections > 0 ? " hot" : ""}`}>
@@ -1309,7 +1402,7 @@ function TaskCard({
         />
       )}
 
-      {(acts.length > 0 || stale) && !reject && (
+      {(acts.length > 0 || stuckAt) && !reject && (
         <div className="cs-t-acts" onClick={(e) => e.stopPropagation()} role="presentation">
           {acts.map((a) => (
             <button
@@ -1449,21 +1542,25 @@ function OutCard({ item, onOpen }: { item: DeskOutput; onOpen: () => void }) {
         .filter(Boolean)
         .join("\n")}
     >
-      <span className="cs-thumb" aria-hidden="true">
+      {/* 列表行（2026-11-20 重做）：右栏只有 404px，两列卡片必然挤到文件名折行、
+          缩略图里显示 Markdown 原文。改成"类型图标 + 单行文件名 + 类型·大小"，
+          一行一件，扫一眼就知道有哪些东西。图片仍显示真缩略图。 */}
+      <span className="cs-out-ic" aria-hidden="true">
         {thumb.dataUrl ? (
-          <img className="cs-thumb-img" src={thumb.dataUrl} alt="" />
-        ) : thumb.text ? (
-          <span className="cs-thumb-txt mono">{thumb.text}</span>
+          <img className="cs-out-img" src={thumb.dataUrl} alt="" />
         ) : (
-          <span className="cs-thumb-ext mono">{(ext || "FILE").toUpperCase()}</span>
+          <FileIcon name={name} size="sm" />
         )}
       </span>
-      <span className="cs-oname">{shortName(name)}</span>
-      <span className="cs-ometa">
-        <span className="cs-otype mono">{ext ? ext.toUpperCase() : "文件"}</span>
-        {size && <span className="cs-osize mono">{size}</span>}
-        {item.jobs > 1 && <span className="cs-ojobs mono">更新 {item.jobs} 次</span>}
+      <span className="cs-out-main">
+        <span className="cs-oname">{shortName(name)}</span>
+        <span className="cs-ometa">
+          <span className="cs-otype mono">{ext ? ext.toUpperCase() : t("console.outFile")}</span>
+          {size && <span className="cs-osize mono">{size}</span>}
+          {item.jobs > 1 && <span className="cs-ojobs mono">{t("console.outUpdatedShort", { n: item.jobs })}</span>}
+        </span>
       </span>
+      <Icon name="chev-right" size="xs" className="cs-out-go" />
     </button>
   );
 }
@@ -1486,7 +1583,7 @@ function DecisionCard({
   };
 
   // 契约卡：拍板前得看清「谁做、什么时候要、多少钱、动哪个项目、落在哪个目录」。
-  // 值台的 PlanSeal 一直有这几项，控制台此前只有一句标题——用户等于闭眼点「批准」。
+  // 任务台的 PlanSeal 一直有这几项，全景台此前只有一句标题——用户等于闭眼点「批准」。
   const plan = d.kind === "plan" ? d.plan : undefined;
   const planMeta = plan
     ? [
@@ -1558,7 +1655,7 @@ function DecisionCard({
             >
               {d.kind === "plan" ? "打回" : "驳"}
             </button>
-            {/* 审批：这一类命令以后都放行（值台一直有，控制台漏了就会逼用户反复点） */}
+            {/* 审批：这一类命令以后都放行（任务台一直有，全景台漏了就会逼用户反复点） */}
             {d.kind === "approval" && d.family && (
               <button type="button" className="cs-act" onClick={() => onResolve(d.id, "start", undefined, true)}>
                 这类以后都准
@@ -1791,7 +1888,7 @@ function ResultTab({
   const scope = jobsInThread(desk);
   const done = scope.filter((j) => j.group === "archived");
   const withReport = done.filter((j) => j.report);
-  // 交付物口径与值台交付箱一致（按绝对路径合并、含归档单）。
+  // 交付物口径与任务台交付箱一致（按绝对路径合并、含归档单）。
   // **不按群过滤**：交付物是文件不是群内记录——柜面写「全部 N 件」就必须真的列全部，
   // 否则点进去是空的（此前汇总与柜面用了两种口径）。
   const files = outputsOf(desk);

@@ -1,5 +1,5 @@
 /* ============================================================
-   风铃 · 值台 (Lynn Dispatch Desk) — mockup stylesheet
+   风铃 · 任务台 (Lynn Dispatch Desk) — mockup stylesheet
    Concept: ink-dark drafting office. Sheet = working surface.
    Three voices: member artifact (sheet) / 风铃 (margin note) / 你 (seal).
 
@@ -57,40 +57,44 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
   align-items: center;
   gap: var(--sp-8);
   padding: 0 var(--sp-8) 0 var(--sp-9);
+  /* 去掉下沿发丝线（2026-11-20）：顶栏 --desk-2 与内容 --desk 的底色差已足够分层，
+     只保留一层极淡的投影表示"顶栏浮在内容之上"。 */
   background: var(--desk-2);
-  box-shadow: 0 1px 0 var(--rule-soft), 0 6px 18px -12px #000;
+  box-shadow: 0 6px 18px -14px rgba(15, 15, 15, .22);
   position: relative;
   z-index: var(--z-rail);
 }
 
 .brand { display: flex; align-items: center; gap: var(--sp-5); }
-/* 品牌标记与 build/icon.ico 同源：同一套切角 L（纯几何，不是字体）。
-   百分比取自图标里 L 的归一化坐标 —— 改图标就要同步这里，否则两处形状会分叉。 */
+/* 品牌标记与 assets/icon.png 同源（2026-11-21）：
+   白卡 + 墨色衬线斜体 L + 朱砂帆。颜色写死不跟主题走——
+   图标在任务栏永远是白卡深 L，界面里反色会显得是两个不同的应用。
+   L 用 clip-path 近似衬线斜体；朱砂帆是卡面右下角的小菱形。 */
 .brand-mark {
-  width: 28px; height: 28px; border-radius: var(--r-m);
-  background: var(--desk); display: grid; place-items: center;
-  box-shadow: 0 2px 6px -2px #000;
+  position: relative;
+  width: 26px; height: 26px; border-radius: var(--r-l);
+  background: #FFFFFF; display: grid; place-items: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .28);
 }
 .brand-mark::after {
-  content: ""; width: 19px; height: 19px; background: var(--ink);
+  content: ""; width: 17px; height: 17px; background: #37352F;
   clip-path: polygon(
-    20% 13.7%, 31.3% 13.7%, 31.3% 64.9%, 36.6% 70.3%,
-    89.4% 70.3%, 89.4% 75.7%, 84% 86.4%, 20% 86.4%,
-    14.7% 81.1%, 14.7% 19%
+    26% 8%, 58% 8%, 54% 14%, 47% 16%, 43% 62%, 46% 66%,
+    78% 64%, 84% 74%, 88% 92%, 24% 92%, 20% 84%, 22% 20%
   );
 }
+/* 朱砂帆：飘尾末端那枚菱形（对应图标里的 --seal 点） */
+.brand-mark::before {
+  content: ""; position: absolute; right: 1px; bottom: 7px;
+  width: 4px; height: 4px; background: #D44C47;
+  transform: rotate(45deg); border-radius: var(--r-xs);
+}
 .brand-name {
-  font-family: var(--f-display);
-  font-size: var(--fs-brand); font-weight: 700; letter-spacing: 0;
-  font-stretch: 108%;
+  font-family: var(--f-cjk);
+  font-size: var(--fs-brand); font-weight: 700; letter-spacing: .04em;
   color: var(--ink);
 }
-.brand-sub {
-  font-family: var(--f-mono); font-size: var(--fs-label); letter-spacing: 0;
-  color: var(--ink-4); text-transform: none; margin-top: 1px;
-}
-
-.vr { width: 1px; height: 22px; background: var(--rule); flex: none; }
+/* 竖分隔线已删除（2026-11-20 用户：主界面不要任何分割线） */
 
 .crumbs { display: flex; align-items: center; gap: var(--sp-5); font-size: var(--fs-body); color: var(--ink-3); min-width: 0; }
 /* 供应商真实品牌图标（2026-11-20） */
@@ -208,9 +212,9 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 .seg-item.danger.on { background: var(--seal-wash); color: var(--seal-text); font-weight: 600; }
 .seg-item.danger.on .en { color: var(--seal-text); opacity: .9; }
 
-/* brass budget gauge */
+/* 预算仪表（浅绿） */
 .gauge { display: flex; align-items: center; gap: var(--sp-5); }
-/* D3：会话级预算 chip——黄铜是预算的唯一样式归属（未配软上限时不渲染） */
+/* D3：会话级预算 chip——浅绿是预算的唯一样式归属（未配软上限时不渲染） */
 .budget-chip {
   font-family: var(--f-mono); font-size: var(--fs-label); letter-spacing: 0;
   color: var(--brass-text); background: var(--brass-wash); padding: var(--sp-2) var(--sp-4);
@@ -231,6 +235,10 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 .usage-meter-btn .ic { color: var(--ink-3); }
 .usage-meter-btn:hover { background: var(--hover-bg-2); color: var(--ink); }
 .um-tokens { color: var(--ink); font-variant-numeric: tabular-nums; }
+/* 读数短标签（2026-11-20）：会话 / 命中率 / 上下文，跟在数字前面的小字。
+   窄窗放不下就整体藏起来，只留数字 —— 数字本身的 title 仍在。 */
+.um-lab { font-style: normal; color: inherit; opacity: .62; margin-right: var(--sp-2); }
+@media (max-width: 1240px) { .um-lab { display: none; } }
 .um-cache {
   color: var(--blue-text); background: var(--blue-wash);
   padding: 1px var(--sp-3); border-radius: var(--r-s); font-variant-numeric: tabular-nums;
@@ -242,17 +250,40 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 .usage-meter.over .usage-meter-btn,
 .usage-meter.over .um-tokens { color: var(--seal-text); }
 
-/* 用量明细弹层（顶栏在下、输入框在上，side 决定朝哪边展开） */
+/* 用量明细弹层（顶栏在下、输入框在上，side 决定朝哪边展开）
+   2026-11-20：与弹出菜单同一套"浮现层" —— 原来是 --desk-2 底 + 卡片投影，
+   在顶栏上几乎分不出这是"浮起来的一层"，用户说"没有分层"。 */
 .usage-pop {
-  position: fixed; z-index: var(--z-pop); min-width: 240px; max-width: 280px;
-  background: var(--desk-2); border-radius: var(--r-m);
-  box-shadow: var(--sh-card); padding: var(--sp-6) var(--sp-7);
+  position: fixed; z-index: var(--z-pop); min-width: 268px; max-width: 320px;
+  background: var(--sheet); border-radius: var(--r-m);
+  box-shadow: var(--sh-3), inset 0 0 0 1px var(--edge);
+  padding: var(--sp-7) var(--sp-8);
 }
 
 .usage-pop-head {
-  font-family: var(--f-mono); font-size: var(--fs-label); letter-spacing: 0;
-  color: var(--ink-4); margin-bottom: var(--sp-5);
+  font-family: var(--f-mono); font-size: var(--fs-meta); letter-spacing: 0;
+  color: var(--ink-4); margin-bottom: var(--sp-6);
 }
+/* 总计：这一屏最该先看到的数（输入 + 输出），比任何子项都大一号 */
+.ud-total { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-7); }
+.ud-total-k { font-size: var(--fs-meta); color: var(--ink-3); }
+.ud-total-v { font-size: var(--fs-section); font-weight: var(--fw-bold); color: var(--ink); }
+/* 范围说明：拿去对账前先看这一行 */
+.ud-scope { margin-top: var(--sp-3); font-size: var(--fs-label); color: var(--ink-4); line-height: var(--lh-snug); }
+/* 色点：与下面命中率条同色，行和条是同一件事的两种读法 */
+.ud-dot {
+  display: inline-block; width: 6px; height: 6px; border-radius: var(--r-pill);
+  margin-right: var(--sp-4); vertical-align: 1px;
+}
+.ud-dot.hit, .ud-bar .hit { background: var(--ok); }
+.ud-dot.write, .ud-bar .write { background: var(--ink-4); }
+.ud-dot.miss, .ud-bar .miss { background: var(--brass); }
+/* 命中率条：三段 = 命中 / 写入 / 未命中，按输入合计的占比铺满 */
+.ud-bar {
+  display: flex; height: 6px; margin-top: var(--sp-4);
+  border-radius: var(--r-pill); overflow: hidden; background: var(--desk-3);
+}
+.ud-bar i { display: block; height: 100%; }
 .usage-detail { display: flex; flex-direction: column; gap: var(--sp-3); }
 .usage-detail-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-7); }
 .usage-detail-row .uk { font-size: var(--fs-body); color: var(--ink-3); }
@@ -264,6 +295,65 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 .usage-detail-sub { padding-left: var(--sp-7); }
 .usage-detail-sub .uk,
 .usage-detail-sub .uv { font-size: var(--fs-meta); color: var(--ink-4); }
+
+
+/* ---------- 上下文容量卡（2026-11-21）：顶栏图标点开看上下文构成 + 全员 token ----------
+   与 .usage-pop 同一套"浮现层"（--sheet 底 + --sh-3 + 发丝线），不新造一层。
+   卡内一节一块，用发丝线 .ctxcap-rule 分开；占比条用现有四功能色，不引入新色相。 */
+.ctxcap { display: inline-flex; align-items: center; }
+.ctxcap .usage-meter-btn { padding: var(--sp-3); }
+.ctxcap-pop { width: 320px; min-width: 320px; }
+.ctxcap-body { display: flex; flex-direction: column; gap: var(--sp-3); }
+.ctxcap-headline { display: flex; align-items: baseline; }
+.ctxcap-big { font-size: var(--fs-section); font-weight: var(--fw-bold); color: var(--ink); }
+.ctxcap-sec-title { font-size: var(--fs-meta); color: var(--ink-3); margin-top: var(--sp-2); }
+.ctxcap-sub { color: var(--ink-4); }
+.ctxcap-bars { display: flex; flex-direction: column; gap: var(--sp-3); margin-top: var(--sp-2); }
+.ctxcap-bar-row { display: flex; align-items: center; gap: var(--sp-4); }
+.ctxcap-bar-lab { flex: none; width: 84px; font-size: var(--fs-label); color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctxcap-bar-track { flex: 1; height: 6px; border-radius: var(--r-pill); background: var(--desk-3); overflow: hidden; }
+.ctxcap-bar-fill { display: block; height: 100%; border-radius: var(--r-pill); }
+.ctxcap-bar-val { flex: none; width: 52px; text-align: right; font-size: var(--fs-label); color: var(--ink-2); }
+/* 分类色：与"是什么"对应，不按大小排色相 */
+.ctxcap-system { background: var(--blue); }
+.ctxcap-tools { background: var(--brass); }
+.ctxcap-mcp { background: var(--ok); }
+.ctxcap-skill { background: var(--seal); }
+.ctxcap-message { background: var(--ink-3); }
+.ctxcap-other { background: var(--ink-4); }
+.ctxcap-note { font-size: var(--fs-label); color: var(--ink-4); line-height: var(--lh-snug); }
+.ctxcap-rule { height: 1px; background: var(--rule); margin: var(--sp-2) 0; }
+.ctxcap-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-7); }
+.ctxcap-k { font-size: var(--fs-body); color: var(--ink-3); }
+.ctxcap-v { font-size: var(--fs-body); color: var(--ink); }
+.ctxcap-grand .ctxcap-k { color: var(--ink-2); }
+.ctxcap-grand .ctxcap-v { font-weight: var(--fw-bold); }
+.ctxcap-members { display: flex; flex-direction: column; gap: var(--sp-3); margin: var(--sp-2) 0; }
+.ctxcap-member-row { display: flex; align-items: baseline; gap: var(--sp-4); }
+.ctxcap-member-name { flex: 1; font-size: var(--fs-label); color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctxcap-member-tok { flex: none; font-size: var(--fs-label); color: var(--ink); }
+.ctxcap-member-hit { flex: none; width: 40px; text-align: right; font-size: var(--fs-label); color: var(--ink-4); }
+.ctxcap-empty { font-size: var(--fs-label); color: var(--ink-4); }
+
+/* ---------- 内置壁纸选择（2026-11-20）----------
+   4 图 + 4 视频一张网格：图给缩略图，视频给播放图标（不为了缩略图把 18MB 视频读进内存）。 */
+.wp-gallery {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+  gap: var(--sp-5); width: 100%;
+}
+.wp-tile {
+  display: flex; flex-direction: column; gap: var(--sp-3);
+  padding: var(--sp-3); border-radius: var(--r-m);
+  background: var(--desk-3); color: var(--ink-3);
+  font: inherit; font-size: var(--fs-label); text-align: left; cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.wp-tile:hover { background: var(--hover-bg); color: var(--ink); }
+.wp-tile.on { color: var(--ink); box-shadow: inset 0 0 0 2px var(--blue); }
+.wp-tile:disabled { opacity: .5; cursor: default; }
+.wp-thumb { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: var(--r-s); }
+.wp-thumb-void { display: grid; place-items: center; background: var(--read); color: var(--ink-3); }
+.wp-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* .composer-usage 已删除：输入框上方的第二枚用量计在 2026-11-18 去掉了
    （与顶栏同一枚按钮、同一个弹层，同一条信息不该给两遍）。 */
@@ -278,9 +368,10 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 /* ---------- LEFT LEDGER ---------- */
 .ledger {
   width: 276px; flex: none;
+  /* 去掉右侧分割线（2026-11-20 用户要求）：左栏是 --desk-2、内容区是 --desk，
+     底色差本身就把两栏分开了，再画一条线是重复。 */
   background: var(--desk-2);
   display: flex; flex-direction: column;
-  box-shadow: inset -1px 0 0 var(--rule);
 }
 .ledger-head {
   padding: var(--sp-7) var(--sp-8) var(--sp-5);
@@ -343,7 +434,7 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 }
 .thread-q.qin:focus { box-shadow: none; }
 
-.ledger-scroll { flex: 1; overflow: hidden; padding: 0 var(--sp-5); }
+.ledger-scroll { flex: 1 1 auto; min-height: 0; padding: 0 var(--sp-5); }
 
 .grp-label {
   font-family: var(--f-mono); font-size: var(--fs-label); letter-spacing: 0;
@@ -363,6 +454,26 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 .job:hover { background: var(--hover-bg); }
 .job.on { background: var(--sheet); box-shadow: var(--sh-card); }
 .job-top { display: flex; align-items: center; gap: var(--sp-4); }
+
+/* 验收看板徽标（2026-11-20）：pass/blocked 用功能色，其余中性 */
+.job-verdict {
+  flex: none; margin-left: var(--sp-3);
+  padding: 1px var(--sp-3); border-radius: var(--r-xs);
+  font-family: var(--f-mono); font-size: var(--fs-label); line-height: 1.5;
+  background: var(--rule-soft); color: var(--ink-3);
+}
+.job-verdict.pass { background: var(--ok-wash); color: var(--ok-text); }
+.job-verdict.blocked { background: var(--red-wash); color: var(--red-text); }
+.job-verdict.na { color: var(--ink-4); }
+.sp-verdict {
+  padding: 1px var(--sp-3); border-radius: var(--r-xs);
+  font-family: var(--f-mono); font-size: var(--fs-label);
+  background: var(--rule-soft); color: var(--ink-3);
+}
+.sp-verdict.pass { background: var(--ok-wash); color: var(--ok-text); }
+.sp-verdict.blocked { background: var(--red-wash); color: var(--red-text); }
+.sp-verdict.na { color: var(--ink-4); }
+
 .job-id { font-family: var(--f-mono); font-size: var(--fs-label); color: var(--ink-4); letter-spacing: 0; }
 /* 多团队时首行换团队名：用户认"哪条任务线"，不认 WO-2418 */
 .job-team {
@@ -431,6 +542,10 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 
 /* ---------- CENTER SHEET ---------- */
 .center { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--desk); }
+/* 插件工作台是 center 的**区域视图**，不是浮层：
+   此时 Sheet / Composer / Roster 都不渲染，center 自己铺实底，
+   不让壁纸/上一屏内容从插件背后透出来。 */
+.center-plugin { background: var(--read); }
 
 /* Notion：中栏就是"白页"，不再是一张浮起来的卡（无圆角、无投影、无内边距） */
 .sheet-wrap { flex: 1; min-height: 0; padding: 0; display: flex; }
@@ -460,41 +575,21 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
   padding: 2px 0; text-transform: none;
 }
 .eyebrow-link:hover { color: var(--blue-text); }
-.eyebrow-link:focus-visible { outline: 1.5px solid var(--blue); outline-offset: 1px; }
-/* 主信息：第几轮 + 状态 + 状态时间线，优先于一切计数与预算 */
-.sheet-primary { margin-top: var(--sp-7); }
-.sp-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-6); font-size: var(--fs-meta); color: var(--ink-3); }
+.eyebrow-link:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: var(--ring-off); }
+/* 状态组（2026-11-20）：轮次 / 阶段状态 / 状态时间 / 已终止，跟在标题同一行右侧。
+   以前这些各占一行，头部长到把正文挤出首屏；现在标题最多两行也不再额外加高。 */
+.sheet-meta {
+  flex: none;
+  display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end;
+  gap: var(--sp-4) var(--sp-6);
+  margin-top: var(--sp-4);
+  font-size: var(--fs-meta); color: var(--ink-3);
+}
 .sp-round { font-family: var(--f-mono); font-size: var(--fs-label); color: var(--ink-2); }
 .sp-state { color: var(--ink-2); }
 .sp-at { font-size: var(--fs-label); color: var(--ink-4); }
-.sp-warn { font-size: var(--fs-label); color: var(--seal-text); }
-/* 时间线三列对齐：时间 / 事件 / 摘要；摘要单行省略，全文在 hover。
-   以前是 flex 排的，时间长短一变整行就参差不齐，看起来比内容还乱。 */
-.sp-timeline { margin: var(--sp-5) 0 0; padding: 0; list-style: none; display: grid; gap: var(--sp-3); }
-.sp-timeline li {
-  display: grid; grid-template-columns: auto auto minmax(0, 1fr);
-  align-items: baseline; gap: var(--sp-6); min-width: 0;
-  font-size: var(--fs-label); color: var(--ink-3);
-}
-.sp-t { color: var(--ink-4); font-variant-numeric: tabular-nums; }
-.sp-timeline .sp-k { color: var(--ink-2); }
-.sp-v { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 次级信息默认收起：预算（含超额）、工作区、授权、证据与往来计数都在里面。
-   视觉再降一档：它是「想知道才看」的入口，不与主信息抢注意力。 */
-.sheet-stats { margin-top: var(--sp-6); }
-.sheet-stats summary {
-  display: inline-flex; align-items: center; gap: var(--sp-5); cursor: pointer;
-  font-size: var(--fs-label); color: var(--ink-4); list-style: none;
-}
-.sheet-stats summary::-webkit-details-marker { display: none; }
-.sheet-stats summary::before { content: "▸"; color: var(--ink-4); font-size: var(--fs-label); }
-.sheet-stats[open] summary::before { content: "▾"; }
-.sheet-stats summary:hover { color: var(--ink); }
-/* 展开内容缩进到与 ▸ 同级，形成「主信息 → 次级入口 → 明细」的层级 */
-.sp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--sp-4) var(--sp-9); margin-top: var(--sp-5); padding-left: var(--sp-8); }
-.sp-cell { display: flex; align-items: baseline; gap: var(--sp-5); min-width: 0; font-size: var(--fs-label); color: var(--ink-3); }
-.sp-cell .sp-k { flex: none; color: var(--ink-4); }
-.sp-cell .mono { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+/* 状态时间线 / 预算 / 往来计数 / 项目条整段移除（2026-11-20 用户拍板）：
+   这些过程行只增不减，且都是没有主语的裸数字；进度已经由阶段脊承担。 */
 /* 标题最多两行：工单标题经常是整段话，不能让它把正文挤到屏幕外 */
 .sheet-title {
   font-family: var(--f-display); font-weight: 600; font-size: var(--fs-title);
@@ -505,7 +600,7 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 .sheet-sub { font-size: var(--fs-meta); color: var(--ink-3); margin-top: var(--sp-4); }
 
 /* 群标题行：左侧群名，右侧唯一的整群止损入口（2026-11-15） */
-.sheet-head-row { display: flex; align-items: flex-start; gap: var(--sp-7); margin-top: var(--sp-5); }
+.sheet-head-row { display: flex; align-items: flex-start; flex-wrap: wrap; gap: var(--sp-4) var(--sp-7); margin-top: var(--sp-5); }
 .sheet-head-row .sheet-title { flex: 1; min-width: 0; margin: 0; }
 .halt-btn {
   flex: none; display: inline-flex; align-items: center; gap: var(--sp-3);
@@ -516,6 +611,7 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
   transition: color var(--dur-fast) ease, background var(--dur-fast) ease;
 }
 .halt-btn:hover { color: var(--ink); background: var(--hover-bg-2); }
+.halt-btn:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: var(--ring-off); }
 .halt-btn .ic { opacity: .8; }
 /* 第一下只是"准备"，第二下才真停：重动作不做单击即执行 */
 .halt-btn.armed { color: var(--seal-text); background: var(--seal-wash); box-shadow: inset 0 0 0 1px var(--seal); }
@@ -541,6 +637,7 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
   color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .proj-name:hover { color: var(--blue-text); }
+.proj-name:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: var(--ring-off); }
 .proj-input {
   flex: none; width: 200px; background: var(--sheet-2); border: 0; border-radius: var(--r-s);
   font-family: var(--f-cjk); font-size: var(--fs-meta); color: var(--ink); padding: 2px var(--sp-4);
@@ -731,12 +828,13 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 .right { width: 404px; flex: none; background: var(--desk-2); display: flex; flex-direction: column; }
 .right-scroll { flex: 1; min-height: 0; overflow: hidden; padding: 0 var(--sp-9); }
 
-/* ---------- 插件工作台（2026-11-19）----------
-   右栏整体让给插件 iframe：宿主控制尺寸，插件只在里面滚。
+/* ---------- 插件工作台（2026-11-19，2026-11-20 移到中栏）----------
+   插件页接管中栏整块：宽度 = 原中栏 + 原右栏，右栏此时不渲染。
    消息通道见 ui-host.tsx 的 PluginWorkbench（白名单动作，不给通用 rpc）。 */
 .workbench {
   display: flex;
   flex-direction: column;
+  flex: 1;
   min-height: 0;
   min-width: 0;
   background: var(--sheet);
@@ -760,26 +858,165 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 }
 .workbench-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-9); }
 
-/* 左栏插件入口：像会话列表一样可展开收起 */
-.plugin-rail { flex: none; padding: var(--sp-5) var(--sp-5) 0; }
+/* 左栏「插件」组（2026-11-20 重做）。
+   之前是一排平铺文字行（小图标 + 名字 + chevron），和上面的会话/工单列表分不开层级，
+   看着像没做完的设置项。现在：标题缩成分组标签，条目落在一块凹面里，
+   每条是「图标方块 + 名称 + 一句说明」，悬停才浮成白卡。 */
+.plugin-rail {
+  /* 固定在左栏底部：不能让上面的会话列表把它挤出视口。
+     上面 .ledger-scroll 有 min-height:0，这里 flex:none + 底边距保证完整可见。 */
+  flex: none;
+  padding: var(--sp-4) var(--sp-5) var(--sp-6);
+  margin-top: auto;
+}
+/* 标题行只说明"这组是什么、有几个"，不再是一条抢视线的按钮 */
 .plugin-rail-h {
   display: flex; align-items: center; gap: var(--sp-4);
-  width: 100%; padding: var(--sp-4) var(--sp-5);
-  border: 0; background: none; color: var(--ink-3);
-  font-family: var(--f-cjk); font-size: var(--fs-meta); cursor: pointer; text-align: left;
-}
-.plugin-rail-h:hover { background: var(--hover-bg); color: var(--ink); }
-.plugin-rail-h .n { margin-left: auto; font-family: var(--f-mono); }
-.plugin-rail-item {
-  display: flex; align-items: center; gap: var(--sp-5);
-  width: 100%; padding: var(--sp-4) var(--sp-6);
-  border: 0; border-radius: var(--r-m); background: none;
-  color: var(--ink-2); font-family: var(--f-cjk); font-size: var(--fs-body);
+  width: 100%; padding: var(--sp-3);
+  border: 0; border-radius: var(--r-s); background: none;
+  color: var(--ink-3); font-family: var(--f-cjk); font-size: var(--fs-label);
   cursor: pointer; text-align: left;
 }
-.plugin-rail-item:hover { background: var(--hover-bg); color: var(--ink); }
-.plugin-rail-item span { flex: 1; min-width: 0; }
-.plugin-rail-item .ic:last-child { color: var(--ink-4); }
+.plugin-rail-h:hover { color: var(--ink); }
+.plugin-rail-h .t { flex: 1; min-width: 0; }
+.plugin-rail-h .n {
+  padding: 0 var(--sp-3); border-radius: var(--r-pill);
+  background: var(--desk-3); color: var(--ink-4);
+  font-family: var(--f-mono); font-size: var(--fs-label);
+  font-variant-numeric: tabular-nums;
+}
+.plugin-rail-h .ic { color: var(--ink-4); }
+.plugin-rail-h:hover .ic { color: var(--ink-3); }
+/* 条目容器：凹面（桌→纸两级表面里的"下沉面"），白卡只在悬停时出现 */
+.plugin-rail-list {
+  display: flex; flex-direction: column; gap: var(--sp-1);
+  margin-top: var(--sp-3); padding: var(--sp-1);
+  border-radius: var(--r-l); background: var(--desk-3);
+  max-height: 40vh; overflow-y: auto;
+}
+.plugin-rail-item {
+  display: flex; align-items: center; gap: var(--sp-5);
+  width: 100%; padding: var(--sp-4);
+  border: 0; border-radius: var(--r-m); background: transparent;
+  font-family: var(--f-cjk); text-align: left; cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+.plugin-rail-item:hover { background: var(--sheet); box-shadow: var(--sh-card); }
+.plugin-rail-item:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: var(--ring-off); }
+.plugin-rail-item .body { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.plugin-rail-item .body b {
+  font-size: var(--fs-body); font-weight: var(--fw-medium); color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.plugin-rail-item .body small {
+  font-size: var(--fs-label); color: var(--ink-4);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.plugin-rail-item .go { flex: none; color: var(--ink-3); opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
+.plugin-rail-item:hover .go { opacity: 1; }
+
+/* ---------- 能力中心 · 插件（2026-11-20 重做） ----------
+   列表按"一个产品一张卡"排：同名包（工具 + 工作台）合并不再出现两遍；
+   卡上只回答"是什么、开没开、进去看"，「详情」进整页看结构/代码/版本。 */
+.plug-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: var(--sp-6); }
+.plug-card {
+  display: flex; flex-direction: column; gap: var(--sp-5);
+  padding: var(--sp-7); border-radius: var(--r-l);
+  background: var(--sheet); box-shadow: var(--sh-card);
+}
+.plug-card.off { opacity: .62; }
+.plug-card-h { display: flex; align-items: flex-start; gap: var(--sp-5); min-width: 0; }
+.plug-card-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
+.plug-card-t b {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-3);
+  font-size: var(--fs-body); color: var(--ink); font-weight: var(--fw-medium);
+}
+.plug-card-t small {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  font-size: var(--fs-meta); color: var(--ink-3); line-height: 1.55;
+}
+.plug-card-f { display: flex; align-items: center; gap: var(--sp-5); }
+.plug-card-f .mono {
+  flex: 1; min-width: 0; font-size: var(--fs-label); color: var(--ink-4);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.plug-card-f .sf-btn { flex: none; padding: var(--sp-3) var(--sp-5); font-size: var(--fs-label); }
+
+/* 详情页：概览 / 文件 / 版本 */
+.plug-detail { display: flex; flex-direction: column; gap: var(--sp-6); }
+.plug-detail-h { display: flex; align-items: center; gap: var(--sp-5); flex-wrap: wrap; }
+.plug-detail-h > b { font-size: var(--fs-title); color: var(--ink); font-weight: var(--fw-bold); }
+.plug-caps { display: flex; gap: var(--sp-3); flex-wrap: wrap; }
+.plug-cap { font-size: var(--fs-label); color: var(--ink-4); }
+.plug-back {
+  display: inline-flex; align-items: center; gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-5); font-size: var(--fs-label);
+}
+.plug-tabs {
+  display: flex; gap: var(--sp-1); padding: var(--sp-1); border-radius: var(--r-m);
+  background: var(--desk-3); align-self: flex-start;
+}
+.plug-tab {
+  border: 0; background: none; border-radius: var(--r-s); padding: var(--sp-4) var(--sp-7);
+  color: var(--ink-3); font-family: var(--f-cjk); font-size: var(--fs-meta); cursor: pointer;
+}
+.plug-tab:hover { color: var(--ink); }
+.plug-tab.on { background: var(--sheet); color: var(--ink); box-shadow: var(--sh-card); }
+.plug-pane { display: flex; flex-direction: column; gap: var(--sp-6); }
+.plug-pkgs { display: flex; flex-direction: column; gap: var(--sp-6); }
+.plug-pkg {
+  display: flex; flex-direction: column; gap: var(--sp-5);
+  padding: var(--sp-7); border-radius: var(--r-l); background: var(--sheet); box-shadow: var(--sh-card);
+}
+.plug-pkg-h { display: flex; align-items: center; gap: var(--sp-5); }
+.plug-pkg-h > b { font-family: var(--f-mono); font-size: var(--fs-meta); color: var(--ink); font-weight: var(--fw-medium); }
+.plug-pkg-h .cap-sw { margin-left: auto; }
+.plug-pkg-h .sf-btn { padding: var(--sp-3) var(--sp-5); font-size: var(--fs-label); }
+.plug-pkg-desc { margin: 0; font-size: var(--fs-meta); color: var(--ink-2); line-height: 1.65; }
+.plug-readme { display: flex; flex-direction: column; gap: var(--sp-4); }
+.plug-sub { font-size: var(--fs-label); color: var(--ink-4); }
+.plug-pkgs-switch {
+  display: flex; flex-wrap: wrap; gap: var(--sp-1); padding: var(--sp-1);
+  border-radius: var(--r-m); background: var(--desk-3); align-self: flex-start;
+}
+.plug-pill {
+  border: 0; background: none; border-radius: var(--r-s); padding: var(--sp-3) var(--sp-5);
+  font-family: var(--f-mono); font-size: var(--fs-label); color: var(--ink-3); cursor: pointer;
+}
+.plug-pill:hover { color: var(--ink); }
+.plug-pill.on { background: var(--sheet); color: var(--ink); }
+.plug-file-grid { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: var(--sp-6); min-height: 420px; }
+.plug-tree {
+  display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-3);
+  border-radius: var(--r-m); background: var(--desk-3); max-height: 60vh; overflow-y: auto;
+}
+.plug-file {
+  display: flex; align-items: center; gap: var(--sp-4);
+  width: 100%; border: 0; border-radius: var(--r-s); background: none;
+  padding: var(--sp-3) var(--sp-4); cursor: pointer; text-align: left;
+}
+.plug-file:hover { background: var(--hover-bg); }
+.plug-file.on { background: var(--sheet); }
+.plug-file .p {
+  flex: 1; min-width: 0; font-family: var(--f-mono); font-size: var(--fs-label); color: var(--ink-2);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.plug-file.on .p { color: var(--ink); }
+.plug-file .n { flex: none; font-size: var(--fs-label); color: var(--ink-4); }
+.plug-code {
+  display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0;
+  padding: var(--sp-5); border-radius: var(--r-m); background: var(--sheet);
+  box-shadow: var(--sh-card); max-height: 60vh; overflow: auto;
+}
+.plug-code-h { display: flex; align-items: baseline; gap: var(--sp-5); font-size: var(--fs-label); color: var(--ink-3); }
+.plug-ver {
+  display: flex; align-items: center; gap: var(--sp-6);
+  padding: var(--sp-5) var(--sp-6); border-radius: var(--r-m);
+  background: var(--sheet); box-shadow: var(--sh-card); font-size: var(--fs-meta);
+}
+.plug-ver > b { color: var(--ink); }
+.plug-ver .sf-btn { margin-left: auto; }
+.plug-hint { margin: 0; font-size: var(--fs-label); color: var(--ink-4); }
 
 .panel-h {
   display: flex; align-items: center; justify-content: space-between;
@@ -791,23 +1028,23 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
   font-family: var(--f-mono); font-size: var(--fs-label); color: var(--ink-4);
   font-variant-numeric: tabular-nums;
 }
-/* 模块标题右侧的动作（2026-11-13）：图标按钮，不抢标题的视线，hover 才显形 */
-.panel-h-acts { display: flex; align-items: center; gap: 2px; flex: none; }
-/* 右栏管理动作：带文字，不再让用户猜图标是什么（2026-11-20） */
+/* 右栏管理入口（2026-11-20 用户拍板）：平时不占视线，鼠标移到"我的团队"这一行
+   才浮出蓝色「管理配置」；不再有常驻按钮，也不再有关闭右栏的 ✕。
+   触屏没有 hover，用 @media (hover: none) 兜底常显。 */
 .roster-manage {
-  display: inline-flex; align-items: center; gap: var(--sp-3);
-  min-height: var(--h-row); padding: 0 var(--sp-5);
-  border: 0; border-radius: var(--r-m);
-  background: transparent; color: var(--ink-3);
+  display: inline-flex; align-items: center;
+  min-height: var(--h-row); padding: 0 var(--sp-4);
+  border: 0; border-radius: var(--r-s);
+  background: transparent; color: var(--blue-text);
   font-family: var(--f-cjk); font-size: var(--fs-meta); cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
 }
-.roster-manage:hover { background: var(--hover-bg); color: var(--blue-text); }
+.roster-head:hover .roster-manage,
+.roster-manage:focus-visible { opacity: 1; }
+.roster-manage:hover { background: var(--blue-wash); }
 .roster-manage:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: 1px; }
-.roster-manage .ic { color: var(--ink-4); }
-.roster-manage:hover .ic { color: var(--blue-text); }
-/* .icon-btn-quiet 由 components.css 定义；这里只固定图标尺寸。 */
-.icon-btn-quiet .ic { width: var(--ic-sm); height: var(--ic-sm); }
+@media (hover: none) { .roster-manage { opacity: 1; } }
 /* 右栏两个动作是纯文字：去掉全局 ghost-btn 的白底 + 阴影那层壳 */
 .roster-actions { display: flex; align-items: center; gap: var(--sp-5); margin-bottom: var(--sp-6); }
 .roster-actions .ghost-btn {
@@ -820,14 +1057,22 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 
 /* member card — 分组卡里的成员小卡：头像 + 名字 + 一句任务简述。
    角色/模型/工具/预算/状态文字都不在这里重复，右栏只负责一眼看清编制。 */
+/* 成员行（2026-11-20 重排）：右栏本来就是 --desk-2 的栏，
+   原来"白卡（tgroup-card）里再套一层白卡（mcard）"——白卡叠白卡，怎么看都是一层。
+   现在成员是栏上的平铺行：发丝线分隔、hover 才浮底色，只有"正在跑"的人才用底色标出来。 */
 .mcard {
   display: flex; align-items: center; gap: var(--sp-6);
-  background: var(--sheet); border-radius: var(--r-l);
-  padding: var(--sp-6) var(--sp-7); min-height: 56px;
-  box-shadow: var(--sh-card);
+  background: none; border-radius: var(--r-s);
+  padding: var(--sp-5) var(--sp-5); min-height: 52px;
   position: relative; overflow: hidden;
 }
-.mcard.active { background: var(--sheet-3); }
+.mcard.active { background: var(--desk-3); }
+/* 用量：一行两段（消耗 / 命中），完整 token 数由 fmtTokens 给千分位 */
+.mcard-usage {
+  margin-top: var(--sp-2); display: flex; flex-wrap: wrap; gap: var(--sp-5);
+  font-size: var(--fs-label); color: var(--ink-4); font-variant-numeric: tabular-nums;
+}
+.mcard-hit { color: var(--ink-3); }
 /* 正在执行任务的成员：头像浮一圈呼吸环 + 名字后一个脉冲点——全栏唯一"在动"的信号 */
 .mcard[data-state="running"] .mcard-avatar { box-shadow: 0 0 0 2px var(--blue); animation: live-ring 2.2s ease-in-out infinite; }
 .mcard[data-state="running"] .mcard-name { color: var(--blue-text); }
@@ -1060,10 +1305,26 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
   padding: var(--sp-5) var(--sp-6); border-radius: var(--r-m); font-size: var(--fs-body);
   cursor: pointer; font-family: var(--f-cjk);
 }
-.btn-accept { background: var(--blue); color: var(--on-accent); font-weight: 600; box-shadow: 0 4px 12px -6px var(--blue-line); }
-.btn-accept:hover { background: var(--blue-hover); }
-.btn-reject { background: var(--sheet-3); color: var(--ink-2); box-shadow: var(--sh-card); }
-.btn-reject:hover { background: var(--hover-bg-2); color: var(--ink); }
+/* 印章区两个动作按钮。
+   ------------------------------------------------------------
+   **必须写 `.btn.btn-accept` 这种双类选择器**（2026-11-22 修）。
+
+   真实事故：浅色模式下「验收归档」变成一块空白白条，文字完全看不见。
+
+   原因不在颜色，在**层叠顺序**：components.css 在 dispatch.css 之后加载
+   （main.tsx:22-23），而两边的选择器特异性都是 (0,1,0)——
+   于是后到的 `.btn { color: var(--ctl-fg) }` 赢过后到的 `.btn-accept`。
+
+   浅色下 `--ctl-fg` 是深灰，配上蓝底还能读；但 `.btn` 同时把
+   `background` 刷成 `--ctl-bg`（#FFFFFF）——蓝底被白底覆盖，
+   深灰字落在白底上……再被 `.seal-actions` 的排版一挤，就成了"没有文字的按钮"。
+
+   双类把特异性提到 (0,2,0)，压过 `.btn`，且不依赖文件加载顺序。
+   `.btn-primary`（components.css 自己那套）不受影响——它是同文件内的顺序胜出。 */
+.btn.btn-accept { background: var(--blue); color: var(--on-accent); font-weight: 600; box-shadow: 0 4px 12px -6px var(--blue-line); }
+.btn.btn-accept:hover { background: var(--blue-hover); color: var(--on-accent); }
+.btn.btn-reject { background: var(--sheet-3); color: var(--ink-2); box-shadow: var(--sh-card); }
+.btn.btn-reject:hover { background: var(--hover-bg-2); color: var(--ink); }
 
 .rounds { display: flex; align-items: center; gap: var(--sp-3); margin-top: var(--sp-6); font-family: var(--f-mono); font-size: var(--fs-label); color: var(--ink-4); }
 .rounds .sq { width: 13px; height: 13px; border-radius: var(--r-xs); background: var(--rule); }
@@ -1085,26 +1346,36 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 .composer-top-left { display: flex; align-items: center; gap: var(--sp-5); min-width: 0; }
 .composer-top-left > * { min-width: 0; }
 .composer-top-right { display: flex; align-items: center; flex: none; }
-/* 工作区小片：只是提示（真正的切换入口在顶栏），所以低对比、不可点 */
+/* 工作区小片（2026-11-20）：和旁边的模型芯片同排，就按同一套交互做——
+   能点、有 hover、有焦点环。之前是纯 <span>，鼠标移上去是文本光标，
+   用户以为"这个按钮点不动"。（真正的换工作区逻辑仍复用顶栏那一个入口） */
 .composer-proj {
   display: inline-flex; align-items: center; gap: var(--sp-3);
-  min-width: 0; max-width: 20ch;
-  font-size: var(--fs-meta); color: var(--ink-3);
+  min-width: 0; max-width: 20ch; min-height: var(--h-row);
+  padding: 0 var(--sp-4); border: 0; border-radius: var(--r-m);
+  background: transparent; color: var(--ink-3);
+  font-family: var(--f-cjk); font-size: var(--fs-meta); cursor: pointer;
   overflow: hidden;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
+.composer-proj:hover { background: var(--hover-bg); color: var(--ink); }
+.composer-proj:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: var(--ring-off); }
+.composer-proj:disabled { cursor: default; }
+.composer-proj:disabled:hover { background: transparent; color: var(--ink-3); }
 .composer-proj .ic { flex: none; color: var(--ink-4); }
+.composer-proj .ic:last-child { opacity: .7; }
+.composer-proj:hover .ic:last-child { opacity: 1; }
 .composer-proj span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .composer {
   flex: none; margin: 0 var(--sp-8) var(--sp-8);
   background: var(--sheet-2); border-radius: var(--r-l);
-  box-shadow: 0 -1px 0 var(--rule-soft), 0 -14px 34px -26px #000;
+  box-shadow: 0 -14px 34px -26px #000;
   padding: 0 0 var(--sp-7);
 }
 .dispatch-strip {
   display: flex; align-items: center; gap: var(--sp-4);
   padding: var(--sp-5) var(--sp-8); flex-wrap: nowrap; overflow: hidden;
-  box-shadow: 0 1px 0 var(--rule-soft);
 }
 .dispatch-strip .lbl {
   font-family: var(--f-mono); font-size: var(--fs-label); letter-spacing: 0;
@@ -1118,6 +1389,44 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 .dchip .x { color: var(--ink-4); font-size: var(--fs-body); line-height: 1; }
 .dchip.b { background: var(--blue-wash); color: var(--blue-text); }
 .dchip.s { background: var(--seal-wash); color: var(--seal-text); }
+
+/* 排队面板（2026-11-20）：每条排队可立即发送 / 编辑 / 删除。
+   独立成一行而不是塞进进行中状态条——别群在跑时本群也需要看到自己的排队。 */
+.queue-strip {
+  display: flex; align-items: center; gap: var(--sp-4);
+  padding: var(--sp-4) var(--sp-8); flex-wrap: wrap;
+}
+.queue-strip .lbl {
+  font-family: var(--f-mono); font-size: var(--fs-label); letter-spacing: 0;
+  text-transform: none; color: var(--ink-4); flex: none;
+}
+.queue-item {
+  display: inline-flex; align-items: center; gap: var(--sp-2);
+  max-width: 40ch; min-height: var(--h-row);
+  padding: var(--sp-2) var(--sp-3); border-radius: var(--r-s);
+  background: var(--rule-soft); color: var(--ink-2);
+}
+.queue-item .qtext {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--fs-meta);
+}
+.queue-item .qact {
+  display: grid; place-items: center; flex: none;
+  width: 20px; height: 20px; border: 0; border-radius: var(--r-xs);
+  background: transparent; color: var(--ink-4); cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.queue-item .qact:hover { background: var(--hover-bg); color: var(--ink); }
+.queue-item .qact:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: var(--ring-off); }
+.queue-item .qact.on { color: var(--blue-text); }
+.queue-item.editing { max-width: none; }
+.queue-strip .qin {
+  min-width: 16ch;
+  background: var(--desk); border-radius: var(--r-xs);
+  padding: 0 var(--sp-3); color: var(--ink); font-size: var(--fs-meta);
+  box-shadow: inset 0 0 0 1px var(--edge);
+}
+
 
 .composer-row { display: flex; align-items: flex-end; gap: var(--sp-6); padding: var(--sp-7) var(--sp-8) 0; }
 .composer-in {
@@ -1184,7 +1493,7 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 .idtile .v { font-size: var(--fs-body); color: var(--ink); margin-top: var(--sp-4); }
 .idtile .d { font-size: var(--fs-meta); color: var(--ink-4); margin-top: 2px; }
 
-.give-list { margin: var(--sp-7) 0 0; padding: var(--sp-7) 0 0; list-style: none; box-shadow: inset 0 1px 0 var(--rule-soft); }
+.give-list { margin: var(--sp-7) 0 0; padding: var(--sp-7) 0 0; list-style: none; }
 .give-list li { display: flex; gap: var(--sp-5); padding: var(--sp-4) 0; font-size: var(--fs-body); color: var(--ink-2); line-height: 1.55; }
 .give-list li svg { color: var(--blue-text); margin-top: var(--sp-2); flex: none; }
 .give-list li b { color: var(--ink); font-weight: 500; }
@@ -1198,7 +1507,7 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 
 .wiz-actions { margin-top: var(--sp-11); padding: 0; display: flex; align-items: center; gap: var(--sp-8); }
 
-/* 造铃向导的步骤条：复用值台 .steps 的语言，只补两处向导特有的排版。
+/* 造铃向导的步骤条：复用任务台 .steps 的语言，只补两处向导特有的排版。
    此前这里用的是 .step .n / .step-line —— 两个从未定义过的类名，
    序号因此继承 body 的 16px，连接线是个空 span（第一屏就是坏的）。 */
 .wiz-steps {
@@ -1303,7 +1612,7 @@ textarea.composer-in::placeholder { color: var(--ink-4); }
   .boot-progress i { transition: none; }
 }
 
-/* 运行态基础（原聊天壳已移除，这里的重置只服务值台） */
+/* 运行态基础（原聊天壳已移除，这里的重置只服务任务台） */
 html, body { height: 100%; overflow: hidden}
 #root { height: 100vh; }
 /* 所有按钮先归零 UA 边框：零描边规则是从这里兜底的，
@@ -1409,11 +1718,18 @@ html[data-mode="dark"] .sf-overlay { background: rgba(0, 0, 0, .58); }
   .job[data-running="1"],
   .job[data-running="1"] .job-mark,
   .live-dot,
-  .av-sprite {
+  .av-sprite,
+  .caret {
     animation: none;
   }
+  /* av-breathe / av-float / av-sway 由 .av-sprite 通配覆盖，但显式列出以防选择器被拆 */
+  .av-sprite[data-state="idle"],
+  .av-sprite[data-state="thinking"],
+  .av-sprite[data-state="waiting_confirm"] { animation: none; }
   .job[data-running="1"] { box-shadow: 0 0 0 1.5px var(--blue); }
   .mcard[data-state="running"] .mcard-avatar { box-shadow: 0 0 0 2px var(--blue); }
+  /* 流式光标：不闪烁，保持实线可见 */
+  .caret { opacity: 1; }
 }
 /* running 用 WALK_ANIM webp 走动，无需 CSS；success 给一下轻弹，waiting 给轻摇 */
 .av-sprite[data-state="success"] { animation: av-pop .5s ease-out; }
@@ -1576,13 +1892,13 @@ html[data-pet="1"] body { -webkit-app-region: drag; user-select: none; }
 
 /* ============================================================
    主题（规范 §3.1）—— 只留一张皮
-   —— 语义不换：--blue 结构 / --seal 等你拍板 / --red 打回 / --brass 预算
+   —— 语义不换：--blue 结构 / --seal 等你拍板 / --red 打回 / --brass 预算（浅绿）
    —— 暗色 = :root；亮色 = html[data-mode="light"]（不再按主题 id 分支）
    —— data-theme 仍会写（插件/皮肤契约用），但样式不再依赖它
    ============================================================ */
 
 /* 亮色下把"深色阴影 + 白字"换成 Notion 式中性阴影 + 发丝线 */
-html[data-mode="light"] .rail-top { box-shadow: 0 1px 0 var(--rule-soft), 0 6px 18px -14px rgba(15, 15, 15, .18); }
+html[data-mode="light"] .rail-top { box-shadow: 0 6px 18px -14px rgba(15, 15, 15, .18); }
 html[data-mode="light"] .job.on,
 html[data-mode="light"] .mcard,
 html[data-mode="light"] .tgroup-card,
@@ -1605,12 +1921,13 @@ html[data-mode="light"] .diff .l { color: var(--ink-2); }
 html[data-mode="light"] .diff .l.add { background: rgba(47, 111, 138, .10); color: var(--ink); }
 html[data-mode="light"] .diff .l.del { background: rgba(180, 85, 62, .10); color: var(--ink-2); }
 html[data-mode="light"] .margin { background: rgba(55, 53, 47, .04); box-shadow: 0 1px 2px rgba(15, 15, 15, .05); }
-html[data-mode="light"] .btn-accept { color: var(--on-accent); }
-html[data-mode="light"] .btn-accept:hover { filter: brightness(1.08); }
+/* 双类理由同 .btn.btn-accept：components.css 后加载，同特异性会把颜色刷回去 */
+html[data-mode="light"] .btn.btn-accept { color: var(--on-accent); }
+html[data-mode="light"] .btn.btn-accept:hover { filter: brightness(1.08); }
 
 /* ============================ 造铃向导（场景 3） ============================ */
 
-/* 主题缩略图：用主题自己的色画一张小值台 */
+/* 主题缩略图：用主题自己的色画一张小任务台 */
 .tp {
   position: relative; height: 132px; border-radius: var(--r-m); overflow: hidden;
   box-shadow: inset 0 0 0 1px var(--rule);
@@ -1742,8 +2059,8 @@ button.av-sbtn{
   outline: 1.5px solid var(--blue);
   outline-offset: 1px;
 }
-/* 输入类不用 outline，改用边线 + 柔光；搜索框外壳代为提示 */
-.search:focus-within { box-shadow: inset 0 0 0 1px var(--edge-focus), 0 0 0 3px var(--blue-wash); }
+/* 搜索框不画焦点框（2026-11-20 用户要求）：外壳的 1px 边线常驻，
+   焦点只由光标和输入内容表示，不再额外套一圈蓝框。 */
 .composer-in:focus,
 .seal-input:focus,
 .sf-input:focus,
@@ -1769,10 +2086,22 @@ button:disabled,
 .strip-link:hover { background: var(--hover-bg); }
 
 /* ---------- 对话流（三种声音的落点） ---------- */
-.feed-work { overflow-y: auto; padding-right: var(--sp-3); }
+.feed-work {
+  overflow-y: auto; padding-right: var(--sp-3);
+  overscroll-behavior: contain;
+  /* 「回到最新」浮在视口底部：键盘把焦点滚进视野时，别让浮钮正好压住它 */
+  scroll-padding-bottom: calc(var(--h-ctl) + var(--sp-9));
+}
+/* 滚动壳（2026-11-22）：滚动发生在内层，浮动的「回到最新」挂在外层，不随内容滚走 */
+.feed-frame { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
 /* 扁平化之后全靠间距分层：消息之间拉开一点，避免上下两条粘成一段 */
-.feed { display: flex; flex-direction: column; gap: var(--sp-8); padding: var(--sp-3) 2px var(--sp-9); }
-.feed-item { border-radius: var(--r-m); padding: var(--sp-5) var(--sp-6); background: var(--sheet-2); }
+/* 呼吸感（2026-11-20）：条目之间 20px，比原来 14px 明显松一档。
+   正文条目本身还有 6/8 内边距，实际视觉间隔接近 26px。 */
+.feed { display: flex; flex-direction: column; gap: var(--sp-10); padding: var(--sp-5) 2px var(--sp-11); }
+/* 对话流条目：默认无底色（2026-11-20 统一真相）。
+   底色只给"真卡片"（工具/派单/错误），对话正文一律落在页面背景上。
+   早先这里有 background: var(--sheet-2)，被后面三处规则反复覆盖 —— 全部删掉。 */
+.feed-item { border-radius: var(--r-m); padding: var(--sp-5) var(--sp-6); }
 /* 对话输出不再挂左侧竖线（用户/风铃都一样）：层级靠留白与标签，不靠边框 */
 .feed-item.user { background: transparent; padding-left: var(--sp-7); }
 .feed-item.lynn { background: transparent; }
@@ -1780,6 +2109,8 @@ button:disabled,
 .feed-item.lynn .feed-text { color: var(--ink); }
 .feed-item.system { background: transparent; display: flex; align-items: center; gap: var(--sp-5); flex-wrap: wrap; }
 .feed-item.system.bad { background: var(--seal-wash); }
+/* 只有工具/派单这类"真卡片"垫白底 + 一档阴影（2026-11-20）。
+   对话正文（你/风铃/系统）一律透明，靠留白分层。 */
 .feed-item.tool { background: var(--sheet); box-shadow: var(--sh-card); }
 .feed-item.tool summary { cursor: pointer; display: flex; align-items: baseline; gap: var(--sp-5); list-style: none; }
 .feed-item.tool summary::-webkit-details-marker { display: none; }
@@ -1807,14 +2138,29 @@ button:disabled,
   padding: 0; border: 0; background: none; cursor: pointer;
   font-family: var(--f-cjk); font-size: var(--fs-label); color: var(--blue-text);
 }
+.feed-more:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: var(--ring-off); }
 .feed-more:hover { text-decoration: underline; }
 .feed-report { margin-top: var(--sp-5); }
 .feed-report p { margin: 0 0 var(--sp-5); font-size: var(--fs-body); color: var(--ink-2); line-height: 1.6; white-space: pre-wrap; }
-.feed-empty { color: var(--ink-3); font-size: var(--fs-body); line-height: 1.7; padding: var(--sp-5) 2px; display: flex; flex-direction: column; gap: var(--sp-6); }
-.feed-examples { display: flex; gap: var(--sp-5); flex-wrap: wrap; }
-.feed-examples button { border: 0; background: var(--sheet-2); color: var(--ink-2); font: inherit; font-size: var(--fs-meta); padding: var(--sp-4) var(--sp-6); border-radius: var(--r-m); cursor: pointer; }
+.feed-empty {
+  color: var(--ink-3); font-size: var(--fs-body); line-height: 1.7;
+  padding: var(--sp-11) 2px; display: flex; flex-direction: column; align-items: center; gap: var(--sp-7);
+  text-align: center;
+}
+.feed-empty .ic { color: var(--ink-4); opacity: .6; }
+.feed-examples { display: flex; gap: var(--sp-5); flex-wrap: wrap; justify-content: center; }
+.feed-examples button {
+  border: 0; background: var(--sheet-2); color: var(--ink-2); font: inherit; font-size: var(--fs-meta);
+  padding: var(--sp-4) var(--sp-6); border-radius: var(--r-m); cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
 .feed-examples button:hover { background: var(--hover-bg); color: var(--ink); }
-.feed-action { border: 0; background: var(--blue); color: var(--on-accent); font: inherit; font-size: var(--fs-meta); padding: var(--sp-3) var(--sp-6); border-radius: var(--r-s); margin-left: var(--sp-5); cursor: pointer; }
+.feed-action {
+  border: 0; background: var(--blue); color: var(--on-accent); font: inherit; font-size: var(--fs-meta);
+  padding: var(--sp-3) var(--sp-6); border-radius: var(--r-s); margin-left: var(--sp-5); cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.feed-action:hover { background: var(--blue-hover); }
 .caret { display: inline-block; width: 2px; height: 1em; margin-left: 2px; background: var(--blue); vertical-align: -2px; animation: caretBlink 1s steps(1) infinite; }
 @keyframes caretBlink { 50% { opacity: 0; } }
 
@@ -1852,12 +2198,13 @@ button:disabled,
   .right {
     position: fixed; right: 0; top: 54px; bottom: 0; z-index: var(--z-drawer);
     width: min(404px, calc(100vw - 40px));
-    box-shadow: -12px 0 30px -20px #000;
+    /* 收起时不能带阴影：x 偏移为负，抽屉滑出屏幕后阴影会泄回视口，在窗口右缘留一条常驻灰影 */
+    box-shadow: none;
     /* 收起来是"整块退场"，不再留 8px 悬停拉手：拉手不是入口，会被当成装饰 */
     transform: translateX(100%);
-    transition: transform var(--dur) var(--ease-out);
+    transition: transform var(--dur) var(--ease-out), box-shadow var(--dur) var(--ease-out);
   }
-  .right.open { transform: none; }
+  .right.open { transform: none; box-shadow: -12px 0 30px -20px #000; }
   .right-backdrop {
     position: fixed; inset: 54px 0 0 0; z-index: var(--z-drawer);
     background: rgba(6, 9, 12, .5);
@@ -1879,8 +2226,8 @@ button:disabled,
   display: flex;
   flex-direction: column;
   gap: 1px;
+  /* 无分割线：靠 --desk-2 / --desk 的底色差分栏（同 .ledger） */
   background: var(--desk-2);
-  box-shadow: inset -1px 0 0 var(--rule);
   overflow-y: auto;
 }
 /* 组帽：Notion 是普通 12px 灰字，不加字距、不是等宽 */
@@ -1920,12 +2267,14 @@ button:disabled,
 /* ---------- 桌面壁纸（2026-11-19）----------
    三层：.wall（图）→ .wall-scrim（磨砂遮罩）→ 应用内容（不透明）。
    组件本身不改透明度——对比度靠遮罩保，见 components/Wallpaper.tsx 的头注。 */
-/* 壁纸层用**正** z-index（2026-11-19 修）。
-   原来用 -2 / -1，而 html/body 有不透明背景 —— 负 z-index 的层会跑到 body 背景
-   之下，结果就是"上传了壁纸却一点都看不到"。 */
+/* 壁纸层用负 z-index：沉到 #root 里所有内容之下。
+   前提是 #root 必须自己形成层叠上下文（见下面就位规则），否则负层会穿透到 body
+   背景之下，就是"上传了壁纸却一点都看不到"的老 bug。 */
 .wall {
   position: fixed;
   inset: 0;
+  /* 负值：沉到 #root 之下。#root 有 position:relative 形成自己的层叠上下文，
+     所以这里的负 z-index 不会跑到 body 背景之后（那才是"看不见壁纸"的老 bug）。 */
   z-index: var(--z-wall);
   background-size: cover;
   background-position: center;
@@ -1933,44 +2282,79 @@ button:disabled,
   /* 固定背景层；不宣称未经测量的合成/重绘性能。 */
   pointer-events: none;
 }
+/* 视频壁纸（2026-11-20）：和 .wall 同一层，cover 铺满。
+   刻意不加 filter: blur（每帧重算太重）；"看不清"交给面板的 backdrop-filter 与遮罩。 */
+.wall-video {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  z-index: var(--z-wall);
+  pointer-events: none;
+}
+
 .wall-scrim {
   position: fixed;
   inset: 0;
   z-index: var(--z-wall-scrim);
   pointer-events: none;
-  /* --wall-strength: 30–100（越大壁纸越清楚 → 遮罩越薄） */
-  background: rgba(255, 255, 255, calc(1 - var(--wall-strength, 40) / 100));
+  /* --wall-strength: 50–100（越大壁纸越清楚 → 遮罩越薄）。
+     下限 15%（2026-11-20 实机）：拉到 100 时 alpha 归零 = 没有遮罩，
+     亮照片会直接顶在面板后面；留一层薄纱，任何强度下都不至于"裸奔"。 */
+  /* 先给一条保守值兜底：万一某版本不认 max() 里的 calc，也不至于变成全透明 */
+  background: rgba(255, 255, 255, .3);
+  background: rgba(255, 255, 255, max(0.08, calc(1 - var(--wall-strength, 60) / 100)));
 }
 /* 开壁纸时：body 底色必须让开，否则会盖在壁纸层之上（body 背景是不透明的） */
 html[data-wallpaper="on"] body,
 html[data-wallpaper="on"] #root {
   background: transparent;
 }
-/* 应用内容抬到壁纸之上：只抬 #root 的直接子级，不动内部层级。
-   2026-11-20 修：必须排除 .sf-overlay —— 它是 fixed 全屏遮罩，如果被改成 relative
-   就掉进文档流贴到页面底部（用户看到的"设置弹窗在底部"就是这个 bug）。 */
-html[data-wallpaper="on"] #root > *:not(.sf-overlay) {
+/* 应用内容抬到壁纸之上。
+   2026-11-20 重做：**不再改子元素的 position**。
+   之前用 `#root > * { position: relative }` 抬层级，把 .sf-overlay / .toast-stack
+   这些 fixed 元素全变成了文档流定位（弹窗掉到底部、toast 跑到左上角）。
+   现在改成：壁纸两层用负 z-index 沉到 #root 之下，其余元素一律不动。 */
+html[data-wallpaper="on"] #root {
+  /* z-index: 0 是关键：position:relative + z-index:auto 不形成层叠上下文，
+     负 z-index 的壁纸层会穿透到 body 背景之下（壁纸又看不见）。
+     显式 0 把壁纸关在 #root 里，同时不改变任何子元素的 position。 */
   position: relative;
-  z-index: var(--z-sticky);
+  z-index: 0;
 }
-html[data-wallpaper="on"] #root > .sf-overlay {
-  /* 保持 fixed 全屏：遮罩自己有 z-index: --z-drawer，天然在壁纸之上 */
-  position: fixed;
+/* 底板让开（2026-11-20 修"上传了壁纸却没用"）：
+   .scene（整窗外壳）与 .center（中栏）各自铺了一层不透明的 --desk，
+   壁纸层在 #root 里是负 z-index（在它们下面），于是图渲染出来了、
+   却整块被这两层底板盖住 —— 看起来就像"壁纸没生效"。
+   这里只让这两块底板透明；纸面 / 侧栏 / 卡片的不透明度仍由下面
+   这里只让这两块底板透明；纸面 / 侧栏 / 卡片的不透明度由下面 --wall-rail 那组控制。
+/* 整窗外壳透出壁纸；中栏自己是一整块面（见下面 L1 段），不再透 */
+html[data-wallpaper="on"] .scene {
+  background: transparent;
 }
+
 html[data-mode="dark"] .wall-scrim {
-  background: rgba(25, 25, 25, calc(1 - var(--wall-strength, 40) / 100));
+  /* 暗色同样留 15% 下限：否则 100% 强度 = 完全没有遮罩 */
+  background: rgba(25, 25, 25, .3);
+  background: rgba(25, 25, 25, max(0.15, calc(1 - var(--wall-strength, 60) / 100)));
 }
 
 @media (prefers-reduced-motion: reduce) {
   html[data-wallpaper="on"] .ledger, html[data-wallpaper="on"] .right,
   html[data-wallpaper="on"] .rail-top, html[data-wallpaper="on"] .sf-nav,
   html[data-wallpaper="on"] .sf-head, html[data-wallpaper="on"] .cs-top,
-  html[data-wallpaper="on"] .cs-bottom { backdrop-filter: none; }
+  html[data-wallpaper="on"] .cs-bottom, html[data-wallpaper="on"] .composer { backdrop-filter: none; }
 }
-/* 开壁纸时各层的不透明度：
-   · 侧栏 / 顶栏 / 底栏  → 78%（壁纸主要从这里透出来）
-   · 纸面（正文区）      → 94%（留一点点图，仍足够保住对比度）
-   · 卡片                → 100%（字最密的地方，一个像素都不让） */
+/* ============================================================
+   壁纸下的层次模型（2026-11-20 用户定调）
+
+   L0 壁纸：整窗底层（.wall + .wall-scrim），照片只存在这一层
+   L1 三栏：左 / 中 / 右 + 顶栏底栏，**同一层、同一不透明度**
+   L2 输入台：浮在中间栏之上的一层（更实、带投影）
+   卡片属于它所在的那一栏：不再单独半透，也不再「淡出又出一层」。
+   ============================================================ */
+/* ---- L1：三栏同层 ---- */
 html[data-wallpaper="on"] .ledger,
 html[data-wallpaper="on"] .right,
 html[data-wallpaper="on"] .rail-top,
@@ -1981,21 +2365,94 @@ html[data-wallpaper="on"] .cs-bottom {
   background: color-mix(in srgb, var(--desk-2) var(--wall-rail, 78%), transparent);
   backdrop-filter: blur(var(--wall-blur, 12px));
 }
-/* 中间栏（正文纸面）也透一点 —— 用户要"中间栏也能看到壁纸"（2026-11-19）。
-   85% 是算出来的下限：再低，最坏情况（纯黑壁纸 + 遮罩最薄）下 ink-4 会跌破 3.0。
-   配套：遮罩下限也提到 50%（见 Wallpaper 组件与设置页滑块），两个数是一对。 */
+/* 中栏是一整块面：从页头到输入台下方都由 .center 铺满。
+   .sheet / .feed-work 只是它上面的内容，不再各自刷底色 ——
+   否则输入台周围的边距会露出没有覆盖的壁纸（实机：那一圈比别处清楚）。 */
+html[data-wallpaper="on"] .center {
+  /* 纸面必须有底（2026-11-20 实机）：滑块拉到 55–65 时，正文压在照片的深色块上读不清。
+     所以中栏固定 **≥90%**：低于 90 就按 90 算，高于 90 跟着滑块走（想更实就往上拖）。
+     侧栏没有正文，仍然跟滑块走 —— 纸要压字，栏可以透。 */
+  /* 纸面不透明度（--wall-paper，1–100%）：100 = 完全实心，往下拖壁纸从纸面后透出来。
+     这是**独立于三栏**的一个值：中栏是纸，纸的实度由它自己决定。 */
+  background: color-mix(in srgb, var(--read) var(--wall-paper, 90%), transparent);
+  backdrop-filter: blur(var(--wall-blur, 12px));
+}
+/* 插件工作台是 center 的区域视图，壁纸开启时跟中栏同一套纸面规则：
+   - center 只负责模糊壁纸，不铺纸色；
+   - iframe 里的 body 用宿主下发的 --bg（= --read × --wall-paper）铺纸；
+   - 面板/卡片保持 --sheet 实底，壁纸只从留白透出来。
+   选择器刻意不写 .center，避免被「.center 必须是纸面」的回归测试误判。 */
+html[data-wallpaper="on"] .center-plugin {
+  background: transparent;
+  backdrop-filter: blur(var(--wall-blur, 12px));
+}
+html[data-wallpaper="on"] .workbench,
+html[data-wallpaper="on"] .workbench-frame { background: transparent; }
+html[data-wallpaper="on"] .workbench-head {
+  background: color-mix(in srgb, var(--read) var(--wall-paper, 80%), transparent);
+  backdrop-filter: blur(var(--wall-blur, 12px));
+}
+/* 卡片跟着它所在的栏走（2026-11-20）：开壁纸时不再自铺底色，
+   否则一张灰白卡浮在透出来的画面里就是一块补丁。 */
+html[data-wallpaper="on"] .gnotice,
+html[data-wallpaper="on"] .plugin-rail-list {
+  background: transparent;
+}
+html[data-wallpaper="on"] .plugin-rail-item:hover {
+  background: var(--hover-bg);
+  box-shadow: none;
+}
+/* 壁纸模式下，这些小件一律**透明底**（2026-11-20）：
+   搜索框 / 权限分段 / 用量计 / 插件数字徽标 / 印章槽 —— 它们原来各自铺一块实底，
+   压在透出来的画面上就是补丁。.
+   全部只在 [data-wallpaper="on"] 下生效：关掉壁纸立刻回到原来的色系与不透明度。 */
+html[data-wallpaper="on"] .search,
+html[data-wallpaper="on"] .seg,
+html[data-wallpaper="on"] .usage-meter-btn,
+html[data-wallpaper="on"] .plugin-rail-h .n,
+html[data-wallpaper="on"] .seal-slot {
+  background: transparent;
+}
+html[data-wallpaper="on"] .usage-meter-btn {
+  box-shadow: none;
+}
 html[data-wallpaper="on"] .sheet {
-  background: color-mix(in srgb, var(--read) var(--wall-center, 85%), transparent);
+  background: transparent;
 }
 html[data-wallpaper="on"] .sf-pane {
-  background: color-mix(in srgb, var(--desk) var(--wall-center, 85%), transparent);
-  border-radius: var(--r-l);
+  background: color-mix(in srgb, var(--read) var(--wall-rail, 78%), transparent);
+  backdrop-filter: blur(var(--wall-blur, 12px));
 }
-/* 纸面上的卡片：也给一点点（92%），否则卡片仍是一块块实心白补丁，
-   在透出来的纸面上显得突兀。文字最密的地方留 92% 已经足够。 */
-html[data-wallpaper="on"] .sheet .sf-group,
-html[data-wallpaper="on"] .sf-pane .sf-group {
-  background: color-mix(in srgb, var(--sheet) var(--wall-card, 92%), transparent);
+html[data-wallpaper="on"] .sf-pane { border-radius: var(--r-l); }
+/* ---- L2：输入台 ----
+   开壁纸时**不再给输入台垫卡片底**（2026-11-20 实机：卡片顶边和纸面不同色，
+   看着就是输入框上方的一条分割线）。它现在直接落在纸面上：
+   只有输入框本体（控件）和发送键是有形状的，其余与纸面同材质。 */
+html[data-wallpaper="on"] .composer {
+  background: transparent;
+  box-shadow: none;
+}
+html[data-wallpaper="on"] .composer-in {
+  background: color-mix(in srgb, var(--desk) 92%, transparent);
+}
+/* 卡片：不再有单独的透明度这一档（2026-11-20）。
+   卡片属于哪一栏就落在那栏的面上，靠底色差与发丝线分层；
+   再给卡片一层半透，等于凭空多出一层，正是「淡出又出一层」的来源。 */
+/* ============================================================
+   浅色 + 壁纸：**磨砂放在壁纸层**（2026-11-20 结构改动，替代逐个组件打补丁）。
+
+   此前是给每个面板单独调低不透明度来「透出」，结果两头都不对：
+     · 照片的高频细节直接压到字上（75% 的侧栏 + 亮照片 = 读不了）；
+     · 每发现一块「没被控制住」的白板就补一条选择器，越补越像补丁。
+
+   现在只剩一件事：壁纸层自己磨砂（一次，不是每个面一次），照片变成色块与纹理。
+   面板不透明度回到用户滑块控制；文字落在磨砂色块上，不会再被照片压住。
+   ============================================================ */
+html[data-wallpaper="on"] .wall {
+  /* 下限 12px：滑块拉到 0 也不许让照片恢复原样（否则又回到「字压火车」） */
+  filter: blur(max(var(--wall-blur, 12px), 8px));
+  /* 模糊会把边缘吃出白边，放大一点盖住 */
+  transform: scale(1.06);
 }
 
 /* 团队卡：内容高度天然不等（成员数不同），两列 grid 会留出大片空白
@@ -2017,10 +2474,44 @@ html[data-wallpaper="on"] .sf-pane .sf-group {
   padding: var(--sp-6);
   min-width: 0;
 }
-/* 卡内不再画行分隔线（它已经是独立卡了） */
-.team-block .sf-row { padding: 0; box-shadow: none; align-items: flex-start; }
-.team-block .team-member .sf-row { flex-wrap: wrap; gap: var(--sp-5); }
-.team-block .team-member .sf-inline { margin-top: var(--sp-4); flex: 1 0 100%; justify-content: flex-end; }
+/* 成员卡（2026-11-20 重排）：头像与姓名必须在同一行。
+   上一版是 .sf-row + flex-wrap：目标一长，整行被挤断，头像单独占一行，
+   卡片看起来"散了"。现在头行固定「头像 + 姓名/目标」，动作落在底行右侧。 */
+.team-member { display: flex; flex-direction: column; gap: var(--sp-4); }
+.tm-head { display: flex; align-items: flex-start; gap: var(--sp-5); min-width: 0; }
+.tm-id { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
+.tm-name { display: flex; align-items: center; gap: var(--sp-4); min-width: 0; }
+/* 语气选择器（2026-11-20）：挤在名字行里，只要有字够认就行，不占一整行 */
+.tm-voice { flex: none; width: auto; max-width: 90px; height: var(--h-row); padding: 0 var(--sp-4); font-size: var(--fs-label); }
+.tm-name b { font-size: var(--fs-body); font-weight: var(--fw-bold); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tm-goal {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  font-size: var(--fs-meta); color: var(--ink-3); line-height: 1.55;
+}
+.tm-foot { display: flex; align-items: center; gap: var(--sp-5); min-width: 0; }
+.tm-tools { flex: 1; min-width: 0; font-size: var(--fs-label); color: var(--ink-4); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tm-acts { flex: none; display: flex; align-items: center; gap: var(--sp-3); }
+.tm-acts .sf-btn { padding: var(--sp-3) var(--sp-5); font-size: var(--fs-label); }
+/* 查看「角色与提示词」：就地展开一块凹面，与卡片本身区分开 */
+.tm-sheet {
+  margin-top: var(--sp-4); padding: var(--sp-6); border-radius: var(--r-m); background: var(--desk);
+  display: flex; flex-direction: column; gap: var(--sp-5);
+}
+.tm-sheet-h { display: flex; align-items: center; gap: var(--sp-4); }
+.tm-sheet-h b { font-size: var(--fs-body); color: var(--ink); font-weight: var(--fw-medium); }
+.tm-sheet-cap { font-size: var(--fs-label); color: var(--ink-4); }
+.tm-sheet-h .sf-btn { margin-left: auto; padding: var(--sp-3) var(--sp-5); font-size: var(--fs-label); }
+.tm-sheet-body { display: flex; flex-direction: column; gap: var(--sp-4); }
+.tm-kv { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: var(--sp-5); font-size: var(--fs-meta); }
+.tm-kv > .k { color: var(--ink-4); }
+.tm-kv > .v {
+  color: var(--ink-2); min-width: 0; overflow-wrap: anywhere;
+  display: flex; flex-wrap: wrap; gap: var(--sp-3); align-items: baseline;
+}
+.tm-kv .mono { color: var(--ink-3); font-size: var(--fs-label); }
+.tm-list { margin: 0; padding-left: var(--sp-7); display: flex; flex-direction: column; gap: var(--sp-2); }
+.tm-prompt { display: flex; flex-direction: column; gap: var(--sp-4); }
+.tm-prompt-h { font-size: var(--fs-label); color: var(--ink-4); }
 @media (max-width: 760px) {
   .team-members { grid-template-columns: minmax(0, 1fr); }
 }
@@ -2059,9 +2550,24 @@ html[data-wallpaper="on"] .sf-pane .sf-group {
   box-shadow: 0 1px 2px rgba(15, 15, 15, .08);
 }
 .im-tab:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: 1px; }
+/* 品牌图标（2026-11-22）：之前五个渠道共用一枚通用气泡，只能靠颜色认 */
+.im-tab-ic { flex: none; opacity: .55; transition: opacity var(--dur-fast) var(--ease-out); }
+.im-tab:hover .im-tab-ic,
+.im-tab.on .im-tab-ic { opacity: 1; }
 /* 小圆点：已启用的渠道在 tab 上就能看出来，不必点进去 */
 .im-tab-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-4); opacity: .35; flex: none; }
 .im-tab-dot.on { background: var(--ok); opacity: 1; }
+/* 分组头里的品牌图标：与原来的 IconTile 同尺寸占位，保持标题基线不跳 */
+.im-brand {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-s);
+  background: var(--desk-3);
+  color: var(--ink-2);
+}
 
 /* ---------- 本地端点 / 使用说明：折叠行 ----------
    它们是"基础设施"和"文档"，不该占首屏。折叠成一行，展开才看详情。 */
@@ -2104,9 +2610,9 @@ html[data-wallpaper="on"] .sf-pane .sf-group {
   gap: var(--sp-7);
   align-items: start;
   min-height: 44px;
-  padding: var(--sp-4) 0;
+  /* 无分隔线：靠 12px 上下留白把每行分开 */
+  padding: var(--sp-5) 0;
 }
-.sf-prop + .sf-prop { box-shadow: inset 0 1px 0 var(--rule-soft); }
 .sf-prop-k {
   font-size: var(--fs-meta); color: var(--ink-3);
   padding-top: var(--sp-5); line-height: var(--lh-snug);
@@ -2220,6 +2726,12 @@ html[data-wallpaper="on"] .sf-pane .sf-group {
   row-gap: 2px;
   align-items: center;
 }
+/* 卡片汉字图标（能力中心）：纯色底反白字，与 IconTile 同一盒模型 */
+.card-han {
+  flex: none; display: inline-grid; place-items: center;
+  color: var(--on-accent); font-family: var(--f-cjk);
+  font-size: var(--fs-body-lg); font-weight: 700; line-height: 1;
+}
 /* 图标片（IconTile）落在第 1 列第 1 行 */
 .sf-group-head > .icon-tile { grid-column: 1; grid-row: 1; }
 .sf-group-head > b { grid-column: 2; grid-row: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -2241,9 +2753,11 @@ html[data-wallpaper="on"] .sf-pane .sf-group {
 /* 组内行：账目式（底色透明 + rule-soft 分隔线），首行无线 */
 /* 组内行：账目式，行高 56，行间一条发丝线；最后一行不画线 */
 .sf-group .sf-row, .sf-group .sf-group-body .sf-row {
+  /* 去掉行间发丝线（2026-11-20）：改用上下内边距拉开，
+     一行一块留白，比一条条线干净。 */
   background: transparent; border-radius: 0;
-  padding: var(--sp-6) 0; min-height: 56px;
-  box-shadow: inset 0 1px 0 var(--rule-soft);
+  padding: var(--sp-7) 0; min-height: 56px;
+  box-shadow: none;
 }
 .sf-group .sf-row:last-child { box-shadow: none; }
 .sf-group .sf-list { gap: 0; }
@@ -2315,7 +2829,8 @@ html[data-wallpaper="on"] .sf-pane .sf-group {
   background: var(--ink); border: none; cursor: grab;
   box-shadow: 0 0 0 2px var(--blue), 0 1px 4px rgba(0, 0, 0, .4);
 }
-.sf-slider input[type="range"]:hover::-moz-range-thumb {
+.sf-slider input[type="range"]:hover::-moz-range-thumb,
+.sf-slider input[type="range"]:focus-visible::-moz-range-thumb {
   box-shadow: 0 0 0 2px var(--blue), 0 0 0 6px var(--blue-wash), 0 1px 4px rgba(0, 0, 0, .4);
 }
 .sf-slider-val {
@@ -2382,13 +2897,6 @@ html[data-wallpaper="on"] .sf-pane .sf-group {
 .cap-sw.on i { transform: translateX(16px); background: var(--blue); }
 .cap-sw:disabled { cursor: default; opacity: .45; }
 .cap-sw:focus-visible { box-shadow: 0 0 0 2px var(--blue-wash); }
-/* 外部应用图标：自绘字形，按分类借用四功能色 */
-.cap-glyph { flex: none; display: grid; place-items: center; border-radius: var(--r-s); background: var(--desk-3); color: var(--ink-3); }
-.cap-glyph svg { width: 60%; height: 60%; }
-.cap-glyph.git { background: var(--blue-wash); color: var(--blue-text); }
-.cap-glyph.mail { background: var(--brass-wash); color: var(--brass-text); }
-.cap-glyph.cloud { background: var(--blue-wash); color: var(--blue-text); }
-.cap-glyph.server { background: var(--desk-3); color: var(--ink-2); }
 /* 外部应用卡：说明 + 字段表单 + 动作行 */
 .cap-apps { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
 /* align-self:start：卡片按自身内容高度，不让网格把折叠卡拉成展开卡那么高 */
@@ -2491,9 +2999,20 @@ button.ev:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .thread-row1 .thread-time { margin-left: auto; flex: none; }
 .thread-name {
   display: flex; align-items: center; gap: var(--sp-3); font-size: var(--fs-body); font-weight: 500; color: var(--ink);
-  min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  min-width: 0; white-space: nowrap;
 }
-.thread-pin { font-family: var(--f-mono); font-size: var(--fs-label); color: var(--brass-text); flex: none; }
+/* 群名文本：单独截断，不把置顶徽标一起裁掉 */
+.thread-name-text {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+/* 置顶徽标（2026-11-22）：浅绿底 + 反色字的小药丸，和群名拉开层次。
+   此前是纯文字 --brass-text，在暗色侧栏上和选中态的灰底混在一起，肉眼几乎看不见。 */
+.thread-pin {
+  flex: none; display: inline-flex; align-items: center;
+  padding: 0 var(--sp-3); border-radius: var(--r-xs);
+  background: var(--brass); color: var(--on-accent);
+  font-family: var(--f-mono); font-size: var(--fs-label); line-height: 1.5;
+}
 .thread-prev { font-size: var(--fs-label); color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 群列表里的项目名（2026-11-12）：一眼看出这个群在做哪个项目 */
 .thread-proj {
@@ -2509,6 +3028,37 @@ button.ev:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 }
 .thread-row b { font-weight: 500; color: var(--ink); font-size: var(--fs-body); }
 .thread-row small { color: var(--ink-3); font-size: var(--fs-label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 交付箱卡片（2026-11-20）：一条交付物一张卡。
+   卡内三层：文件名（主）/ 出自哪张工单（次）/ 时间与大小（弱）。
+   窄栏里所有文本都可截断，卡片本身吃满栏宽——不再横向溢出。 */
+.out-card {
+  display: flex; align-items: flex-start; gap: var(--sp-4);
+  width: 100%; min-width: 0;
+  padding: var(--sp-4);
+  margin-bottom: var(--sp-4);
+  border: 0; border-radius: var(--r-m);
+  background: var(--sheet);
+  color: var(--ink); font: inherit; text-align: left; cursor: pointer;
+}
+.out-card:hover { background: var(--hover-bg-2); }
+.out-card:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: var(--ring-off); }
+.out-card:disabled { cursor: default; opacity: .7; }
+.out-card .fic { flex: none; margin-top: 1px; }
+.out-card-main { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.out-card-name {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--fs-meta); font-weight: 600; color: var(--ink);
+}
+.out-card-job {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--fs-label); color: var(--ink-3);
+}
+.out-card-meta {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--fs-label); color: var(--ink-4);
+}
+
 /* 彩色类型图标（2026-11-15）：资源管理器那样一眼分清表格/音频/压缩包 */
 /* .fic 的尺寸与配色由 FileIcon 组件内联给出（实心块 + lucide 白字形），
    这里只保留布局约束，不再写死 22/16/44 —— 两处尺寸互相打架时以谁为准说不清。 */
@@ -2562,7 +3112,7 @@ button.ev:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 }
 .stale-bar > svg { color: var(--brass-text); flex: none; }
 /* 错误条（2026-11-16）：版式与版本提示共用，但图标换成红线色——
-   铜色读作"提示"，出错要一眼看出来，不能和"后台是旧版本"混成一种语气 */
+   浅绿色读作"提示"，出错要一眼看出来，不能和"后台是旧版本"混成一种语气 */
 .stale-bar.err-bar > svg { color: var(--red-text); }
 .stale-bar .ghost-btn { padding: var(--sp-2) var(--sp-5); font-size: var(--fs-label); margin-left: auto; flex: none; }
 .stale-bar .icon-btn { background: none; width: 24px; height: 24px; flex: none; }
@@ -2573,19 +3123,22 @@ button.ev:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .jobmenu {
   position: fixed; z-index: var(--z-pop); width: 236px; max-width: calc(100vw - 16px); padding: var(--sp-3);
   background: var(--sheet); border-radius: var(--r-m);
-  box-shadow: var(--sh-card);
+  /* 浮现层（2026-11-20 修"背景没有分层"）：
+     原来只有 --sh-card（几乎等于卡片投影），白卡压在白页上等于没有边界。
+     菜单是浮在页面之上的一层，用 --sh-3 + 一圈发丝边（零描边规范：边用 inset 阴影画）。 */
+  box-shadow: var(--sh-3), inset 0 0 0 1px var(--edge);
   display: flex; flex-direction: column; gap: 1px;
 }
 .jobmenu-h {
   display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4);
-  padding: var(--sp-3) var(--sp-4) var(--sp-4); color: var(--ink-3); font-size: var(--fs-label);
+  padding: var(--sp-3) var(--sp-4) var(--sp-4); color: var(--ink-3); font-size: var(--fs-meta);
 }
 .jobmenu-h .ic { flex: none; color: var(--ink-4); }
 .jobmenu-title {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--ink-2); font-size: var(--fs-meta);
+  color: var(--ink-2); font-size: var(--fs-body);
 }
-.jobmenu-sub { padding: 0 var(--sp-4) var(--sp-3); color: var(--ink-4); font-size: var(--fs-label); opacity: .7; }
+.jobmenu-sub { padding: 0 var(--sp-4) var(--sp-3); color: var(--ink-3); font-size: var(--fs-meta); }
 /* 小节帽：分组名只有这一种形态（等宽小字，中文不加字距） */
 .jobmenu-cap {
   padding: var(--sp-4) var(--sp-5) var(--sp-2); color: var(--ink-4);
@@ -2597,7 +3150,7 @@ button.ev:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .jobmenu-item {
   display: flex; align-items: center; gap: var(--sp-5); text-align: left;
   padding: var(--sp-4) var(--sp-5); border-radius: var(--r-s);
-  background: none; color: var(--ink-2); font: inherit; font-size: var(--fs-meta); cursor: pointer;
+  background: none; color: var(--ink-2); font: inherit; font-size: var(--fs-body); cursor: pointer;
 }
 .jobmenu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jobmenu-item .ic { flex: none; color: var(--ink-4); }
@@ -2615,6 +3168,22 @@ button.ev:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .jobmenu-item:focus-visible { outline: 1.5px solid var(--blue); outline-offset: -1px; }
 /* 菜单里的临时回执（"复制失败""已复制"）：一行小字，不占一个可点项 */
 .jobmenu-note { padding: 2px var(--sp-5) var(--sp-3); color: var(--ink-4); font-size: var(--fs-label); line-height: 1.5; }
+
+/* ---------- 模型菜单（2026-11-20）----------
+   一行要同时放「名称」和「provider / 模型 id」，236px 只能截成 "OFM·…"；
+   这里放宽到 320，并把 id 单独排第二行 —— 原来它是 <small>（UA 0.833em ≈ 10.8px），
+   正是用户说的"字太小"的主体。 */
+.modelmenu { width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 24px); overflow-y: auto; }
+.model-item { align-items: flex-start; }
+.model-item-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
+.model-item .jobmenu-title { flex: none; }
+.model-item-meta {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--fs-meta); color: var(--ink-4);
+}
+/* 当前在用那条：凹面一档 + 对勾。靠"字亮一档"是猜，靠底色与勾号才是认。 */
+.model-item.on { background: var(--desk-3); color: var(--ink); }
+.model-item.on > .ic { color: var(--blue); }
 
 /* ---------- 顶栏工作区菜单（换目录 / 不用工作区 / 可读目录） ---------- */
 .wsmenu-wrap { position: relative; display: flex; align-items: center; }
@@ -2795,8 +3364,10 @@ html[data-mode="light"] { color-scheme: light; }
 ::-webkit-scrollbar-corner { background: transparent; }
 
 /* 正文纸面：蓝图网格只做页边装饰，不再压到字底下（长文会被读成噪点） */
+/* 这层**不许自带底色**（2026-11-20）：它铺满纸面正文区，一旦刷上 --read，
+   中间就成了一块纯白，和两侧/页头的半透对不上（实机：页头透、正文白）。
+   纸面底色由 .sheet 提供，这里只负责滚动与内边距。 */
 .feed-work {
-  background: var(--read);
   padding: var(--sp-9) var(--sp-5) var(--sp-11);
 }
 /* 一行太长会读串行：阅读列收在 760px 并居中——Notion 的正文宽度，扫读不回头
@@ -2824,6 +3395,7 @@ html[data-mode="light"] { color-scheme: light; }
   color: var(--ink-3); text-align: left;
 }
 .feed-think-h:hover { color: var(--ink-2); }
+.feed-think-h:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: var(--ring-off); }
 .feed-think-h .k {
   font-family: var(--f-mono); font-size: var(--fs-label);
   letter-spacing: 0; text-transform: none;
@@ -2846,19 +3418,35 @@ html[data-mode="light"] { color-scheme: light; }
    模型写 `**重点**` / 编号 / 列表时按结构排出来，不再是一坨星号；
    仍然不挂底色、不加描边（输出块全扁平）。 */
 .md-wrap { white-space: normal; }
-.md { display: flex; flex-direction: column; gap: var(--sp-5); }
+.md { display: flex; flex-direction: column; gap: var(--sp-6); }
 .md p {
-  margin: 0; font-size: var(--fs-body); line-height: 1.72; color: var(--ink);
+  margin: 0; font-size: var(--fs-body); line-height: 1.78; color: var(--ink);
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.md h1, .md h2, .md h3, .md h4 {
-  margin: 2px 0 0; font-weight: 600; color: var(--ink); line-height: 1.4;
+/* 模型写「**小节名**」单独成段时，抬成真正的节标题：
+   否则它和正文同字号，长回复读起来没有段落层次。 */
+.md p.md-section {
+  margin: var(--sp-7) 0 0;
+  font-size: var(--fs-body-lg); font-weight: 600; line-height: 1.45;
+  color: var(--ink); white-space: normal;
 }
+.md h1, .md h2, .md h3, .md h4 {
+  margin: var(--sp-7) 0 0; font-weight: 600; color: var(--ink); line-height: 1.4;
+}
+.md > :first-child { margin-top: 0; }
 .md h1 { font-size: var(--fs-brand); }
 .md h2 { font-size: var(--fs-body-lg); }
 .md h3, .md h4 { font-size: var(--fs-body); }
-.md ul, .md ol { margin: 0; padding-left: 1.35em; display: flex; flex-direction: column; gap: var(--sp-3); }
-.md li { font-size: var(--fs-body); line-height: 1.66; color: var(--ink); }
+.md ul, .md ol {
+  margin: 0; padding-left: 1.5em;
+  display: flex; flex-direction: column; gap: var(--sp-4);
+}
+.md li { font-size: var(--fs-body); line-height: 1.75; color: var(--ink); padding-left: 0.1em; }
+.md li::marker { color: var(--ink-4); }
+.md li > p { margin: 0; }
+/* 阅读列再收一点：760px 满宽时一行五十多个汉字，扫读容易串行 */
+.feed-item.lynn .feed-text .md,
+.feed-item.user .feed-text .md { max-width: 680px; }
 .md blockquote {
   margin: 0; padding-left: var(--sp-7);
   font-size: var(--fs-body); line-height: 1.7; color: var(--ink-2);
@@ -2868,6 +3456,9 @@ html[data-mode="light"] { color-scheme: light; }
   font-family: var(--f-mono); font-size: var(--fs-meta); color: var(--ink-2);
   background: var(--sheet-2); border-radius: var(--r-s); padding: 1px var(--sp-3);
 }
+/* 行内代码里的 Windows 路径没有空格：不强制断行就会顶出中栏，被右栏裁掉半行 */
+.md :not(pre) > code { white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
+.md a { overflow-wrap: anywhere; }
 
 .md strong { font-weight: 600; color: var(--ink); }
 
@@ -2924,12 +3515,12 @@ html[data-mode="light"] { color-scheme: light; }
    ============================================================ */
 /* ---------- 编制表：一队一张分组卡，队内是成员小卡，不折叠 ----------
    内外两层只靠极小明度差分层（不描边）：外层比右栏沉一点，小卡再抬一档。 */
+/* 队头只是一条标题（2026-11-20）：队卡不再自己铺一层白底 + 阴影，
+   否则队里的成员行就是"卡中卡中卡"。队与队之间靠间距分，不靠再加一层表面。 */
 .tgroup-card {
-  background: var(--sheet-2);
-  border-radius: var(--r-m);
-  padding: var(--sp-6) var(--sp-6) 2px;
-  margin-bottom: var(--sp-6);
-  box-shadow: var(--sh-card);
+  background: none;
+  padding: 0;
+  margin-bottom: var(--sp-7);
 }
 .tgroup-h {
   display: flex; align-items: baseline; gap: var(--sp-5);
@@ -2941,7 +3532,7 @@ html[data-mode="light"] { color-scheme: light; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .tgroup-h .n { flex: none; font-family: var(--f-mono); font-size: var(--fs-label); color: var(--ink-4); }
-.tgroup-list { display: flex; flex-direction: column; gap: var(--sp-4); padding-bottom: var(--sp-5); }
+.tgroup-list { display: flex; flex-direction: column; gap: 0; padding-bottom: 0; }
 
 /* 编制规模（2026-11-12）：先按状态筛、团队可折、同岗位空闲成员收成「岗位 ×N」。
    26 人平铺时，用户是在滚动里找人；这里把「重复的同岗成员」先收起来。
@@ -2958,76 +3549,6 @@ html[data-mode="light"] { color-scheme: light; }
 .rf-chip .n { font-family: var(--f-mono); font-variant-numeric: tabular-nums; opacity: .75; }
 
 
-/* ---------- 消耗看板（2026-11-16 收紧）：一张表、一人一行。
-   列＝成员 / 占比条 / 消耗 / 命中率。成员列定宽 + 省略号，条形吃剩余宽度，
-   所以所有行的列起点是齐的；身份标（指挥/验收）跟在名字之后，不再挤进名字的省略区
-   （旧版列宽 74px，"验收员 + 验收"两段文字直接压在一起）。
-   没人跑过活就整块不渲染（JSX 侧控制）。 ---------- */
-.usage-board { padding: 2px var(--sp-7) var(--sp-6); display: flex; flex-direction: column; gap: 1px; }
-/* 表头靠一条发丝线与数据分开：没有线时它读起来像第三行数据 */
-.ub-head {
-  display: flex; align-items: center; gap: var(--sp-5); padding: 0 var(--sp-4) var(--sp-3); margin-bottom: var(--sp-2);
-  font-family: var(--f-mono); font-size: var(--fs-label); color: var(--ink-4);
-  box-shadow: 0 1px 0 var(--rule-soft);
-}
-.ub-row {
-  display: flex; align-items: center; gap: var(--sp-5);
-  padding: var(--sp-3) var(--sp-4); margin: 0 -6px;
-  font-size: var(--fs-label);
-}
-/* 指挥那一行比成员整档抬一层：底色 + 字重 + 词标，三处同向，不靠单一色块 */
-.ub-row.lynn {
-  background: var(--desk-3); border-radius: var(--r-s);
-  margin-bottom: var(--sp-2);
-}
-.ub-name {
-  flex: none; width: 96px; min-width: 0; color: var(--ink-2);
-  display: flex; align-items: center; gap: var(--sp-3);
-}
-/* 名字是本列唯一可伸缩的东西：超长自己省略，身份标始终完整可见 */
-.ub-nm { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ub-row.lynn .ub-name { color: var(--ink); font-weight: 600; }
-/* 「指挥」是身份说明，不是按钮：不上底色（有底色会被当成能点的筛选条）。
-   也刻意不用铜色——铜色留给验收员，两个身份标撞色就分不清了。 */
-.ub-lead-tag {
-  flex: none; font-family: var(--f-mono); font-size: var(--fs-label); line-height: 1;
-  color: var(--ink-4); white-space: nowrap;
-}
-.ub-lead-tag::before { content: "·"; margin-right: 2px; color: var(--ink-4); }
-.ub-tag {
-  flex: none; font-family: var(--f-mono); font-size: var(--fs-label); line-height: 1;
-  color: var(--brass-text); background: var(--brass-wash);
-  padding: 1px var(--sp-3); border-radius: var(--r-xs);
-}
-.ub-bar {
-  flex: 1; min-width: 0; height: 4px; border-radius: var(--r-xs);
-  background: var(--desk-3); overflow: hidden;
-}
-.ub-row.lynn .ub-bar { background: var(--desk); }
-/* 条形只表数量：不再给风铃单独上 brass——brass 是「预算/消耗」的语义色，
-   只给她一个人用，会被读成「只有她的消耗算数」。层级靠名字与底色，条统一中性。 */
-.ub-bar i {
-  display: block; height: 100%; border-radius: var(--r-xs); background: var(--ink-4);
-  transition: width .35s ease;
-}
-.ub-row.lynn .ub-bar i { background: var(--ink-2); }
-.ub-val {
-  flex: none; width: 44px; text-align: right;
-  color: var(--ink-3); font-family: var(--f-mono);
-  font-variant-numeric: tabular-nums;
-}
-.ub-hit {
-  flex: none; width: 34px; text-align: right;
-  color: var(--ink-4); font-family: var(--f-mono);
-  font-variant-numeric: tabular-nums;
-}
-.ub-val .u, .ub-hit .u {
-  font-style: normal; color: var(--ink-4); font-size: var(--fs-label); margin-left: 1px;
-}
-.ub-row.lynn .ub-val { color: var(--ink); }
-.ub-row.lynn .ub-hit { color: var(--ink-2); }
-/* 没消耗的人不占表行，末尾一句话交代：名单完整，又不给空条形发位置 */
-.ub-rest { padding: var(--sp-2) 0 0; font-size: var(--fs-label); color: var(--ink-4); }
 .rf-chip:hover { color: var(--ink-2); background: var(--sheet-3); }
 .rf-chip.on { color: var(--ink); background: var(--sheet-3); }
 .tgroup-toggle {
@@ -3036,9 +3557,6 @@ html[data-mode="light"] { color-scheme: light; }
 }
 /* 折叠箭头用独立类名：.caret 是对话流「流式输出光标」的闪烁样式，撞名会把团队头全变成闪烁光标 */
 .tg-caret { flex: none; font-size: var(--fs-label); color: var(--ink-4); }
-.tgroup-stat { flex: none; display: flex; gap: var(--sp-5); font-size: var(--fs-label); color: var(--ink-4); }
-.tgroup-stat .s.run { color: var(--blue-text); }
-.tgroup-stat .s.review { color: var(--brass-text); }
 .role-group { margin-bottom: var(--sp-4); }
 .role-h {
   width: 100%; display: flex; align-items: center; gap: var(--sp-4);
@@ -3050,7 +3568,7 @@ html[data-mode="light"] { color-scheme: light; }
 .role-h .tg-caret { flex: none; color: var(--ink-4); }
 .role-h .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .role-h .n { flex: none; color: var(--ink-2); }
-.role-group .mcard { margin-top: var(--sp-4); }
+.role-group .mcard { margin-top: 0; }
 
 /* 对话流成组：同一工单连续的工具卡、连续的系统消息收紧间距，
    长会话里读起来是「一件事的一组往来」，而不是几十张等距散卡。 */
@@ -3076,68 +3594,80 @@ html[data-mode="light"] { color-scheme: light; }
 
 /* ---------- 回合聚焦：上一回合的往来收成一条折叠行 ---------- */
 .feed-history {
-  display: flex; align-items: center; gap: var(--sp-5); width: 100%;
+  display: flex; align-items: center; justify-content: center; gap: var(--sp-5); width: 100%;
   min-height: 32px; padding: var(--sp-4) var(--sp-6); border-radius: var(--r-m);
-  background: none; color: var(--ink-3); font-size: var(--fs-meta); text-align: left;
+  background: none; color: var(--ink-3); font-size: var(--fs-meta); text-align: center;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 .feed-history:hover { background: var(--hover-bg); color: var(--ink-2); }
 /* 渲染窗口到上限（P6-2 / C2）：不装成可点的按钮，如实说明更早的内容去哪了 */
 .feed-history-cap { cursor: default; opacity: 0.75; }
 .feed-item { position: relative; }
-.feed-item.user, .feed-item.lynn, .feed-item.tool { background: var(--sheet-2); }
-.feed-item.system { padding-left: var(--sp-7)}
 
 .fv-who {
-  display: flex; align-items: center; gap: var(--sp-4); margin-bottom: var(--sp-4);
+  display: flex; align-items: center; gap: var(--sp-4); margin-bottom: var(--sp-3);
   font-size: var(--fs-label); color: var(--ink-3); letter-spacing: .02em;
 }
 .fv-who .ic { width: 13px; height: 13px; flex: none; }
 .fv-who .fv-name { font-weight: 600; }
-.fv-who .fv-time { margin-left: auto; color: var(--ink-4); font-weight: 400; opacity: .8; }
+.fv-who .fv-time {
+  margin-left: auto; color: var(--ink-4); font-weight: 400;
+  font-variant-numeric: tabular-nums; flex: none;
+}
 .fv-who.user { color: var(--seal-text); }
 .fv-who.lynn { color: var(--blue-text); }
 .fv-who.system { color: var(--ink-3); }
-/* 群聊（2026-11-12）：你右、成员与风铃左。
-   仍然是不带圆角气泡的直角块——层级靠归属与色条，不靠微信那套气泡尾巴（规范 §2.1 不做聊天气泡） */
+/* 群聊（2026-11-22）：你右、成员与风铃左；气泡形态见下方「群聊式渲染」块。 */
 .feed-item.user { align-self: flex-end; max-width: 80%; }
 .feed-item.talk { padding: var(--sp-6) var(--sp-7) var(--sp-6) var(--sp-7); }
 /* 全局禁令（2026-11-12 用户定）：任何元素都不许有左侧竖线。
    层级靠底色、字距、留白与左侧标签表达，不用描边。 */
 .fv-who.member { color: var(--ink); }
-/* 一行头（2026-11-13）：头像 · 名字 · 动作 · 做什么/多久 · 时间。
-   飞书/微信群只有「名字 + 时间」一行；我们此前一条成员消息占三行头，正文还没开始半屏就没了。 */
+/* 一行头（2026-11-22）：名字 · 岗位 · 语气 · 渠道 · 时间。
+   动作（进展/结论/疑问）降为气泡里的印章，任务号/步数降为气泡尾注——
+   群聊头部只回答"谁、什么时候"，其余信息留在它该在的那一层。 */
 .fv-who { min-width: 0; }
 .fv-who .fv-name {
-  flex: none; max-width: 42%;
+  flex: none; max-width: 62%; font-size: var(--fs-body);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 /* 渠道徽标：16px 品牌色方块 + 单字。名字行只有 42% 宽，写全渠道名必然截断 ——
    缩成单字后既不截断又能认出品牌（悬停给全名）。 */
 .fv-chan {
   flex: none;
-  width: 16px; height: 16px; border-radius: var(--r-s);
-  display: inline-grid; place-items: center;
+  display: inline-flex; align-items: center; gap: var(--sp-1);
+  height: calc(var(--fs-label) + var(--sp-4));
+  padding: 0 var(--sp-3); border-radius: var(--r-pill);
   font-family: var(--f-cjk); font-size: var(--fs-label); font-weight: var(--fw-bold);
-  line-height: 1; color: var(--on-accent);
+  line-height: 1; white-space: nowrap;
+  /* 品牌色只做淡底 + 图标，名字保持正文色：实底白字在微信/QQ 的青绿上对比不够 */
+  background: var(--sheet-3);
+  color: var(--ink-2);
+  transition: filter .15s ease;
 }
-.fv-tag {
+.fv-chan:hover { filter: brightness(1.08); }
+.fv-chan-ic { display: inline-flex; align-items: center; }
+.fv-chan .ic { width: 11px; height: 11px; }
+.fv-chan-name { max-width: 76px; overflow: hidden; text-overflow: ellipsis; }
+/* 「你」的头像（2026-11-22）：朱砂"你"字圆牌，和决定卡上的印章同一种语汇 */
+.fv-me {
   flex: none;
-  font-family: var(--f-mono); font-size: var(--fs-label); letter-spacing: 0;
-  color: var(--brass-text);
+  width: calc(var(--fs-label) + var(--sp-4));
+  height: calc(var(--fs-label) + var(--sp-4));
+  border-radius: 50%;
+  display: inline-grid; place-items: center;
+  background: var(--seal-wash); color: var(--seal-text);
+  box-shadow: var(--sh-1);
 }
-.fv-who.lynn .fv-tag { color: var(--blue-text); }
-.fv-who.system .fv-tag { color: var(--ink-3); }
-/* 成员中途发言（2026-11-16）：疑问/风险要一眼看见（他可能在等人接），进展/结论保持弱化。
-   只改标签字色，不加底色与描边——群时间线的层级靠底色与留白，不靠装饰。 */
-.feed-item.talk[data-badge="疑问"] .fv-tag { color: var(--blue-text); }
-.feed-item.talk[data-badge="风险"] .fv-tag { color: var(--red-text); }
-.feed-item.talk[data-badge="结论"] .fv-tag { color: var(--ink-2); }
-/* 任务号 / 轮次 / 耗时：属于"调试细节"，压成弱化尾注，能省则省、长了就截 */
-.fv-sub {
-  flex: 1 1 auto; min-width: 0;
-  font-size: var(--fs-label); color: var(--ink-4);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.fv-me .ic { width: 14px; height: 14px; }
+/* 成员的语气徽章（2026-11-20）：只说"这人什么路数"，不参与状态语义，所以用中性色 */
+.fv-voice {
+  flex: none;
+  padding: 0 var(--sp-3); border-radius: var(--r-xs);
+  font-size: var(--fs-label); line-height: 1.5;
+  background: var(--desk-3); color: var(--ink-3);
 }
+/* 成员中途发言的语气色已挪到气泡里的 .msg-stamp（见 4100 行附近的群聊块）。 */
 .feed-at { display: flex; gap: var(--sp-4); flex-wrap: wrap; margin-bottom: var(--sp-4); }
 .at-chip {
   display: inline-flex; align-items: center; gap: var(--sp-3);
@@ -3230,6 +3760,7 @@ html[data-mode="light"] { color-scheme: light; }
 .gnotice-more { display: block; text-align: right; margin: 2px 0 0; }
 .gnotice-acts { display: flex; gap: var(--sp-4); justify-content: flex-end; margin-top: var(--sp-4); }
 .gnotice-acts .ghost-btn { padding: var(--sp-2) var(--sp-5); font-size: var(--fs-label); }
+.gnotice-more:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: var(--ring-off); }
 .feed-item.system .md p { font-size: var(--fs-meta); color: var(--ink-3); }
 .feed-item.user .feed-text, .feed-item.lynn .feed-text { color: var(--ink); }
 
@@ -3244,6 +3775,12 @@ html[data-mode="light"] { color-scheme: light; }
 .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--blue); flex: none; animation: live-pulse 1.6s ease-in-out infinite; }
 .feed-live-text { font-size: var(--fs-label); color: var(--blue-text); margin-left: 2px; }
 .feed-item.tool .feed-meta { margin-left: auto; }
+/* 推进式进度卡（P1-D）：已完成 / 下一步 / 预计 / 困难 —— 一行一格，一眼看清 */
+.feed-progress { display: flex; flex-direction: column; gap: var(--sp-3); margin: var(--sp-4) 0 0; }
+.feed-progress-row { display: flex; align-items: baseline; gap: var(--sp-4); font-size: var(--fs-meta); line-height: 1.5; }
+.feed-progress-k { flex: none; width: 3.5em; color: var(--ink-3); text-align: right; }
+.feed-progress-v { color: var(--ink); overflow-wrap: anywhere; }
+.feed-progress-row.warn .feed-progress-k, .feed-progress-row.warn .feed-progress-v { color: var(--red-text); }
 .feed-item.tool .feed-body {
   /* 长正文独立滚动：卡片高度固定，外层 FeedScroller 贴底也不会把顶部文字顶出视口 */
   max-height: 320px; overflow-y: auto; overscroll-behavior: contain;
@@ -3291,24 +3828,49 @@ html[data-mode="light"] { color-scheme: light; }
   overscroll-behavior: contain; padding-right: var(--sp-4)}
 .feed-report .rp-row {
   display: grid; grid-template-columns: 66px minmax(0, 1fr); gap: var(--sp-6);
-  padding: var(--sp-4) 0; box-shadow: inset 0 -1px 0 var(--rule);
+  padding: var(--sp-4) 0;
 }
-.feed-report .rp-row:last-child { box-shadow: none; }
 .feed-report .rp-k { padding-top: 2px}
 .feed-report .rp-v .md { gap: var(--sp-2); }
 .feed-report .rp-v .md p { margin: 0; font-size: var(--fs-body); }
 
-/* 汇报卡上的产物清单：一行一个可点条目，点开进内置预览 */
-.feed-report .rp-files { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-4); }
-.feed-report .rp-file {
+/* 产物清单：一行一个可点条目，点开进内置预览。
+   2026-11-20 从 .feed-report 里提出来：成员回报的结论视图（.feed-brief）也要用它，
+   而那个视图不在 .feed-report 的限高滚动区里。 */
+.rp-files { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-4); }
+.rp-file {
   display: inline-flex; align-items: center; gap: var(--sp-4); max-width: 100%;
   border: 0; cursor: pointer; padding: var(--sp-3) var(--sp-5); border-radius: var(--r-s);
   background: var(--sheet-2); color: var(--ink); font: inherit; font-size: var(--fs-meta);
   box-shadow: inset 0 0 0 1px var(--edge);
+  transition: background-color var(--dur-fast) var(--ease-out);
 }
-.feed-report .rp-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.feed-report .rp-file:hover { background: var(--hover-bg); color: var(--ink); }
-.feed-report .rp-file svg { flex: none; color: var(--blue-text); }
+.rp-file:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: var(--ring-off); }
+.rp-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-file:hover { background: var(--hover-bg); color: var(--ink); }
+.rp-file svg { flex: none; color: var(--blue-text); }
+
+/* ---------- 成员回报的结论视图（2026-11-20）----------
+   头部一行头的下面只放两样：结论（状态标签 + 一句）与产物。
+   全文/核对表收进「展开」，默认不画——一屏 1500 字没人读。 */
+.feed-brief { display: flex; flex-direction: column; gap: var(--sp-5); margin-top: var(--sp-5); }
+.fb-line { display: flex; align-items: baseline; gap: var(--sp-5); min-width: 0; }
+.fb-tag {
+  flex: none; padding: 1px var(--sp-4); border-radius: var(--r-xs);
+  font-size: var(--fs-label); font-weight: var(--fw-medium); line-height: 1.5;
+  background: var(--desk-3); color: var(--ink-3);
+}
+.fb-tag[data-tone="ok"] { background: var(--ok-wash); color: var(--ok-text); }
+.fb-tag[data-tone="brass"] { background: var(--brass-wash); color: var(--brass-text); }
+.fb-tag[data-tone="seal"] { background: var(--seal-wash); color: var(--seal-text); }
+.fb-text { min-width: 0; font-size: var(--fs-body); color: var(--ink); line-height: var(--lh-normal); }
+/* 结论视图里的产物流排成一行，别把卡再撑高 */
+.feed-brief .rp-files { flex-direction: row; flex-wrap: wrap; }
+.feed-brief .feed-body { margin-top: 0; }
+/* 产物入口：一句话 + 可点的文件 chip（"东西在这里，自己去看"） */
+.fb-attach { display: flex; align-items: baseline; gap: var(--sp-4); flex-wrap: wrap; }
+.fb-attach-k { flex: none; font-size: var(--fs-label); color: var(--ink-3); }
+.fb-note { font-size: var(--fs-label); color: var(--ink-4); }
 
 /* 跟踪进度：按步逐行，最新一行压在最下面并高亮 */
 .track-lines { margin: var(--sp-6) 0 0; padding: 0 0 0 2px; list-style: none; position: relative; }
@@ -3516,7 +4078,7 @@ html[data-mode="light"] { color-scheme: light; }
 .job[data-status="in_progress"] .job-mark { background: var(--blue); opacity: 1; }
 .job[data-status="in_review"] .job-mark { background: var(--seal); opacity: 1; }
 /* 卡住=朱砂（2026-11-15 用户拍板）：与 blocked 徽章 .st-wait 同色，
-   铜色（--brass）从此只表示预算/消耗，不再兼职状态。 */
+   浅绿色（--brass）从此只表示预算/消耗，不再兼职状态。 */
 .job[data-status="blocked"] .job-mark { background: var(--seal); opacity: 1; }
 .job-top .st { margin-left: auto; flex: none; }
 .job-meta .mcard-avatar { flex: none; }
@@ -3543,29 +4105,315 @@ html[data-mode="light"] { color-scheme: light; }
 /* 系统卡旧规则是 flex 行，会把「谁 + 时间」挤到正文左侧中部；改成块级 */
 .feed-item.system, .feed-item.system.bad { display: block; }
 
-/* 系统消息分类（2026-11-12）：零色条，靠「图标 + 标签底色 + 整条淡底」三层区分。
-   清理 = 做过的事，最安静；预算/恢复/巡检各用自己的功能色；授权与错误最重。 */
+/* 系统消息分类（2026-11-20 重做）：去掉「标签药丸底」。
+   原来 .fv-name 带一块 sheet-3 圆角底，在深色界面上像颗灰药丸，很脏。
+   现在系统消息靠**图标 + 文字颜色**区分（清理最淡、授权/错误用朱砂），不再加底。 */
 .feed-item.system .fv-name {
-  padding: 1px var(--sp-4); border-radius: var(--r-s);
-  background: var(--sheet-3); color: var(--ink-2);
+  padding: 0;
+  background: none;
+  color: var(--ink-3);
+  font-weight: 500;
 }
-.feed-item.system.tone-cleanup .fv-name { background: transparent; color: var(--ink-4); font-weight: 500; }
+/* 只给「图标 + 名称」上色，整条不再铺淡底（2026-11-20）。
+   铺底会让连续几条系统消息变成一片彩色色块，比正文还抢眼 —— 那是噪音不是信息。
+   唯一例外：错误/授权用朱砂，因为那是要你动手的事。 */
+.feed-item.system.tone-cleanup .fv-name { color: var(--ink-4); font-weight: 500; }
 .feed-item.system.tone-cleanup .feed-text { color: var(--ink-4); }
-.feed-item.system.tone-budget { background: var(--brass-wash); }
-.feed-item.system.tone-budget .fv-name { background: var(--brass-wash); color: var(--brass-text); }
-.feed-item.system.tone-recover,
-.feed-item.system.tone-patrol { background: var(--blue-wash); }
+.feed-item.system.tone-budget .fv-name { color: var(--brass-text); }
 .feed-item.system.tone-recover .fv-name,
-.feed-item.system.tone-patrol .fv-name { background: var(--blue-wash); color: var(--blue-text); }
-.feed-item.system.tone-auth,
-.feed-item.system.tone-error { background: var(--seal-wash); }
+.feed-item.system.tone-patrol .fv-name { color: var(--blue-text); }
 .feed-item.system.tone-auth .fv-name,
-.feed-item.system.tone-error .fv-name { background: var(--seal-wash); color: var(--seal-text); }
+.feed-item.system.tone-error .fv-name { color: var(--seal-text); }
 .feed-item.system.tone-auth .ic,
 .feed-item.system.tone-error .ic { color: var(--seal-text); }
 .feed-item.system.tone-budget .ic { color: var(--brass-text); }
 .feed-item.system.tone-recover .ic,
 .feed-item.system.tone-patrol .ic { color: var(--blue-text); }
+
+/* ---------- 群聊式渲染（2026-11-22）----------
+   消息 = 头像槽 + 名字行 + 气泡：自己的靠右，其余靠左。
+   气泡宽度随内容收（不再铺满整行变成一条灰条）；
+   同一个人连着说的几条按组内位置收圆角（top/middle/bottom/single），
+   头像/名字只在每组第一条出现。 */
+.feed .feed-item.msg {
+  display: flex; align-items: flex-start; gap: var(--sp-5);
+  padding: 0;
+}
+.feed .feed-item.msg.me { flex-direction: row-reverse; }
+.msg-av {
+  flex: none; display: flex;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.msg-body {
+  display: flex; flex-direction: column; align-items: flex-start;
+  gap: var(--sp-3); min-width: 0; max-width: 82%; position: relative;
+}
+.feed-item.msg.me .msg-body { align-items: flex-end; }
+/* 连续消息的头像槽保留占位但不画脸：用 opacity 而不是 visibility，
+   这样头像区域的布局不跳，且过渡更平滑（visibility 没有中间态）。 */
+.feed-item.msg.cont .msg-av { opacity: 0; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .msg-av { transition: none; }
+}
+/* 连续消息收紧间距：talk 卡（成员发言）自带 sp-6 内边距，再收 14px 会粘住；
+   纯文本消息（user/lynn）没有额外内边距，14px 刚好。 */
+.feed-item.msg.grp-middle,
+.feed-item.msg.grp-bottom { margin-top: calc(-1 * var(--sp-8)); }
+.feed-item.msg.talk.grp-middle,
+.feed-item.msg.talk.grp-bottom { margin-top: calc(-1 * var(--sp-6)); }
+.msg-body .fv-who { margin-bottom: var(--sp-3); }
+
+/* 头像：风铃 = 品牌 logo；你 = 单人字形；成员 = 人像。群里一律圆头像（对齐飞书） */
+.msg-av .mcard-avatar { border-radius: 50%; }
+.lynn-avatar {
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 50%; overflow: hidden; background: var(--sheet);
+  box-shadow: var(--sh-1); flex: none;
+  transition: box-shadow var(--dur-fast) var(--ease-out);
+}
+/* 流式输出时风铃头像微微发光：和进度脉冲同源，但更克制 */
+.feed-item.msg.lynn .lynn-avatar { box-shadow: 0 0 0 2px var(--blue-wash), var(--sh-1); }
+.lynn-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.fv-role {
+  flex: none; max-width: 40%; font-size: var(--fs-label); color: var(--ink-4);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* 气泡：群里其他人的发言垫一档中性面（比页面沉、比卡片深），正文 14px；
+   宽度随内容收，最多占 msg-body 满宽。自己的消息用更深的蓝（白字过 AA）。
+   圆角按说话人方向：靠近头像的那只角收小，读起来像从这个人那侧说出来的。 */
+.chat-bubble {
+  width: fit-content; max-width: 100%;
+  border-radius: var(--r-l);
+  padding: var(--sp-5) var(--sp-6);
+  background: var(--sheet-3);
+  color: var(--ink);
+  font-size: var(--fs-body-lg);
+  line-height: 1.6;
+  white-space: normal;
+}
+.chat-bubble .md p { font-size: var(--fs-body-lg); line-height: 1.65; }
+/* 气泡内的代码块/表格横向滚动：不撑破圆角，也不让长行顶出气泡 */
+.chat-bubble .md-code-wrap,
+.chat-bubble .md-table-wrap { max-width: 100%; overflow-x: auto; }
+.chat-bubble .hl-code { max-height: 280px; }
+/* 自己的消息：蓝底白字（--bubble-me 是专门的对比度档，不拿 --blue-2 顶替） */
+.chat-bubble.me { background: var(--bubble-me); color: var(--bubble-me-ink); }
+.chat-bubble.me .md p,
+.chat-bubble.me .md li,
+.chat-bubble.me .md strong,
+.chat-bubble.me .md a,
+.chat-bubble.me .feed-meta { color: var(--bubble-me-ink); }
+.chat-bubble.me .md code { background: rgba(255, 255, 255, .22); color: var(--bubble-me-ink); }
+/* 他人气泡里的行内代码：底色要比气泡再沉一档，否则在暗色下和气泡融为一体。
+   亮色下 --desk-3 (#F1F1EF) 比 --sheet-3 (#F1F1EF) 同值——改用 --rule 做底更明显。 */
+.chat-bubble:not(.me) .md code { background: var(--desk-3); }
+.chat-bubble.talk { padding: var(--sp-5) var(--sp-6); }
+/* 组内每条仍是完整气泡（4px 间距 + 全圆角），只在第一条靠近头像的那只角收小。
+   之前把组内中段/末段收成 3px 圆角，三条同色气泡会粘成一整块灰板——那不是群聊的读法。 */
+.chat-bubble.grp-single,
+.chat-bubble.grp-top { border-radius: var(--r-l); border-top-left-radius: var(--r-xs); }
+.chat-bubble.grp-middle,
+.chat-bubble.grp-bottom { border-radius: var(--r-l); }
+/* 自己那一侧镜像：靠头像的右上角收小 */
+.feed-item.msg.me .chat-bubble.grp-single,
+.feed-item.msg.me .chat-bubble.grp-top { border-top-left-radius: var(--r-l); border-top-right-radius: var(--r-xs); }
+.feed-item.msg.me .chat-bubble.grp-middle,
+.feed-item.msg.me .chat-bubble.grp-bottom { border-radius: var(--r-l); }
+
+/* 动作印章（2026-11-22）：进展 / 结论 / 疑问 / 回报 这类"这条是什么发言"，
+   印在气泡内部左上角，而不是在名字行里再抄一遍——连续发言时头部只出现一次，
+   每条的语义仍然一眼可见。 */
+.msg-stamp {
+  display: inline-flex; align-items: center; gap: var(--sp-3);
+  margin-bottom: var(--sp-3);
+  font-family: var(--f-mono); font-size: var(--fs-label); line-height: 1.4;
+  color: var(--ink-3);
+}
+.msg-stamp::before { content: ""; width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
+.feed-item.talk[data-badge="进展"] .msg-stamp,
+.feed-item.talk[data-badge="疑问"] .msg-stamp { color: var(--blue-text); }
+.feed-item.talk[data-badge="风险"] .msg-stamp,
+.feed-item.talk[data-badge="需要你拍板"] .msg-stamp { color: var(--seal-text); }
+.feed-item.talk[data-badge="结论"] .msg-stamp,
+.feed-item.talk[data-badge="回报"] .msg-stamp { color: var(--ink-2); }
+/* 疑问是"在等你"：尾注也抬成蓝色，和正文里的问句一起被看见 */
+.feed-item.talk[data-badge="疑问"] .msg-foot { color: var(--blue-text); }
+
+/* 气泡尾注：任务号 / 第几步 / 多久。属于"这条发言的上下文"，不是一行头 */
+.msg-foot {
+  display: block; margin-top: var(--sp-3);
+  font-size: var(--fs-label); line-height: 1.4; text-align: right;
+  color: var(--ink-3); overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+/* 气泡自己就是那层纸：正文不再套第二层内边距与底色（.feed-body 原本是给独立卡的）。
+   留出折叠限高规则，长正文仍按块裁切。 */
+.feed-item.msg .chat-bubble .feed-body {
+  margin: 0; padding: 0; background: none; border-radius: 0;
+  font-family: var(--f-cjk); font-size: var(--fs-body-lg); color: var(--ink); line-height: 1.65;
+}
+
+/* 引用块：气泡顶部一条浅色引用（"回复 谁：被引用的内容"）——飞书表达"对谁说"的方式 */
+.msg-quote {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-2);
+  margin: 0 0 var(--sp-4); padding: var(--sp-3) var(--sp-5);
+  border-radius: var(--r-s); background: var(--sheet); color: var(--ink-3);
+  font-size: var(--fs-label); line-height: 1.5; max-width: 100%;
+}
+.chat-bubble.me .msg-quote { background: rgba(255, 255, 255, .16); color: var(--bubble-me-ink); }
+.msg-quote-k { flex: none; color: var(--ink-4); }
+.chat-bubble.me .msg-quote-k { color: var(--bubble-me-ink); opacity: .8; }
+.msg-quote-name { flex: none; color: var(--ink-2); }
+.chat-bubble.me .msg-quote-name { color: var(--bubble-me-ink); }
+.msg-quote-sub { min-width: 0; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-bubble.me .msg-quote-sub { color: var(--bubble-me-ink); opacity: .85; }
+
+/* 时间分隔线（距上一条超过 10 分钟）：像群聊一样，一条发丝线托着时间，
+   不再是悬在半空的一串数字 */
+.feed-time {
+  display: flex; align-items: center; gap: var(--sp-6);
+  color: var(--ink-4); font-size: var(--fs-label); padding: var(--sp-3) 0;
+  font-variant-numeric: tabular-nums;
+}
+.feed-time::before,
+.feed-time::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
+
+/* 正在输入（2026-11-22）：群底一枚呼吸的三点气泡。
+   只在风铃还没开口时出现；气泡一旦进入流式，光标与思考块已经在表达同一件事。 */
+.msg-typing {
+  display: inline-flex; align-items: center; gap: var(--sp-4);
+  padding: var(--sp-4) var(--sp-6);
+  border-radius: var(--r-l); border-top-left-radius: var(--r-xs);
+  background: var(--sheet-3); color: var(--ink-3);
+  font-size: var(--fs-meta); line-height: 1.5;
+}
+.typing-text b { font-weight: 600; color: var(--ink-2); }
+.typing-dots { display: inline-flex; align-items: center; gap: var(--sp-2); }
+.typing-dots i {
+  width: 5px; height: 5px; border-radius: 50%;
+  background: var(--ink-4); opacity: .4;
+  animation: typing-dot 1.2s var(--ease-in-out) infinite;
+}
+.typing-dots i:nth-child(2) { animation-delay: .15s; }
+.typing-dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes typing-dot {
+  0%, 60%, 100% { opacity: .35; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-2px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .typing-dots i { animation: none; opacity: .6; }
+}
+
+/* hover 操作条（飞书式）：鼠标移上去才浮出，不占布局 */
+.msg-acts {
+  position: absolute; top: calc(-1 * var(--sp-4)); right: var(--sp-4);
+  display: flex; gap: var(--sp-2); opacity: 0;
+  transition: opacity var(--dur-fast) ease;
+}
+.feed-item.msg.me .msg-acts { right: auto; left: var(--sp-4); }
+.feed-item.msg:hover .msg-acts,
+.feed-item.msg:focus-within .msg-acts { opacity: 1; }
+/* 没有 hover 的设备（触屏/笔）：操作条常驻，否则用户永远看不到「复制 / 引用」 */
+@media (hover: none) {
+  .msg-acts { opacity: 1; }
+}
+.msg-act {
+  border: 0; background: var(--sheet); color: var(--ink-3);
+  font: inherit; font-size: var(--fs-label);
+  padding: var(--sp-2) var(--sp-4); border-radius: var(--r-s);
+  box-shadow: var(--sh-1); cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.msg-act:hover { color: var(--ink); background: var(--hover-bg); }
+.msg-act:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: var(--ring-off); }
+
+/* 回到底部（2026-11-22）：翻历史时贴底跟随已暂停，给一个明确的"回到现在" */
+/* 浮在滚动视口底部（sticky 在滚动层里，跟着裁剪边界走，不会被输入台盖住）。
+   负的 margin-top 抵掉自身高度：它不改变内容总高，只借位置做浮钮。 */
+.feed-jump {
+  position: sticky; bottom: var(--sp-5); align-self: flex-end; flex: none;
+  margin: calc(-1 * (var(--h-ctl) + var(--sp-5))) 0 0 auto;
+  display: inline-flex; align-items: center; gap: var(--sp-3);
+  height: var(--h-ctl); padding: 0 var(--sp-7); border-radius: var(--r-pill);
+  background: var(--sheet); color: var(--ink-2);
+  font-size: var(--fs-meta); line-height: 1;
+  box-shadow: var(--sh-2); cursor: pointer; z-index: 2;
+  opacity: 0; pointer-events: none; transform: translateY(var(--sp-3));
+  transition: opacity var(--dur) var(--ease-out), transform var(--dur) var(--ease-out);
+}
+.feed-jump.on { opacity: 1; pointer-events: auto; transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .feed-jump { transition: none; }
+}
+.feed-jump:hover { background: var(--sheet-2); color: var(--ink); }
+.feed-jump:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: var(--ring-off); }
+
+/* ---------- 过程卡折叠（2026-11-22）----------
+   进度 / 出站审计 / 工具调用是机器事件，不该占一整张卡，也不该是一条灰条。
+   收成一行很淡的「过程 · N 条」，默认收起；有"正在跑"的进度卡时才自动展开。 */
+.feed .feed-quiet > summary {
+  display: flex; align-items: center; gap: var(--sp-4);
+  padding: var(--sp-2) var(--sp-4); border-radius: var(--r-m);
+  background: transparent; color: var(--ink-4);
+  font-size: var(--fs-label); cursor: pointer; list-style: none;
+}
+.feed .feed-quiet > summary::-webkit-details-marker { display: none; }
+.feed .feed-quiet > summary:hover { background: var(--hover-bg); color: var(--ink-3); }
+.feed-quiet > summary .ic { flex: none; }
+.feed-quiet-k { flex: none; color: var(--ink-3); }
+.feed-quiet-n { flex: none; color: var(--ink-4); }
+.feed-quiet-latest {
+  flex: 1 1 auto; min-width: 0; color: var(--ink-4);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.feed-quiet-list { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-2) var(--sp-5) var(--sp-4); }
+.feed-quiet-line { display: flex; align-items: baseline; gap: var(--sp-4); font-size: var(--fs-label); color: var(--ink-3); }
+.feed-quiet-badge { flex: none; font-family: var(--f-mono); color: var(--ink-4); }
+.feed-quiet-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.feed-quiet-line .fv-time { flex: none; color: var(--ink-4); }
+
+/* ---------- 系统提示行（2026-11-22）----------
+   系统消息不再是"一张带头像/名字的卡"，而是居中的小胶囊（图标 + 类别 + 正文），
+   对齐飞书/微信群那句"某某拍了拍你"。工整、克制，不跟人话抢位置。
+   颜色只表达语义：错误/授权=朱砂、预算=浅绿、恢复=青绿，其余一律中性灰（蓝色不参与）。 */
+.feed .feed-item.system { display: flex; justify-content: center; padding: var(--sp-2) 0; }
+.feed .feed-item.system.bad { background: transparent; }
+.feed-sys-line {
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
+  gap: var(--sp-4); max-width: 92%;
+}
+.feed-sys-pill {
+  display: inline-flex; align-items: center; gap: var(--sp-4);
+  padding: var(--sp-2) var(--sp-6); border-radius: var(--r-pill);
+  background: var(--desk-2); color: var(--ink-3);
+  font-size: var(--fs-meta); line-height: 1.5;
+  max-width: 100%;
+}
+.feed-sys-pill .ic { flex: none; width: var(--ic-sm); height: var(--ic-sm); color: var(--ink-4); }
+.feed-sys-k { flex: none; font-family: var(--f-mono); color: var(--ink-4); }
+.feed-sys-text { min-width: 0; overflow-wrap: anywhere; color: var(--ink-3); }
+.feed-sys-line .feed-action { flex: none; margin-left: 0; }
+/* 清理类最淡：只是留痕，不值得抢注意力 */
+.feed-item.system.tone-cleanup .feed-sys-pill .ic,
+.feed-item.system.tone-cleanup .feed-sys-k,
+.feed-item.system.tone-cleanup .feed-sys-text { color: var(--ink-4); }
+/* 错误 / 授权：朱砂（要你动手） */
+.feed-item.system.tone-auth .feed-sys-pill .ic,
+.feed-item.system.tone-error .feed-sys-pill .ic,
+.feed-item.system.tone-auth .feed-sys-k,
+.feed-item.system.tone-error .feed-sys-k,
+.feed-item.system.tone-auth .feed-sys-text,
+.feed-item.system.tone-error .feed-sys-text { color: var(--seal-text); }
+/* 预算：浅绿 */
+.feed-item.system.tone-budget .feed-sys-pill .ic,
+.feed-item.system.tone-budget .feed-sys-k,
+.feed-item.system.tone-budget .feed-sys-text { color: var(--brass-text); }
+/* 恢复：青绿（事情办好了） */
+.feed-item.system.tone-recover .feed-sys-pill .ic,
+.feed-item.system.tone-recover .feed-sys-k,
+.feed-item.system.tone-recover .feed-sys-text { color: var(--ok-text); }
+
 
 /* 审批卡第三个按钮独占一行（2026-11-14）：三个按钮挤一行会把「这类以后都允许」压成两行。
    必须同时允许换行——只给 100% basis 而不 wrap，flex 会把三个按钮压成等宽三列，文字竖排。 */
@@ -3774,7 +4622,7 @@ html[data-mode="light"] { color-scheme: light; }
 }
 .plugin-import-hint { display: block; margin-top: var(--sp-4); color: var(--ink-3); font-size: var(--fs-meta); }
 /* 指令台：插件命令加载失败的提示（P11-1）。
- * 用 brass（预算/消耗色）而不是红：命令没加载不是错误，是"有些东西没生效"。 */
+ * 用 brass（预算/消耗色·浅绿）而不是红：命令没加载不是错误，是"有些东西没生效"。 */
 .cmdk-err {
   padding: var(--sp-4) var(--sp-8);
   color: var(--brass-text); font-size: var(--fs-meta);

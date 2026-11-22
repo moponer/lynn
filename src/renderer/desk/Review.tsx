@@ -51,7 +51,7 @@ export function ReviewDesk({
     }
   }, [job.rejections]);
 
-  // Esc = 返回值台（审查台唯一的深页面，必须有键盘出口）
+  // Esc = 返回任务台（审查台唯一的深页面，必须有键盘出口）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onBack();
@@ -131,7 +131,7 @@ export function ReviewDesk({
               <div className="job-title">{job.statusNote}</div>
             </div>
 
-            {/* 次要出口：主出口在顶栏「返回值台」+ Esc；这里不再用斜体空态样式伪装 */}
+            {/* 次要出口：主出口在顶栏「返回任务台」+ Esc；这里不再用斜体空态样式伪装 */}
             <div className="grp-label" style={{ paddingTop: 10 }}>
               <a onClick={onBack} style={{ color: "var(--blue)", cursor: "pointer" }}>
                 ← {t("top.back")}

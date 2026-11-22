@@ -12,12 +12,12 @@
 import {
   Activity, Archive, ArrowLeft, AtSign, Bell, Book, BookOpen, Bot,
   Box, Boxes, Brain, Camera, Check, ChevronDown, ChevronLeft, ChevronRight,
-  ChevronUp, CircleAlert, CircleCheck, Clock, Copy, Cpu, Download, Eye, File,
-  FileText, Folder, Gauge, Globe, HardDrive, House, Info, Key, Layers, Link,
-  List, Lock, Megaphone, MessageSquare, Minus, Network, Package,
+  ChevronUp, CircleAlert, CircleCheck, Clock, Cloud, Copy, Cpu, Database, Download, Eye, File,
+  FileText, Folder, Gauge, GitBranch, Globe, HardDrive, House, Info, Key, Layers, Link,
+  List, Lock, Mail, Megaphone, MessageSquare, Minus, Monitor, Network, Package,
   Palette, Pencil, Pin, Play, Plug, Plus, RefreshCw, Search, Send, Settings,
   Shield, Sparkles, Square, Table2, Tag, Target, Terminal, Timer, Trash2,
-  TriangleAlert, Undo2, Upload, Users, Volume2, Wifi, X,
+  TriangleAlert, Undo2, Upload, User, Users, Volume2, Wifi, Workflow, X,
 } from "lucide-react";
 
 /**
@@ -26,7 +26,7 @@ import {
  * 一次性改完既没必要也不安全（改错名字不会编译报错，只会画错图标）。
  */
 const NAMES = {
-  home: House, overview: House, user: Users, users: Users, team: Users,
+  home: House, overview: House, user: Users, me: User, monitor: Monitor, users: Users, team: Users,
   persona: Users, brain: Brain, memory: Brain, cpu: Cpu, model: Cpu,
   layers: Layers, capabilities: Layers, clock: Clock, timer: Timer, auto: Clock,
   shield: Shield, safety: Shield, plug: Plug, im: Plug, pen: Pencil,
@@ -53,6 +53,9 @@ const NAMES = {
   restore: Copy,
   pkg: Package, clip: Link, term: Terminal, table: Table2,
   diff: FileText,
+  /* 能力中心卡片官方图标：预置 / 外部应用声明的 icon 名（无商标，用通用字形） */
+  mail: Mail, cloud: Cloud, webhook: Workflow,
+  doc: FileText, db: Database, git: GitBranch,
 } as const;
 
 export type IconName = keyof typeof NAMES;
@@ -105,10 +108,6 @@ export function Icon({
   return <Comp className={cls} strokeWidth={strokeWidth} aria-hidden="true" focusable="false" />;
 }
 
-/** 全部合法图标名 */
-export function iconNames(): IconName[] {
-  return Object.keys(NAMES) as IconName[];
-}
 
 /**
  * 彩色实底图标块（2026-11-19 按用户要求加）：
@@ -170,11 +169,11 @@ export function IconTile({
   );
 }
 
-/** 语义域 → 色调。设置页/值台/控制台共用这一张表，保证同一概念的图标同色。 */
+/** 语义域 → 色调。设置页/任务台/全景台共用这一张表，保证同一概念的图标同色。 */
 export const TONE_OF: Record<IconName, IconTone> = {
   /* 她本人 */
   home: "slate", overview: "slate",
-  user: "teal", users: "teal", team: "teal", persona: "teal",
+  user: "teal", me: "rose", monitor: "slate", users: "teal", team: "teal", persona: "teal",
   brain: "violet", memory: "violet",
   /* 干活能力 */
   cpu: "blue", model: "blue",
@@ -205,4 +204,6 @@ export const TONE_OF: Record<IconName, IconTone> = {
   restore: "slate", winmin: "slate", winmax: "slate", winrestore: "slate",
   pkg: "blue", clip: "slate", term: "slate", table: "slate",
   diff: "slate",
+  mail: "amber", cloud: "blue", webhook: "violet",
+  doc: "slate", db: "blue", git: "slate",
 };

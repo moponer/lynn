@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { IconTile, TONE_OF } from "../../components/Icon";
+import { ChannelIcon } from "../../components/ChannelIcon";
 import { useT } from "../../i18n";
 
 /**
@@ -222,6 +222,8 @@ export function ImSettingsPane() {
             className={`im-tab${activeChannel === c.key ? " on" : ""}`}
             onClick={() => setActiveChannel(c.key)}
           >
+            {/* 品牌图标：五个渠道之前共用一枚通用气泡，只能靠颜色区分（2026-11-22） */}
+            <ChannelIcon channel={c.key} size={16} className="im-tab-ic" />
             {c.label}
             <i className={`im-tab-dot${c.on ? " on" : ""}`} aria-hidden="true" />
           </button>
@@ -231,7 +233,10 @@ export function ImSettingsPane() {
       {activeChannel === "feishu" ? (
         <div className="sf-group">
           <div className="sf-group-head">
-            <IconTile name="plug" tone={TONE_OF.plug} size={24} />
+            {/* 分组头也换成品牌图标：tab 是它、标题是它，点进去才对得上 */}
+            <span className="im-brand">
+              <ChannelIcon channel="feishu" size={20} />
+            </span>
             <b>{t("im.feishuTitle")}</b>
             <small>{t("im.feishuHint")}</small>
           </div>
@@ -417,7 +422,9 @@ export function ImSettingsPane() {
       ) : activeSimple ? (
         <div className="sf-group">
           <div className="sf-group-head">
-            <IconTile name="plug" tone={TONE_OF.plug} size={24} />
+            <span className="im-brand">
+              <ChannelIcon channel={activeSimple.channel} size={20} />
+            </span>
             <b>{CHANNEL_LABEL[activeSimple.channel]}</b>
             <small>{t("im.simpleHint")}</small>
           </div>

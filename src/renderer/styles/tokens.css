@@ -13,7 +13,7 @@
    ink-4 只用于占位符与禁用态（WCAG 对这两类不做 4.5 要求，阈值 3.0）。
 
    颜色只有一个强调色（Notion 蓝 #2383E2）+ 三个语义色
-   （seal 等你拍板 / red 打回 / brass 预算）+ 一个成功色 ok。
+   （seal 等你拍板 / red 打回 / brass 预算·浅绿）+ 一个成功色 ok。
    ============================================================ */
 
 :root {
@@ -39,6 +39,9 @@
   --blue-hover:  #1A6FC4;
   --blue-wash:   rgba(35, 131, 226, .10);
   --blue-line:   rgba(35, 131, 226, .28);
+  /* 自己的消息气泡：比交互蓝再深一档，白字才过 AA（#56A0E9 上白字只有 2.76） */
+  --bubble-me:      #1A6FC4;
+  --bubble-me-ink:  #FFFFFF;
 
   --seal:        #D44C47;
   --seal-text:   #BD443F;
@@ -49,10 +52,10 @@
   --red-text:    #BD443F;
   --red-wash:    rgba(212, 76, 71, .10);
 
-  /* Notion 的黄在白底上只有 2.75:1，作为条形/点太淡；压到 3.0 仍保黄铜观感 */
-  --brass:       #C18A2D;
-  --brass-text:  #8E6521;
-  --brass-wash:  rgba(193, 138, 45, .14);
+  /* 预算/消耗色：浅绿（原黄铜已弃用——用户不允许金色字） */
+  --brass:       #2D7A5F;
+  --brass-text:  #2D7A5F;
+  --brass-wash:  rgba(45, 122, 95, .12);
 
   --ok:          #0F7B6C;
   --ok-text:     #0F7B6C;
@@ -107,7 +110,7 @@
   --r-xs: 3px; --r-s: 4px; --r-m: 6px; --r-l: 8px; --r-xl: 12px; --r-pill: 999px;
 
   /* ---------- 层级 ---------- */
-  --z-wall: 0; --z-wall-scrim: 1;
+  --z-wall: -2; --z-wall-scrim: -1;
   --z-base: 0; --z-sticky: 10; --z-rail: 20; --z-drawer: 40;
   --z-pop: 60; --z-menu: 80; --z-modal: 120; --z-toast: 140;
 
@@ -123,8 +126,8 @@
   /* 壁纸分层不透明度与模糊：由 Wallpaper 组件在开启时写到根上。
      缺省值同时是安全下限，避免某个组件漏设时退回不安全的透明。 */
   --wall-rail: 78%;
-  --wall-center: 85%;
-  --wall-card: 92%;
+  /* 纸面不透明度（开壁纸时的中栏，1–100%）：100 = 完全实心，越低壁纸越透 */
+  --wall-paper: 80%;
   --wall-blur: 0px;
 
   --sh-1: 0 1px 2px rgba(15, 15, 15, .04), 0 3px 12px -4px rgba(15, 15, 15, .10);
@@ -149,6 +152,16 @@
   --ctl-fg:        var(--ink-2);
   --ctl-fg-strong: var(--ink);
   --ctl-shadow:    inset 0 0 0 1px var(--rule);
+
+  /* 卡片汉字图标底：纯色 + 反白字（能力中心一张卡一个唯一标识） */
+  --han-teal:   #2F8A78;
+  --han-blue:   #3B76C9;
+  --han-violet: #7669CF;
+  --han-amber:  #A8761E;
+  --han-rose:   #C2544C;
+  --han-green:  #3E9B5F;
+  --han-slate:  #5B6B79;
+  --han-orange: #C67A33;
 }
 
 html[data-mode="dark"] {
@@ -171,6 +184,8 @@ html[data-mode="dark"] {
   --blue-hover:  #3B95EA;
   --blue-wash:   rgba(35, 131, 226, .16);
   --blue-line:   rgba(35, 131, 226, .40);
+  --bubble-me:      #1E5FA8;
+  --bubble-me-ink:  #FFFFFF;
 
   --seal:        #FF7369;
   --seal-text:   #FF7369;
@@ -181,9 +196,9 @@ html[data-mode="dark"] {
   --red-text:    #FF7369;
   --red-wash:    rgba(255, 115, 105, .14);
 
-  --brass:       #FFDC49;
-  --brass-text:  #FFDC49;
-  --brass-wash:  rgba(255, 220, 73, .14);
+  --brass:       #4DB87A;
+  --brass-text:  #6FCF97;
+  --brass-wash:  rgba(77, 184, 122, .14);
 
   --ok:          #4DAB9A;
   --ok-text:     #4DAB9A;
@@ -218,4 +233,14 @@ html[data-mode="dark"] {
   --ctl-fg:        var(--ink-2);
   --ctl-fg-strong: var(--ink);
   --ctl-shadow:    inset 0 0 0 1px var(--rule);
+
+  /* 暗色下压一档饱和度，反白字仍过 AA */
+  --han-teal:   #2F8A78;
+  --han-blue:   #3B76C9;
+  --han-violet: #7669CF;
+  --han-amber:  #A8761E;
+  --han-rose:   #C2544C;
+  --han-green:  #3E9B5F;
+  --han-slate:  #5B6B79;
+  --han-orange: #C67A33;
 }

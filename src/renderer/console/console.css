@@ -1,58 +1,16 @@
 /* ============================================================
-   沉浸控制台（stage.console 卡槽 · view = console）
+   全景台（stage.console 卡槽 · view = console）
    版式照 2026-11-08 原型：52 / 三列 308·1fr·288 / 64，左「来令+战局」，
    中「态势球+流水」，右「风铃+产出」，底「权限档+下令」。
    纪律：零描边（层靠明度差与 inset 阴影）、字号一律 --fs-*、
    分隔线用 inset 阴影、颜色只走 Token。
    ============================================================ */
 
-/* 值台 → 控制台的常驻入口。
-   必须 fixed：它挂在 Desk 根节点之后，值台占满 100vh，
-   留在文档流里会整块掉到视口外（这就是"看不到入口"的真因）。
-   窗口无边框，按钮一律 no-drag。 */
-.cs-viewswitch {
-  position: fixed;
-  right: 16px;
-  bottom: 16px;
-  z-index: var(--z-drawer);
-  display: flex;
-  align-items: center;
-  gap: var(--sp-6);
-  padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-7);
-  border-radius: var(--r-l);
-  background: var(--sheet-3);
-  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.22), inset 0 0 0 1px var(--rule);
-  -webkit-app-region: no-drag;
-}
-.cs-vs-cur {
-  font-size: var(--fs-label);
-  color: var(--ink-3);
-}
-.cs-viewswitch button {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-3);
-  padding: var(--sp-3) var(--sp-6);
-  border-radius: var(--r-m);
-  font-size: var(--fs-label);
-  color: var(--blue-text);
-  background: var(--blue-wash);
-  -webkit-app-region: no-drag;
-  transition: background var(--dur) var(--ease-out);
-}
-.cs-viewswitch button:hover {
-  background: var(--blue-line);
-}
-/* 右栏给入口胶囊让位：动的是行高不是内边距，滚不滚到底都不会压住内容 */
-.right:not(.cs-col) {
-  padding-bottom: var(--sp-13);
-}
-
 .cs-shell {
   height: 100%;
   min-height: 0;
   display: grid;
-  /* 顶栏 46 / 底栏 56：与值台、设置页同一条高度尺 */
+  /* 顶栏 46 / 底栏 56：与任务台、设置页同一条高度尺 */
   grid-template-rows: 46px minmax(0, 1fr) 56px;
   background: var(--desk);
   color: var(--ink);
@@ -136,7 +94,7 @@
   background: var(--seal);
   box-shadow: 0 0 6px 1px var(--seal-wash);
 }
-/* 顶栏的项目身份：名字为主，路径进 title（控制台发命令前得知道动哪个目录） */
+/* 顶栏的项目身份：名字为主，路径进 title（全景台发命令前得知道动哪个目录） */
 .cs-proj {
   flex: none;
   max-width: 168px;
@@ -227,17 +185,6 @@
   background: var(--brass);
   vertical-align: 1px;
 }
-/* 回值台的出口：比工具按钮亮一档，别跟时钟糊成一行 */
-.cs-tool.back {
-  color: var(--ink);
-  margin-left: var(--sp-1);
-  padding: var(--sp-3) var(--sp-6) var(--sp-3) var(--sp-5);
-  box-shadow: inset 0 0 0 1px var(--rule);
-}
-.cs-tool.back span {
-  color: var(--blue-text);
-  margin-right: var(--sp-1);
-}
 .cs-clock {
   font-size: var(--fs-label);
   color: var(--ink-2);
@@ -277,8 +224,8 @@
   background: var(--desk-2);
 }
 /**
- * 值台的右栏抽屉也叫 `.right`（width:404px、窄屏 position:fixed + translateX(100%)），
- * 会连坐控制台的第三列与右侧数据流。用子选择器把位置钉回来，不靠加载顺序赌。
+ * 任务台的右栏抽屉也叫 `.right`（width:404px、窄屏 position:fixed + translateX(100%)），
+ * 会连坐全景台的第三列与右侧数据流。用子选择器把位置钉回来，不靠加载顺序赌。
  */
 .cs-cols > .cs-col {
   width: auto;
@@ -286,15 +233,15 @@
   position: relative;
   inset: auto;
   transform: none;
+  /* 任务台抽屉的 box-shadow 同样会连坐到这里，全景台列不需要投影 */
+  box-shadow: none;
 }
 .cs-col.left {
-  box-shadow: inset -1px 0 0 var(--rule);
 }
 .cs-col.center {
   background: var(--desk);
   position: relative;
   overflow: hidden;
-  box-shadow: inset -1px 0 0 var(--rule);
 }
 .cs-col.right {
   background: var(--desk-2);
@@ -332,14 +279,14 @@
   gap: var(--sp-5);
   padding: var(--sp-7) var(--sp-8) var(--sp-4);
   flex: none;
-  /* 去掉标题下的分隔线：卡片本身已经有阴影分层，再加线就是重复噪音 */
+  /* 无分隔线：卡片阴影已分层（2026-11-20 统一去线） */
 }
 /* 面板标题（2026-11-18 对齐设计系统）
    ------------------------------------------------------------
-   旧版是 12px mono + 双层 inset 描边的"凹刻芯片"，与值台的 16px 实字标题
+   旧版是 12px mono + 双层 inset 描边的"凹刻芯片"，与任务台的 16px 实字标题
    是两套语言；同一份数据在两处读起来像两个产品。
    现在字号走 --fs-section（16px，与设置页组标题同档），保留等宽字
-   （这是控制台的"仪表"气质），去掉那两层描边。 */
+   （这是全景台的"仪表"气质），去掉那两层描边。 */
 .cs-panel-h h2,
 .cs-map-head h2,
 .cs-stream-h h3,
@@ -477,7 +424,7 @@
 }
 .cs-cid {
   font-size: var(--fs-label);
-  /* 来令编号是弱信息（值台工单号也是 ink-3），不该用消耗色抢眼 */
+  /* 来令编号是弱信息（任务台工单号也是 ink-3），不该用消耗色抢眼 */
   color: var(--ink-3);
   letter-spacing: .04em;
 }
@@ -507,14 +454,14 @@
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  /* 排队待捞=中性（值台 queued 组头是 ink-4），铜色不兼职状态 */
+  /* 排队待捞=中性（任务台 queued 组头是 ink-4），浅绿色不兼职状态 */
   background: var(--ink-4);
   animation: cs-blink 1.3s ease-in-out infinite;
   flex: none;
 }
 
 /* ---------------- 战局：拆解条 + 任务卡 ---------------- */
-/* 拆解中=进行中，用青瓷（与值台 .st-run/.st-live/.step.live 同一语义）。
+/* 拆解中=进行中，用青瓷（与任务台 .st-run/.st-live/.step.live 同一语义）。
    朱砂在两侧一律只表示「要你拍板 / 卡住」，常规过程不许占用。 */
 .cs-analyzing {
   position: relative;
@@ -755,7 +702,7 @@
   box-shadow: none;
   animation: cs-blink 1s ease-in-out infinite;
 }
-/* 打回轮次：红（值台 .rounds .sq.on 同色）。0 次保持中性，别把"没打回过"染成告警 */
+/* 打回轮次：红（任务台 .rounds .sq.on 同色）。0 次保持中性，别把"没打回过"染成告警 */
 .cs-t-rej {
   color: var(--ink-3);
 }
@@ -790,7 +737,7 @@
 .cs-ms {
   margin: var(--sp-7) 0 var(--sp-1);
   padding: var(--sp-5) var(--sp-1) var(--sp-4);
-  box-shadow: inset 0 1px 0 var(--rule);
+  
 }
 .cs-ms-h {
   margin-bottom: var(--sp-5);
@@ -831,7 +778,7 @@
 .cs-arc-strip {
   margin-top: var(--sp-6);
   padding-top: var(--sp-1);
-  box-shadow: inset 0 1px 0 var(--rule);
+  
 }
 .cs-arc-h {
   padding: var(--sp-5) var(--sp-1) var(--sp-3);
@@ -878,7 +825,7 @@
   color: var(--ink-3);
   white-space: nowrap;
 }
-/* 归档清单也能逐条收尾（两段确认，与值台归档带一致） */
+/* 归档清单也能逐条收尾（两段确认，与任务台归档带一致） */
 .cs-ar-del {
   background: none; color: var(--ink-4); opacity: .4;
   font: inherit; font-size: var(--fs-label); padding: var(--sp-1) var(--sp-4);
@@ -1026,7 +973,7 @@
   color: var(--ink-3);
 }
 /**
- * 上面那行 `.cs-flow` 会被值台的 `.right` 规则连坐（宽 404 / fixed / translateX）。
+ * 上面那行 `.cs-flow` 会被任务台的 `.right` 规则连坐（宽 404 / fixed / translateX）。
  * 这里用子选择器把定位与表面一次性钉死，不依赖样式表加载顺序。
  * 注意：数据流挂在 `.cs-map-wrap` 里（原型也是球面内浮层），两个父级都覆盖。
  */
@@ -1036,18 +983,38 @@
   inset: auto;
   top: 44px;
   bottom: 52px;
+  /* 宽度必须显式重设：上面的 inset:auto 清掉了左右定位，只留 width 会被收缩为 0 */
+  width: 176px;
+  box-sizing: border-box;
   transform: none;
+  /**
+   * 数据流可读性（2026-11-20 二次修正）。
+   *
+   * 上一版给了整块半透明白底 —— 那是错的：它把态势球遮住了一大片。
+   * 球是这一屏的主视觉，不能被数据流盖掉。
+   *
+   * 现在改成**单侧渐变遮罩**：靠窗口外侧（文字起始处）实，朝球心方向快速透明。
+   * 文字在深色底上可读，球心完全不受影响，也不会出现一条生硬的边界。
+   */
+  /* 容器本身完全透明：球面一点都不能被盖住（2026-11-20 三次修正）。 */
   background: none;
+  border-radius: 0;
   box-shadow: none;
+  padding: var(--sp-3) 0;
   z-index: var(--z-sticky);
 }
-.cs-col.center > .cs-flow.left,
-.cs-map-wrap > .cs-flow.left {
+/* 侧别用 cs-flow-left / cs-flow-right（2026-11-20）：
+   原来这里写 .cs-flow.left / .right，容器类名就带了一个裸的 left/right。
+   任务台与壁纸的花名册（.right{background:--desk-2}、html[data-wallpaper=on] .right）
+   是按"右栏"写的，于是把球面两侧的数据流一起命中，铺上一层 78% 底板 + 模糊，
+   把态势球右侧整块盖掉。前缀化之后，全景台的内部件不再被别处的 .left/.right 连坐。 */
+.cs-col.center > .cs-flow-left,
+.cs-map-wrap > .cs-flow-left {
   left: 12px;
   right: auto;
 }
-.cs-col.center > .cs-flow.right,
-.cs-map-wrap > .cs-flow.right {
+.cs-col.center > .cs-flow-right,
+.cs-map-wrap > .cs-flow-right {
   right: 12px;
   left: auto;
   width: 188px;
@@ -1125,6 +1092,25 @@
   pointer-events: auto;
   cursor: default;
   animation: cs-fl-in .3s var(--ease-out);
+  /**
+   * 数据流可读性（2026-11-20 最终方案）：**零底色 + 文字描边**。
+   *
+   * 走过两条弯路，都记在这里免得后人重犯：
+   *  ① 整块半透明白底  → 把态势球遮住一大片（用户原话："盖住地球了看不到吗"）；
+   *  ② 整块单侧渐变    → 浅色模式下白底白字，文字直接消失。
+   *
+   * 根因是"用背景解决可读性"这个方向本身错了：只要给容器上底色，就一定会遮挡球。
+   * 改成给**文字本身**描边（四向 1px 阴影 + 一层柔光），字幕/游戏 UI 的标准做法：
+   * 任何背景上都读得清，且一个像素都不遮。
+   */
+  background: none;
+  border-radius: 0;
+  text-shadow:
+    -1px 0 0 var(--desk),
+    1px 0 0 var(--desk),
+    0 -1px 0 var(--desk),
+    0 1px 0 var(--desk),
+    0 0 5px var(--desk);
 }
 .cs-fl-meta {
   display: flex;
@@ -1337,7 +1323,7 @@
   display: flex;
   flex-direction: column;
   background: var(--desk-2);
-  box-shadow: inset 0 1px 0 var(--rule);
+  
 }
 .cs-stream-h {
   display: flex;
@@ -1345,7 +1331,6 @@
   gap: var(--sp-6);
   padding: var(--sp-5) var(--sp-9) var(--sp-4);
   flex: none;
-  box-shadow: inset 0 -1px 0 var(--rule);
 }
 .cs-stream-h .loc {
   font-size: var(--fs-label);
@@ -1417,8 +1402,8 @@
   --ring-c: var(--rule);
   --glow-c: var(--blue-wash);
 }
-/* 印章色阶（2026-11-15 与值台对齐）：进行中的三个相位一律青瓷，
-   只有「待你拍板」与「需干预」用朱砂。铜色不再参与状态。 */
+/* 印章色阶（2026-11-15 与任务台对齐）：进行中的三个相位一律青瓷，
+   只有「待你拍板」与「需干预」用朱砂。浅绿色不再参与状态。 */
 .cs-stage[data-mode="pick"] {
   --core-c: var(--blue);
   --ring-c: var(--blue);
@@ -1656,85 +1641,50 @@
 }
 
 /* ---------------- 产出柜 ---------------- */
+/* 产出柜：单列列表（2026-11-20）。
+   右栏 404px 放两列卡片 → 文件名必折行、缩略图塞满 Markdown 原文，根本不能看。
+   一行一件，信息密度更高也更好扫。 */
 .cs-out-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--sp-5);
-  align-content: start;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
 }
 .cs-out {
-  display: block;
-  width: 100%;
-  text-align: left;
-  padding: var(--sp-4);
-  border-radius: var(--r-s);
-  background: var(--desk-3);
-  box-shadow: var(--sh-card);
-  transition: box-shadow var(--dur) var(--ease-out), transform var(--dur) var(--ease-out);
-}
-.cs-out:hover {
-  transform: translateY(-2px);
-  box-shadow: inset 0 0 0 1px var(--blue-line), 0 0 14px var(--blue-wash);
-}
-/* 卡面缩略：放真内容（图片 / 文本摘要 / 类型牌），不画随机骨架条 */
-.cs-thumb {
+  /* 列表行：图标 / 文件名+元信息 / 箭头，一行一件 */
   display: flex;
   align-items: center;
-  justify-content: center;
-  height: 52px;
-  overflow: hidden;
-  border-radius: var(--r-xs);
-  background: var(--desk);
-  box-shadow: inset 0 0 0 1px var(--rule);
+  gap: var(--sp-5);
+  width: 100%;
+  text-align: left;
+  padding: var(--sp-4) var(--sp-5);
+  border-radius: var(--r-m);
+  background: transparent;
+  box-shadow: none;
+  transition: background-color var(--dur) var(--ease-out);
 }
-.cs-thumb-img {
+.cs-out:hover { background: var(--hover-bg); }
+.cs-out-ic { flex: none; display: grid; place-items: center; }
+.cs-out-img {
   display: block;
-  width: 100%;
-  height: 100%;
+  width: 22px; height: 22px;
   object-fit: cover;
+  border-radius: var(--r-xs);
 }
-.cs-thumb-txt {
-  display: -webkit-box;
-  width: 100%;
-  padding: var(--sp-4) var(--sp-4);
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  /* 9px 中文在 1080p 上读不清（设计规范下限 12px）。
-     缩略图摘要本来就不该"读"，它只需要"看出是什么" —— 用 12px 配 3 行裁切。 */
-  font-size: var(--fs-label);
-  line-height: 1.45;
-  color: var(--ink-3);
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-.cs-thumb-ext {
-  font-size: var(--fs-label);
-  letter-spacing: .1em;
-  color: var(--ink-3);
-}
-.cs-out.k-doc .cs-thumb-ext,
-.cs-out.k-sheet .cs-thumb-ext,
-.cs-out.k-slides .cs-thumb-ext,
-.cs-out.k-pdf .cs-thumb-ext {
-  color: var(--ink-2);
-}
+.cs-out-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.cs-out-go { flex: none; color: var(--ink-4); }
 .cs-oname {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  /* 单行 + 省略号：列表里折行会破坏"一行一件"的节奏 */
   overflow: hidden;
-  margin-top: var(--sp-4);
-  font-size: var(--fs-label);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-body);
   line-height: 1.35;
   color: var(--ink);
-  word-break: break-all;
 }
 .cs-ometa {
   display: flex;
   align-items: center;
   gap: var(--sp-4);
-  margin-top: var(--sp-3);
 }
 .cs-otype {
   font-size: var(--fs-label);
@@ -1763,7 +1713,7 @@
   gap: var(--sp-8);
   padding: 0 var(--sp-10);
   background: var(--desk-2);
-  box-shadow: inset 0 1px 0 var(--rule);
+  
 }
 .cs-modes {
   /* 权限档单独成组：右侧留一道竖线，和下令行分开（不靠颜色） */
@@ -2049,7 +1999,7 @@
   color: var(--ink);
 }
 .cs-ev-row + .cs-ev-row {
-  box-shadow: inset 0 1px 0 var(--rule);
+  
 }
 /* 可点开的产物行：整行是按钮，hover 才给一点反馈，不常驻描边 */
 .cs-ev-btn {
@@ -2506,9 +2456,12 @@
 @media (max-width: 1240px) {
   .cs-cols { grid-template-columns: 278px minmax(0, 1fr) 258px; }
   .cs-top-r { gap: var(--sp-7); }
-  .cs-flow { width: 142px; }
-  .cs-col.center > .cs-flow.right,
-  .cs-map-wrap > .cs-flow.right { width: 152px; }
+  /* 必须重写"带父级的那条"（.cs-map-wrap > .cs-flow 是 0,2,0）：
+     只写 .cs-flow{142px} 会被上面的 176px 原样压回去 —— 窄窗收窄从来没生效过， */
+  .cs-col.center > .cs-flow,
+  .cs-map-wrap > .cs-flow { width: 142px; }
+  .cs-col.center > .cs-flow-right,
+  .cs-map-wrap > .cs-flow-right { width: 152px; }
 }
 @media (max-width: 1140px) {
   .cs-top-r { gap: var(--sp-5); }
@@ -2539,7 +2492,7 @@
    此前 console.css 只有 2 条 :focus-visible（都在归档行），
    .cs-tool / .cs-act / .cs-send / .cs-modes / .cs-linkbtn / .cs-x /
    .cs-halt 全部键盘不可见 —— WCAG 2.4.7 不达标。
-   现在统一用与值台同一个环：1.5px 实色 + 1px 偏移。
+   现在统一用与任务台同一个环：1.5px 实色 + 1px 偏移。
    ============================================================ */
 .cs-tool:focus-visible,
 .cs-act:focus-visible,
@@ -2561,7 +2514,7 @@
   border-radius: var(--r-s);
 }
 
-/* 输入类：不用 outline，用边线 + 柔光（与值台同一口径） */
+/* 输入类：不用 outline，用边线 + 柔光（与任务台同一口径） */
 .cs-cmdline input:focus,
 .cs-inline:focus {
   outline: none;
