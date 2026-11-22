@@ -9,8 +9,7 @@ import { Icon } from "../components/Icon";
 import { MemberAvatar } from "./MemberAvatar";
 import { ApprovalSeal, AcceptSeal, BlockedSeal, PlanSeal, QuestionSeal } from "./Seals";
 import { MemberMenu } from "./Menus";
-import type { Desk, DeskJob, DeskMember } from "./model";
-import { cacheHitRate } from "../../shared/contract";
+import { fmtTokens, type Desk, type DeskJob, type DeskMember } from "./model";
 
 export function Roster({
   desk,
@@ -28,7 +27,6 @@ export function Roster({
   onAt,
   onAnnounce,
   open,
-  onClose,
 }: {
   desk: Desk;
   /** 当前在图纸上打开的那张单：印章优先对它，不再"取全局第一条" */
@@ -37,9 +35,8 @@ export function Roster({
   onSelectJob?: (taskId: string) => void;
   /** C3：印章头显示"来自会话"，并可切回去 */
   onThread?: (id: string) => void;
-  /** 窄窗抽屉态 */
+  /** 窄窗抽屉态（关：点右侧遮罩或顶栏开关；面板本身不再挂 ✕） */
   open?: boolean;
-  onClose?: () => void;
   onAccept: (taskId: string) => void;
   /** 打回带三要素（E3）：印章就地展开表单，不再先跳审查台 */
   onReject: (taskId: string, reason: { what: string; expect: string; deadline: string }) => void;
@@ -240,11 +237,7 @@ export function Roster({
             <span className="tg-caret" aria-hidden>{collapsed ? "▸" : "▾"}</span>
             <span className="t">{g.teamName}</span>
           </button>
-          <span className="tgroup-stat">
-            {g.running > 0 && <span className="s run">在跑 {g.running}</span>}
-            {g.review > 0 && <span className="s review">待审 {g.review}</span>}
-            {g.idle > 0 && <span className="s idle">空闲 {g.idle}</span>}
-          </span>
+
         </div>
         {!collapsed && (
           <div className="tgroup-list">
@@ -354,7 +347,8 @@ export function Roster({
           )}
           {decision?.kind === "plan" && decision.plan ? (
             <PlanSeal key={decision.id} decision={decision} onPlan={onPlan} />
-          ) : decision?.kind === "approval" ? (
+          ) : decision?.kind === "approval" || decision?.kind === "plugin" ? (
+            /* plugin=第三方 L1/L2 启用审批（P0-#4）：与工具审批同形——准/驳，不需要自由回答 */
             <ApprovalSeal decision={decision} onPlan={onPlan} />
           ) : decision ? (
             <QuestionSeal key={decision.id} decision={decision} onAnswer={onAnswer} />
@@ -375,33 +369,20 @@ export function Roster({
           )}
         </div>
 
-        <div className="panel-h">
+        {/* 模块头（2026-11-20 用户拍板）：
+            · 管理入口平时不占视线 —— 鼠标移到这一行才浮出蓝色「管理配置」文字；
+            · 不再有 ✕：宽屏右栏是常驻栏，窄屏是抽屉（点右侧遮罩或顶栏开关收起）。
+            两个动作都从常驻位挪走后，标题行只剩「我的团队 4 人 · 1 支队」。 */}
+        <div className="panel-h roster-head">
           <div className="l">
             <span className="t">{t("roster.title")}</span>
             <span className="n">{t("roster.count2", { n: rosterMembers.length, m: new Set(rosterMembers.map((m) => m.teamId)).size })}</span>
           </div>
-          {/* 模块标题右侧只留一个**带文字**的动作（2026-11-20）：
-              原来的三个图标按钮（新建/管理/关闭）没有标签，用户不知道各是什么；
-              新建改到下方空态里做文字入口，管理用文字按钮明说去哪，关闭只在窄屏保留。 */}
-          <div className="panel-h-acts">
-            {onManageTeam && (
-              <button type="button" className="roster-manage" onClick={onManageTeam} title={t("roster.manageHint")}>
-                <Icon name="pen" size="sm" />
-                {t("roster.manageBtn")}
-              </button>
-            )}
-            {onClose && (
-              <button
-                type="button"
-                className="icon-btn icon-btn-quiet only-narrow"
-                onClick={onClose}
-                title={t("common.close")}
-                aria-label={t("common.close")}
-              >
-                <Icon name="x" size="sm" />
-              </button>
-            )}
-          </div>
+          {onManageTeam && (
+            <button type="button" className="roster-manage" onClick={onManageTeam} title={t("roster.manageHint")}>
+              {t("roster.manageBtn")}
+            </button>
+          )}
         </div>
 
         {/* 规模上来先按状态收敛：26 人平铺时，找「在跑 / 待审」比翻名单快。
@@ -436,112 +417,6 @@ export function Roster({
                   <span className="n">{n}</span>
                 </button>
               ))}
-            </div>
-          );
-        })()}
-
-        {/* 消耗看板（2026-11-16 收紧）：一张表，一人一行。
-            列＝成员 / 占比条 / 消耗 / 命中率，前三列定宽、名字列吃剩余空间，
-            所以各行的条形起点是齐的；身份标（指挥/验收）跟在名字后面，不再把名字列挤爆。
-            命中率取整：一位小数在 34px 的窄列里读不出差别，只是噪音。 */}
-        {(() => {
-          const u = desk.usage;
-          const rawHit = cacheHitRate(u);
-          // cacheHitRate 返回的就是百分数（0–100）。旧版在这里又乘了 100，
-          // 实测右栏显示成「9194.4%」——走查脚本量到的，不是猜的。
-          const lynnHit = rawHit === undefined ? undefined : Math.round(Math.max(0, Math.min(100, rawHit)));
-          const lynnTokensK = (u.sessionIn + u.sessionOut) / 1000;
-          const members = rosterMembers
-            .filter((m) => (m.budgetUsed ?? 0) > 0 || m.hitRate !== undefined)
-            .sort((a, b) => (b.budgetUsed ?? 0) - (a.budgetUsed ?? 0));
-          // 没消耗的人不上表（零条形不传递信息），但要在末尾交代一句：
-          // 否则下面编制卡有 7 个人、表里只有 3 行，读起来像漏了（2026-11-15 用户追问层次）
-          const idleNames = rosterMembers
-            .filter((m) => !((m.budgetUsed ?? 0) > 0 || m.hitRate !== undefined))
-            .map((m) => m.name);
-          if (lynnTokensK <= 0 && lynnHit === undefined && members.length === 0) return null;
-          const fmtK = (k: number) => `${Math.round(k * 10) / 10}`;
-          const tokenMax = Math.max(lynnTokensK, ...members.map((m) => m.budgetUsed ?? 0), 0.001);
-          // 最小 3%：风铃常只有成员的几十分之一，2% 的条在 4px 高里就是一个点
-          const barW = (k: number) => `${Math.max(3, Math.round((k / tokenMax) * 100))}%`;
-          /** 一行：名字（可省一号）| 占比条 | token | 命中率。缺读数就留空位，不写「—」占视觉。 */
-          const row = (opts: {
-            key: string;
-            name: string;
-            tokens: number;
-            hit?: number;
-            lead?: boolean;
-            accept?: boolean;
-            title?: string;
-          }) => (
-            <div
-              className={`ub-row${opts.lead ? " lynn" : ""}`}
-              key={opts.key}
-              title={opts.title}
-            >
-              <span className="ub-name">
-                {/* 名字自己负责省略号：身份标是 flex:none，跟名字抢同一列时会被压到名字上 */}
-                <span className="ub-nm">{opts.name}</span>
-                {/* 指挥这一层要写在字面上：只靠行底色，扫一眼分不清谁在指挥（2026-11-15 用户追问） */}
-                {opts.lead && <span className="ub-lead-tag">{t("board.lead")}</span>}
-                {opts.accept && (
-                  <span className="ub-tag" title={t("roster.acceptor")}>
-                    {t("board.acceptShort")}
-                  </span>
-                )}
-              </span>
-              <span className="ub-bar">
-                <i style={{ width: barW(opts.tokens) }} />
-              </span>
-              <span className="ub-val">
-                {fmtK(opts.tokens)}
-                <i className="u">K</i>
-              </span>
-              <span className="ub-hit">
-                {opts.hit === undefined ? "" : (
-                  <>
-                    {opts.hit}
-                    <i className="u">%</i>
-                  </>
-                )}
-              </span>
-            </div>
-          );
-          return (
-            <div className="usage-board" aria-label={t("board.cap")}>
-              <div className="ub-head" aria-hidden="true">
-                <span className="ub-name">{t("board.who")}</span>
-                <span className="ub-bar" />
-                <span className="ub-val">{t("board.tokenShort")}</span>
-                <span className="ub-hit" title={t("board.hitTip")}>
-                  {t("board.hitShort")}
-                </span>
-              </div>
-              {lynnTokensK > 0 &&
-                row({
-                  key: "lynn",
-                  name: t("board.lynn"),
-                  tokens: lynnTokensK,
-                  hit: lynnHit,
-                  lead: true,
-                  title: `${t("board.lead")} · ${t("board.lynnTip")} · ${t("board.ctx")} ${Math.round(u.contextPercent ?? 0)}%`,
-                })}
-              {members.map((m) =>
-                row({
-                  key: `${m.teamId}::${m.name}`,
-                  name: m.name,
-                  tokens: m.budgetUsed ?? 0,
-                  hit: m.hitRate === undefined ? undefined : Math.round(m.hitRate),
-                  accept: m.acceptor,
-                  title: `${m.role} · ${t("board.memberTip")}`,
-                }),
-              )}
-              {idleNames.length > 0 && (
-                // 只报人数（名单进悬停）：一行人名会把这一行撑成两行，而它只是个备注
-                <div className="ub-rest" title={idleNames.join("、")}>
-                  {t("board.restShort", { n: idleNames.length })}
-                </div>
-              )}
             </div>
           );
         })()}
@@ -692,6 +567,17 @@ export function MemberCard({
         <div className="mcard-brief" title={brief}>
           {brief}
         </div>
+        {/* 真实用量（2026-11-20）：原来它单独占一张"谁/消耗/命中"的表，
+            和下面的成员卡是同一批人、同一份数据，重复了两遍。现在并进每个人的卡里，
+            数字给完整 token 数（不折 K），几个人谁花得多一眼就能比出来。 */}
+        {(m.budgetUsed ?? 0) > 0 && (
+          <div className="mcard-usage mono">
+            <span>{t("roster.usageConsumed", { n: fmtTokens(m.budgetUsed ?? 0) })}</span>
+            {m.hitRate !== undefined && (
+              <span className="mcard-hit">{t("roster.usageHit", { r: Math.round(m.hitRate) })}</span>
+            )}
+          </div>
+        )}
         {showRecord && (
           <div className="mcard-stat mono">
             {record

@@ -1,4 +1,5 @@
 import type {
+  ContextCapacity,
   Decision,
   FeedCard,
   Member,
@@ -10,6 +11,7 @@ import type {
   UsageView,
 } from "../../shared/contract";
 import { actionOf, groupOf, type JobAction, type JobGroup } from "../../shared/task-groups";
+import { normalizeFeedCards } from "../../shared/feed-clean";
 import {
   MEMBER_STATE_LABEL,
   PHASE_STAGE,
@@ -20,7 +22,7 @@ import {
   STATUS_LABEL,
 } from "../../shared/lexicon";
 
-/** 值台数据模型：把内核的指挥板转成"图纸审查室"需要的形状（只做转译，不编造事实） */
+/** 任务台数据模型：把内核的指挥板转成"图纸审查室"需要的形状（只做转译，不编造事实） */
 
 // 词表只在 shared/lexicon.ts 定义一次；这里转出，渲染层继续从 model 取
 export { PHASE_STAGE, STAGE_KEYS, STAGE_OF, STAGES, STATUS_KEY, STATUS_LABEL };
@@ -109,6 +111,12 @@ export interface DeskJob {
   round?: number;
   /** 卷宗状态时间线尾部（只读展示） */
   timeline?: { at: string; kind: string; text: string }[];
+  /** 验收看板（2026-11-20）：pass / pending / blocked / n/a */
+  verdict?: "pass" | "pending" | "blocked" | "n/a";
+  blocker?: string;
+  blockerStreak?: number;
+  reworkFocus?: string[];
+  guiEvidence?: string[];
 }
 
 export interface DeskMember {
@@ -149,7 +157,7 @@ export interface DeskMember {
 
 export interface DeskDecision {
   id: string;
-  kind: "question" | "plan" | "approval";
+  kind: "question" | "plan" | "approval" | "plugin";
   jobId?: string;
   /** 这张卡属于哪个群（2026-11-15）：右栏只画本群的裁决 */
   threadId?: string;
@@ -185,6 +193,8 @@ export interface Desk {
   projectGated?: { mcp: boolean; skills: boolean };
   /** 会话附加根（只读/可写） */
   workspaceExtras: { path: string; mode: "rw" | "ro"; label?: string }[];
+  /** 设置里的默认工作区（工作区菜单用；空 = 没设过） */
+  defaultWorkspace?: string;
   jobs: DeskJob[];
   archived: DeskArchived[];
   members: DeskMember[];
@@ -197,12 +207,16 @@ export interface Desk {
   running: string[];
   /** 无主单：所属会话已被删除（老版本删会话不级联留下的），>0 时界面给一键清理 */
   orphans: number;
-  /** D3：会话级软预算（只在真的配了上限时存在；黄铜 chip 不显示假数据） */
+  /** D3：会话级软预算（只在真的配了上限时存在；浅绿 chip 不显示假数据） */
   budget?: { spent: number; soft: number };
   /** 真实对话流（频道 + 每个工单的往来） */
   feed: FeedCard[];
   turn: TurnState;
+  /** 别群正在执行（本群空闲）：输入台据此提示"消息会排在本群" */
+  busyElsewhere?: { id: string; title: string };
   usage: UsageView;
+  /** 上下文容量卡（2026-11-21）：上下文构成 + 全员 token；老快照没有则为 undefined，不画卡 */
+  capacity?: ContextCapacity;
   queue: QueueItem[];
   /** 任务契约是否自动开始（设置页可改） */
   autoStart: boolean;
@@ -314,6 +328,11 @@ function toJob(
     workspaceRoot: job.workspaceRoot,
     round: job.round,
     timeline: job.timeline,
+    verdict: job.verdict,
+    blocker: job.blocker,
+    blockerStreak: job.blockerStreak,
+    reworkFocus: job.reworkFocus,
+    guiEvidence: job.guiEvidence,
   };
 }
 
@@ -334,6 +353,21 @@ function toDecision(d: Decision): DeskDecision {
 
 export function deskFromSnapshot(snap: SessionSnapshot): Desk {
   const board = snap.board;
+  /**
+   * 串群兜底（2026-11-22 二修）：feed 只保留"当前群"的卡。
+   * 卡自带 threadId（新数据都有）；老卡没有 threadId 的一律保留（向后兼容）。
+   * 这样即使快照/增量把别群的卡带进来，展示层也不会把它们画到本群。
+   */
+  const curThread = snap.thread?.id ?? "";
+  const feed = curThread
+    ? snap.feed.filter((c) => !c.threadId || c.threadId === curThread)
+    : snap.feed;
+  /**
+   * 渲染前最后一道防线（2026-11-22）：即使快照里还带着重复 id / 撞车 seq（老盘或
+   * 增量事件污染），也在这里归一化。React 的 key 必须唯一，否则同一张卡会被渲染成
+   * 两条、顺序会被重复的 seq 打乱 —— 这正是"群内消息两条两条"的界面侧表现。
+   */
+  const feedSafe = normalizeFeedCards(feed);
   const teamNames = new Map(board.teams.map((t) => [t.id, t.name]));
   /**
    * 成员表一次建好（P6-1，与 reportIndex 同一个病因）。
@@ -364,7 +398,7 @@ export function deskFromSnapshot(snap: SessionSnapshot): Desk {
    * 回报索引一次建好（P6-1）：把「每单扫一遍 feed」换成「扫一遍 feed」。
    * 必须建在 jobs 之前——jobs 里每张单都要查它。
    */
-  const reportIndex = feedReportIndex(snap.feed);
+  const reportIndex = feedReportIndex(feedSafe);
   const jobs = board.track.map((t) =>
     toJob(t, teamNames.get(t.teamId), memberOf(t.member), reportIndex.get(t.id), snap.turn, isHalted(t.threadId)),
   );
@@ -413,12 +447,13 @@ export function deskFromSnapshot(snap: SessionSnapshot): Desk {
           lastStep: m.lastStep,
           progress:
             snap.turn.member === m.name && typeof snap.turn.progress === "number" ? snap.turn.progress : m.progress,
-          // 没用过预算就说"上限"，别用 0/300K 冒充"已经花了 0"
+          // 没用过预算就说"上限"，别用 0/300K 冒充"已经花了 0"。
+          // 2026-11-20：两处都改成完整 token 数（不折 K），与右栏读数同一口径。
           foot:
             m.budgetTotal > 0
               ? m.budgetUsed > 0
-                ? `预算 ${m.budgetUsed}/${m.budgetTotal}K`
-                : `预算上限 ${m.budgetTotal}K`
+                ? `预算 ${fmtTokens(m.budgetUsed)}/${fmtTokens(m.budgetTotal)}`
+                : `预算上限 ${fmtTokens(m.budgetTotal)}`
               : "保留编制",
           budgetUsed: m.budgetUsed,
           cacheUsed: m.cacheUsed,
@@ -441,6 +476,7 @@ export function deskFromSnapshot(snap: SessionSnapshot): Desk {
     projectTrusted: snap.project?.trusted,
     projectGated: snap.project?.gated,
     workspaceExtras: snap.workspace.extras ?? [],
+    defaultWorkspace: snap.prefs.defaultWorkspace,
     jobs,
     archived: jobs
       .filter((j) => j.status === "done" || j.status === "canceled")
@@ -463,9 +499,11 @@ export function deskFromSnapshot(snap: SessionSnapshot): Desk {
     running: snap.running ?? [],
     orphans: snap.orphans ?? 0,
     budget: soft > 0 ? { spent: snap.usage.sessionIn + snap.usage.sessionOut, soft } : undefined,
-    feed: snap.feed,
+    feed: feedSafe,
     turn: snap.turn,
+    busyElsewhere: snap.busyElsewhere,
     usage: snap.usage,
+    capacity: snap.capacity,
     queue: snap.queue,
     autoStart: snap.prefs.autoStart,
     /**
@@ -500,7 +538,7 @@ export interface DeskOutput {
 
 /**
  * 本群工单（2026-11-15 统一口径）：没有 threadId 的老数据算本群，带 threadId 的
- * 必须与当前群一致。值台、控制台、态势球都走这一处——此前控制台直接读 desk.jobs，
+ * 必须与当前群一致。任务台、全景台、态势球都走这一处——此前全景台直接读 desk.jobs，
  * 把别群的单算进「任务 / 待办 / 球面」，在 B 群提示「有交付等你验收」点开却是 A 群的单。
  */
 export function jobsInThread(desk: Desk): DeskJob[] {
@@ -508,7 +546,7 @@ export function jobsInThread(desk: Desk): DeskJob[] {
 }
 
 /**
- * 交付箱口径（值台与控制台共用，2026-11-15 抽出）：
+ * 交付箱口径（任务台与全景台共用，2026-11-15 抽出）：
  *  - 只认 **deliverables**（用户要带走的东西），不再把 command 证据当产物；
  *  - 去重键是**解析后的绝对路径**（同一物理文件被多张单更新过 = 一条，后写的上位）；
  *  - 含归档单：验收归档之后产物不会从柜子里消失。
@@ -564,6 +602,11 @@ export function statusChipClass(job: DeskJob): string {
 export type OpenPreview = (taskId: string, ref: string) => void;
 
 export function fmtTokens(n: number): string {
-  if (n <= 0) return "0";
-  return n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n);
+  /**
+   * 完整数字，不折 K（2026-11-20 用户拍板）：同一屏上曾出现 216.0K / 247.5K / 297K / 326K
+   * 四套写法，而且折成 K 之后连服务商后台的个位都对不上。现在一律 349,300 这种写法，
+   * 千分位用逗号——等宽字体下宽度稳定，扫一眼也知道量级。
+   */
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  return Math.round(n).toLocaleString("en-US");
 }

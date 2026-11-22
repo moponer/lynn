@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type {
   BoardData,
+  ContextCapacity,
   Decision,
   FeedAuthor,
   FeedCard,
@@ -19,6 +20,7 @@ import type {
   TurnState,
   UsageView,
 } from "../shared/contract";
+import { contextUsage } from "../shared/contract";
 import { DELTA_FRAME_MIN_GAP_MS } from "../shared/stream";
 import type { VoicePort } from "./voice-policy";
 import { ManagementTools, MANAGEMENT_ONLY_TOOLS } from "./management-tools";
@@ -32,6 +34,7 @@ import {
   type ToolSchema,
 } from "./llm";
 import { compactKeepRecent, compactToolHistory } from "./history-compact";
+import { maxCardNum, normalizeFeedCards } from "../shared/feed-clean";
 import { composeTurnText } from "./turn-text";
 import { prefixFingerprint } from "./prefix-hash";
 import { discoverModels, endpointRiskError, normalizeBaseUrl, redactSecrets } from "./endpoint";
@@ -59,7 +62,9 @@ import { consultAdvisor, filterNotes, severityLabel, type AdvisorChatFn, type Ad
 import { destructiveFamily } from "./toolkit";
 import { LogGate } from "./log-policy";
 import { detectTrailingRepetition, stripTrailingRepetition } from "./repetition";
-import { estimateTaskScale, scaleLimits, type EvidencePolicy } from "./task-scale";
+import { estimateTaskScale, requiresEvidence, scaleLimits, type EvidencePolicy, type TaskScale } from "./task-scale";
+import { classifyAcceptanceMode, lightAcceptVerdict, splitAcceptanceMust } from "./light-accept";
+import { humanizeStep } from "./step-humanize";
 import {
   createStagePlan,
   finalizeStagePlan,
@@ -71,8 +76,9 @@ import {
   tryCompleteStage,
 } from "./stage-plan";
 import { findDuplicateAssignment } from "./assignment-guard";
-import { compileLynnPrompt } from "./prompt-compiler";
-import { resolveRole, mixedRoleRejection, roleGateNote, roleSpec, MEMBER_ROLE_IDS } from "./role-registry";
+import { compileLynnPrompt, estimateTokens } from "./prompt-compiler";
+import { listPluginFiles, readPluginFile } from "./plugin-files";
+import { resolveRole, mixedRoleRejection, roleGateNote, roleSpec, roleName, MEMBER_ROLE_IDS } from "./role-registry";
 import { MemberPool, lessonsFromOutcome, type Lesson } from "./member-pool";
 import { gateMemberCompile } from "./member-compile";
 import { errorCopy, shouldMergeError, ERROR_MERGE_WINDOW_MS, type ErrorAction } from "./error-copy";
@@ -81,6 +87,7 @@ import { readDocxText } from "./docx-read";
 // 不改任何模型输出（0.1 的展示层改写已删除）
 import { humanizerStatus, loadHumanizer, setHumanizerEnabled, writingRulesSection } from "./humanizer";
 import { avatarById, avatarFor, isAvatarId } from "../shared/avatars";
+import { defaultVoiceFor, normalizeVoice, VOICE_MAX_CHARS, VOICE_PRESETS } from "../shared/member-voice";
 import {
   buildInjection,
   discoverSkills,
@@ -266,6 +273,8 @@ interface RuntimeHost {
   isRunning(): boolean;
   isBusy(): boolean;
   readonly sessionId: string | undefined;
+  /** 本 host 绑定的 PI 会话目录（判"能否复用"用：路径不等必重建，tether 式精确匹配） */
+  readonly sessionDir: string | undefined;
   start(): Promise<void>;
   stop(): Promise<void>;
   prompt(text: string): Promise<{ disposition?: string }>;
@@ -285,9 +294,6 @@ interface RuntimeHost {
  * 渲染层契约（contract.ts）不感知以上差别。
  */
 
-/** system prompt 组装（M1-17）：固定头 + persona（可编辑）+ 安全尾段强制后置 */
-// 原 SYSTEM_PROMPT 已拆入 persona.ts 的 PROMPT_HEAD / PROMPT_TAIL / DEFAULT_PERSONA
-
 // ---------- 我方工具定义（与 RPC worker / 直连共用一份语义） ----------
 
 const TEAM_HINT = "团队 id，可省略（系统自动绑定/新建）";
@@ -297,6 +303,41 @@ const TEAM_HINT = "团队 id，可省略（系统自动绑定/新建）";
  * 复盘+半截路径，直接 slice(40) 会变成主区大标题里的乱码。这里去掉段落标记/路径/URL，
  * 超长用省略号而不是硬砍，保留全文在 title 属性里回查。
  */
+/**
+ * 卡点指纹（2026-11-20 P2）：把"同一堵墙"归一成稳定文本。
+ * 去掉行号/ID/数字/路径差异，避免"同一失败点换个说法"逃过连续两次的判断。
+ * source 分开：成员报受阻 与 风铃打回 是两条流，不能把同一轮的两笔记录凑成"两次"。
+ */
+export function blockerFingerprint(text: string, source: "report" | "reject" = "report"): string {
+  const norm = String(text ?? "")
+    .replace(/【[^】]*】/g, " ")
+    .replace(/[A-Za-z]:\\[^\s"']+/g, "<path>")
+    .replace(/\b[0-9a-f]{6,}\b/gi, "<id>")
+    .replace(/\d+/g, "N")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 240);
+  return `${source}:${norm}`;
+}
+
+/**
+ * 目录的栈标记（2026-11-22）：probe_path 用，帮她一眼认出"这是什么项目"。
+ * 只认一眼可见的文件名，不读内容、不递归——判断"该派几张单"够用了。
+ */
+export function detectStack(names: readonly string[]): string[] {
+  const has = (n: string) => names.some((x) => x.toLowerCase() === n.toLowerCase());
+  const out: string[] = [];
+  if (has("Cargo.toml")) out.push("cargo");
+  if (has("package.json")) out.push(has("pnpm-workspace.yaml") ? "pnpm-workspace" : "node");
+  if (has("pyproject.toml") || has("requirements.txt")) out.push("python");
+  if (has("go.mod")) out.push("go");
+  if (has("pom.xml") || has("build.gradle") || has("build.gradle.kts")) out.push("jvm");
+  if (has("src-tauri") || has("tauri.conf.json")) out.push("tauri");
+  if (has("CMakeLists.txt")) out.push("cmake");
+  if (has("Dockerfile") || has("docker-compose.yml")) out.push("docker");
+  return out;
+}
+
 export function cleanTaskTitle(raw: string, fallback: string): string {
   const s = (raw ?? "")
     .replace(/^【[^】]*】\s*/, "")
@@ -312,12 +353,6 @@ export function cleanTaskTitle(raw: string, fallback: string): string {
   const base = s || fallback;
   return base.length > 36 ? `${base.slice(0, 36)}…` : base;
 }
-
-/**
- * 流式 delta 的发送去抖已统一到契约常量 `DELTA_FRAME_MIN_GAP_MS`（2026-11-19 修 消息#11）：
- * 此前这里有个本地 16ms 常量，与 RPC 路径的 80ms、前端的 80ms 三处不一致——
- * 直连路径推得比前端能显示的快 5 倍，多出来的帧全被前端丢掉，纯浪费主进程 CPU。
- */
 
 /**
  * 默认同时最多几个成员在跑：三个任务并行是常态（ABC 各一个团队），
@@ -383,7 +418,7 @@ const TOOL_JSON: ToolSchema[] = [
       name: "create_member",
       description:
         // 2026-11-17 精简（P2-1b）：工具描述每轮都要发送，三句重复的"别多招"合并成一句，约束一条不减。
-        `招募团队成员（书面岗位）。${MEMBER_PROFILE_RULES}\n一个人做得完就只招 1 人（每人都在烧预算与时限）；一条任务线一支团队——不把人招进上一条任务的团队，沿用旧班底要显式传 teamId；超 6 人需 justification。团队不存在会自动新建。`,
+        `招募团队成员（书面岗位）。${MEMBER_PROFILE_RULES}\n一个人做得完就只招 1 人（每人都在烧预算与时限）；一条任务线一支团队——不把人招进上一条任务的团队，沿用旧班底要显式传 teamId；**第 3 人起**须在 justification 写明各人分工（6 人封顶）。团队不存在会自动新建。`,
       parameters: {
         type: "object",
         required: ["name", "role", "goal", "tools"],
@@ -395,10 +430,11 @@ const TOOL_JSON: ToolSchema[] = [
           roleId: {
             type: "string",
             enum: [...MEMBER_ROLE_IDS],
+            // 单一来源：从 ROLE_REGISTRY 派生（加角色不用改这里，避免枚举与说明漂移）
             description:
-              "主角色（注册表 id）：implementer 开发 / reviewer-quality 质量评审 / reviewer-spec 规格评审 / " +
-              "debugger 排查 / tester 测试 / researcher 调研 / writer 文档 / analyst 表格 / presenter 演示 / " +
-              "visual-judge 视觉验收 / ops 运维。只选一个；不确定就 implementer 或 researcher。不要写「全栈兼文档」这类混合岗位",
+              "主角色（注册表 id）：" +
+              MEMBER_ROLE_IDS.map((id) => id + " " + roleName(id)).join(" / ") +
+              "。只选一个；不确定就 implementer 或 researcher。不要写「全栈兼文档」这类混合岗位",
           },
           role: { type: "string", description: "岗位名（人类可读，如「代码审查员」）；一个成员一个主角色，别写复合岗位" },
           goal: { type: "string", description: "这个岗位长期对哪类结果负责（不写本次要看哪个目录/文件、要算哪个数字）" },
@@ -415,12 +451,20 @@ const TOOL_JSON: ToolSchema[] = [
           deliverable: { type: "string" },
           acceptance: { type: "array", items: { type: "string" } },
           avatarId: { type: "string", description: "头像库 id（a01…a12，可省略：系统按名字自动挑一张本队没用过的）" },
+          voice: {
+            type: "string",
+            description:
+              "说话的样子（≤40 字，一句）：由你按岗位定，不填就按岗位给默认（验收/审查→直接，文档→温和，勘察→干练，其余→干练）。" +
+              "写「怎么说话」不写「什么人」：一句一个可观察习惯，写清他不肯做什么（不铺垫/不客套/不解释常识）；" +
+              "不要「专业、热情、乐于助人」这种废话，不许自称 AI、堆表情。参考种子：" +
+              VOICE_PRESETS.slice(0, 6).map((v) => `${v.label}=${v.line}`).join("；"),
+          },
           acceptor: {
             type: "boolean",
             description:
-              "是否设为常驻验收员岗位（2026-11-15）：true = 只做验收、不参与执行。验收会下沉给这名成员，风铃据此不必逐一读所有执行成员的全文汇报，只等它那张紧凑的【验收结论】。验收员实际工具面会被收窄到 read_file / list_dir / submit_report，这里填的 tools 仅作档案记录。",
+              "是否设为常驻验收员岗位（2026-11-15）：true = 只做验收、不参与执行。验收会下沉给这名成员，风铃据此不必逐一读所有执行成员的全文汇报，只等它那张紧凑的【验收结论】。验收员实际工具面会被收窄到 read_file / list_dir / grep / read_symbol / submit_report（只读，不写不跑命令），这里填的 tools 仅作档案记录。",
           },
-          justification: { type: "string", description: "超过 6 人编制时必填" },
+          justification: { type: "string", description: "第 3 人起必填：写明各人分工（前 2 人免填，6 人封顶）" },
         },
       },
     },
@@ -482,12 +526,26 @@ const TOOL_JSON: ToolSchema[] = [
             type: "string",
             description: "读写工作目录（须已存在）；缺省 = 会话项目目录。用户在契约卡上批准",
           },
+          workspaceMode: {
+            type: "string",
+            enum: ["rw", "ro"],
+            description:
+              "ro = 只读审计：workspace 指向的被审计目录降级为**只读**，成员只能读它，写只能写进任务卷宗。" +
+              "纯审计/评估/代码审查用这个，别把项目写权限交出去；缺省 rw。",
+          },
           readRoots: {
             type: "array",
             items: { type: "string" },
             description: "需**只读**访问的目录（须已存在）：材料在工作区外时填，用户批准后生效，你不能自行扩权",
           },
           maxTurns: { type: "number", description: "轮次上限（1–40）；缺省用岗位档案上限。量大就给足" },
+          scale: {
+            type: "string",
+            enum: ["small", "medium", "large"],
+            description:
+              "任务规模（覆盖自动判定）：决定轮次/预算/是否另起验收员。关键词判不准时手填——" +
+              "小=8 轮 120K、中=12 轮 200K、大=18 轮 300K。审计/评估/跨模块这类活别让它落 small。",
+          },
           template: {
             type: "string",
             description: "复用哪套编制模板（省略则按任务标题匹配；没有再新建空队，不会失败）",
@@ -602,12 +660,16 @@ const TOOL_JSON: ToolSchema[] = [
     function: {
       name: "probe_path",
       description:
-        "【派单前探路】只读检查一个路径能否被成员访问、多大、是否敏感目录被拒——派单前先探一次，别等成员跑起来连撞三次拒绝才发现授权覆盖不到。返回：是否可授权为只读根、是否目录、条目数/大小、拒的原因。不是万能：盘符根/系统目录/用户根一律拒（那是边界），探了就知道。",
+        "【派单前探路】只读检查一个路径能否被成员访问、多大、是否敏感目录被拒——派单前先探一次，别等成员跑起来连撞三次拒绝才发现授权覆盖不到。返回：是否可授权为只读根、是否目录、条目数/大小、拒的原因；目录还会列出**一层**条目名与栈标记（package.json/Cargo.toml…），够你判断「这是什么项目、该派几张单」。不是万能：盘符根/系统目录/用户根一律拒（那是边界），探了就知道。",
       parameters: {
         type: "object",
         required: ["path"],
         properties: {
           path: { type: "string", description: "要探的绝对路径（目录或文件）" },
+          list: {
+            type: "boolean",
+            description: "目录是否返回条目名（默认 true；只看大小/条目数就传 false）",
+          },
         },
       },
     },
@@ -617,7 +679,7 @@ const TOOL_JSON: ToolSchema[] = [
     function: {
       name: "review_result",
       description:
-        "登记成员节点回报。证据可选：普通任务不强制登记；关键任务（审计/对账/安全/可复跑）会在进审查时要求证据。",
+        "登记成员节点回报。证据可选：普通任务不强制登记；关键任务（审计/对账/安全/可复跑）会在进审查时要求证据。回报状态按【完成/有保留/受阻/缺上下文】读；受阻不等于产品失败，先判是 BLOCKED_HARNESS 还是 BLOCKED_ENV，再决定换方法/补能力/问用户，禁止直接打回重做。",
       parameters: {
         type: "object",
         required: ["taskId", "member", "text"],
@@ -635,7 +697,8 @@ const TOOL_JSON: ToolSchema[] = [
     type: "function",
     function: {
       name: "accept_or_reject",
-      description: "验收或打回。打回必须写 what/expect/deadline；连续 3 轮打回将强制升级问用户。",
+      description:
+        "验收或打回。accept 仅当验收点逐条有证据；打回必须写 what/expect/deadline，并把未过项填进 failedChecks，只让成员重做这几条。连续 3 轮打回强制升级问用户。成员报 BLOCKED_HARNESS/BLOCKED_ENV（自动化/环境够不着）时不要打回重做——留单并让用户拍板。",
       parameters: {
         type: "object",
         required: ["taskId", "member", "verdict"],
@@ -823,7 +886,7 @@ const TOOL_JSON: ToolSchema[] = [
     function: {
       name: "set_plugin_enabled",
       description:
-        "启用或停用**已安装**的插件。停用永远允许（只会减少能力）；启用 L1 会让它的代码重新加载，要确认这个插件是可信的。",
+        "启用或停用**已安装**的插件。停用永远允许；第三方 L1/L2 启用须用户拍板（呈确认卡，批准前不加载）。",
       parameters: {
         type: "object",
         required: ["id", "enabled"],
@@ -903,35 +966,35 @@ export const AGENT_TOOL_NAMES: readonly string[] = TOOL_JSON.map((t) => t.functi
 /**
  * 发给模型的紧凑工具面（2026-11-11）。
  * 完整定义仍保留在 TOOL_JSON 里供文档/测试/执行使用；这里只把「重复的规则说明、冗长的参数描述」
- * 去掉——规则已在 system prompt 里，模型不需要在 15 个工具里各读一遍。
+ * 去掉——规则已在 system prompt 里，模型不需要在每个工具里各读一遍。
  * 关键参数（brief/tools/readRoots/workspace/deadline/evidence/acceptance/spec/entry）保留说明，
  * 避免压过头让模型不会派单。
  */
 const COMPACT_TOOL_DESC: Record<string, string> = {
   create_team: "建团队，只需给任务主题名；ID 系统生成。",
-  create_member: "招募 1 名成员（岗位档案）：只写能力域/做事风格/稳定边界/通用产出，禁写本次路径、文件名、阶段、数字、截止与验收；具体任务进简报。名字用通用岗位名，不带任务词或编号。",
-  assign_task: "派单。简报四段自足；按规模自动配轮次/预算；证据默认可选，关键任务才强制。",
-  check_progress: "查工单/团队进度与状态。",
-  probe_path: "派单前探路：只读查路径能否授权、多大、为何被拒——别等成员撞墙才发现授权覆盖不到。",
+  create_member: "招募 1 名成员（岗位档案）：只写能力域/风格/稳定边界/通用产出，禁写本次路径、文件名、阶段、数字、截止与验收；具体任务进简报。",
+  assign_task: "派单。简报四段自足；按规模配轮次/预算；关键任务才强制证据；只读审计传 workspaceMode=ro。",
+  check_progress: "查工单进度与状态。",
+  probe_path: "派单前探路：查路径能否授权、多大、为何被拒；目录回一层条目名与栈标记。",
   nudge_member: "给在跑的成员补一句指示。",
-  reply_member: "回答/纠正成员在群里的提问或错误（下一轮生效）。",
-  stop_task: "停单后由你决定：同单重做（dismiss=false）或自行关单（dismiss=true），别问用户。",
+  reply_member: "回答/纠正成员在群里的提问或错误。",
+  stop_task: "停单：同单重做（dismiss=false）或关单（dismiss=true），别问用户。",
   check_roster: "查编制与成员状态。",
-  read_artifact: "读产物正文（docx/md/txt）：验收前看内容，别只看文件在不在。",
+  read_artifact: "读产物正文：验收前看内容，别只看文件在不在。",
   review_result: "登记成员回报（证据可空；关键任务缺证据会被拦在审查外）。",
   // 2026-11-17 P2-1b：这条原先写成「处理待审契约（approve 开工 / reject 取消）」——
   // 把契约审批和验收打回混成了两个动作，模型会拿它去处理"待拍板契约"。事实是：
   // 验收/打回走这里，契约审批走 accept_or_reject 之外的表单卡（用户点，模型不调）。
-  accept_or_reject: "验收/打回成员交付；打回必须写 what/expect/deadline，连续 3 次打回强制升级问用户。",
-  report_to_user: "向用户汇报结论、证据、未完成项与待拍板项。",
+  accept_or_reject: "验收/打回成员交付；打回写 what/expect/deadline，连打回 3 次升级问用户。",
+  report_to_user: "向用户汇报：结论、证据、未完成项、待拍板项。",
   ask_user: "目标/标准/材料/工作区有缺口时问用户；不猜。",
   dissolve_team: "解散团队（编制与历史仍在，成员不再可用）。",
   save_memory: "把长期事实写进记忆。",
   // 下面三条 2026-11-17 补齐（P2-1b）：此前这三个工具没有紧凑描述，原版长文案
   // 每轮都要发（set_group_notice 153 / forget_memory 145 / read_memory 125 tokens），
   // 加起来比 assign_task 还贵。规则一条没删，只把"为什么"挪回 system prompt。
-  set_group_notice: "写本群公告：整体目标 / 谁管哪段 / 接缝 / 共享写入点归谁。派活前先写一版。",
-  read_memory: "列出记忆条目（序号+时间+摘要）：删之前先读，确认要删哪一条。",
+  set_group_notice: "写本群公告：目标 / 谁管哪段 / 接缝 / 共享写入点归谁。派活前先写一版。",
+  read_memory: "列出记忆条目（序号+时间+摘要）：删前先读，确认删哪条。",
   forget_memory: "按关键词删一条记忆（多条会拒绝并给候选）。记忆归你管，别派成员去删文件。",
   create_plugin_draft: "把稳定流程写成插件草稿（不会自动启用）。",
   ship_plugin: "仅启用通过准入的 L0 技能草稿；L1/L2 必须由用户启用。",
@@ -943,7 +1006,7 @@ const COMPACT_TOOL_DESC: Record<string, string> = {
    * 的既定目标是省 token。低频工具没必要每轮带一整段解释。
    */
   list_plugins: "列出已装插件：id / 档位 / 是否启用 / 提供了哪些工具（含加载错误）。",
-  set_plugin_enabled: "启用或停用已装插件。停用永远安全；启用 L1 会重新加载它的代码，先确认可信。",
+  set_plugin_enabled: "启用或停用已装插件。停用永远安全；第三方 L1/L2 须用户批准后才启用。",
   uninstall_plugin: "卸载插件，文件移到 plugins-trash/（可手工恢复），不是永久删除。",
   list_plugin_versions: "列某插件的历史版本（新的在前）：改之前先看有没有旧版可直接回滚。",
   rollback_plugin: "回滚到某个历史版本；当前版会先归档，回滚本身也能再回滚。",
@@ -1008,8 +1071,6 @@ const COMPACT_TOOL_JSON: ToolSchema[] = TOOL_JSON.map((t) => {
   };
 });
 
-type DecisionEntry = Decision;
-
 /** 待确认的任务契约（只存一次派单所需的最小上下文） */
 interface PendingPlan {
   decisionId?: string;
@@ -1025,6 +1086,8 @@ interface PendingPlan {
   workspace?: string;
   /** 派单时申请、用户点开始才生效的只读授权目录 */
   readRoots?: string[];
+  /** 只读审计（ro）：被审计目录只读，写只能进任务卷宗 */
+  workspaceMode?: "rw" | "ro";
   /** 轮次上限覆盖（1–40） */
   maxTurns?: number;
   /** 证据策略：required 才强制；缺省按简报自动判定（2026-11-11 放宽） */
@@ -1045,6 +1108,8 @@ interface PendingPlan {
 
 /** 排队中的输入 */
 interface QueuedInput extends QueueItem {
+  /** 这条排队属于哪个群：A 群在跑时 B 群打的字必须留在 B 群（2026-11-20） */
+  threadId: string;
   mode: "queue" | "steer";
   attachments?: TurnAttachments;
   /** 群内 @（排队的这条消息点了谁） */
@@ -1166,13 +1231,15 @@ export class Kernel {
   private taskStore: TaskStore;
   private taskCase: TaskCase;
   private contextStore: ContextStore;
+  /** 线程文件损坏恢复通知（P0-#1）：loadState 可能在 feed 装载前触发，先记下、装载后再落卡 */
+  private threadRecoveryNotices: { id: string; recovered: boolean }[] = [];
   private pluginHost: PluginHost;
   private pluginSet: PluginSetStore;
   private tools: ManagementTools;
   private permission: PermissionMode = "auto";
   private feed: FeedCard[] = [];
   private history: ChatMessage[] = [];
-  private decisions: DecisionEntry[] = [];
+  private decisions: Decision[] = [];
   private tokensUsed = 0;
   private cardSeq = 0;
   private busy = false;
@@ -1187,7 +1254,7 @@ export class Kernel {
    *
    * ## 怎么解决
    * 轮次一开始就把"当前视图"的引用快照进 `activeTurn`；轮次内部的所有读写
-   * 走 `curFeed()/curHistory()/curLive()/nextCardId()` 访问器——有 activeTurn
+   * 走 `curFeed()/curHistory()/curLive()/nextSeqIn()` 访问器——有 activeTurn
    * 时读它的，否则读 this 的。切群只改 this.*（用户看到的视图），
    * 在跑轮次仍写自己快照里的那份，互不干扰。收轮时把快照写回它所属的 thread。
    *
@@ -1271,6 +1338,21 @@ export class Kernel {
    * 既不污染 Pi 的单轮增量计算，也不在看板里漏掉这部分真实开销。
    */
   private patrolUsage = { in: 0, out: 0, read: 0, write: 0 };
+  /**
+   * 自主 turn 预算（P0-A，2026-11-22 复盘 task-mwqheotm-5）：
+   * 一次小任务里风铃为"自动巡检/自主跟进"起了 29 轮模型，token 是干活的 2.5 倍。
+   * 这里给"非用户请求触发的自主 turn"设一个按规模的硬上限（taskId → 已用），
+   * 用完就不再自动叫醒，只等用户或真事件。用户发消息触发的 turn 不计入。
+   */
+  private autoTurnBudget = new Map<string, number>();
+  /**
+   * 全局进度板（P1-D，2026-11-22）：每张单的最新推进式进度（已完成/下一步/预计/困难）。
+   * 纯代码聚合、0 token——风铃要看"谁干到哪、谁卡住"读这一张，而不是逐个追问。
+   */
+  private globalPulse = new Map<
+    string,
+    { member: string; done?: string; next?: string; eta?: string; blockedBy?: string; at: string }
+  >();
   /** 心跳巡检（M3-01）：定时器、节流与同批事实去重 */
   private heartbeatTimer: NodeJS.Timeout | null = null;
   /** 秒级探针（2026-11-11）：有成员在跑 1s 一次，只读内存态，零 token / 零 I/O */
@@ -1514,7 +1596,13 @@ export class Kernel {
     applyPiEnvironment(dataRoot);
     this.loadSession();
     // M1-14：线程状态优先于旧的 timeline/温层重建结果
-    this.threads = new ThreadStore(dataRoot);
+    // P0-#1：损坏恢复不再静默——log 留痕 + 落卡告知（通知在 feed 装载后统一 flush）
+    this.threads = new ThreadStore(dataRoot, {
+      onRecover: ({ id, recovered }) => {
+        this.log("thread_state_recovered", { id, recovered });
+        this.threadRecoveryNotices.push({ id, recovered });
+      },
+    });
     this.persona = new PersonaStore(dataRoot);
     this.memory = new MemoryStore(dataRoot);
     this.calendar = new CalendarStore(dataRoot);
@@ -1529,23 +1617,36 @@ export class Kernel {
     // 全新安装（还没有会话索引）给一条默认会话；索引存在但为空 = 用户把会话删光了，
     // 必须保持空场，不能重启一次就偷偷补回一条同名的「新会话」。
     const indexFile = path.join(dataRoot, "threads", "index.json");
-    const defaultRoots: RootSet = { primary: this.defaultWorkspace, extras: [] };
+    // 默认不设工作区（2026-11-20）：第一次开口就能开始，不必先选目录。
+    // 要目录时从顶栏/输入台的工作区菜单里选一个（默认工作区也在那里面）。
+    const defaultRoots: RootSet = emptyRoots();
     const current = list[0] ?? (fs.existsSync(indexFile) ? null : this.threads.create("新群", defaultRoots));
     this.currentThreadId = current?.id ?? "";
+    // 冷/温层分片迁移（P0-#2）：旧全局档案归给启动时的当前群——loadSession 本来就把它灌进这群，
+    // 归属不变，只是从今往后它只属于这群。移动而非复制，session.new 再也删不到别群档案。
+    this.migrateLegacySessionFiles();
+    this.contextStore.setThread(this.currentThreadId);
     this.ensureDefaultWorkspace();
     this.applyRoots(this.rootsForThread(current));
     this.reloadSkills();
     const st = this.currentThreadId ? this.threads.loadState(this.currentThreadId) : { feed: [], history: [] };
     if (st.feed.length || st.history.length) {
-      this.feed = [];
-      this.cardSeq = 0;
-      for (const c of st.feed) {
-        this.feed.push(c);
-        const n = Number(/^c-(\d+)$/.exec(c.id)?.[1] ?? 0);
-        if (n > this.cardSeq) this.cardSeq = n;
-      }
+      // 归一化（2026-11-22）：老盘里可能已经写进了重复 id 的卡（计数器曾经各算各的）。
+      // 读进来先修一遍，界面才不会把同一张卡渲染成两条、也不会按撞车的 seq 乱序。
+      const cleaned = normalizeFeedCards(st.feed);
+      this.feed = cleaned;
+      this.cardSeq = maxCardNum(cleaned);
       this.history = st.history;
+      if (cleaned !== st.feed) {
+        // 修过就落盘一次，别让脏数据留在磁盘上反复被读。
+        try {
+          this.persistThread();
+        } catch {
+          /* 落盘失败不影响启动 */
+        }
+      }
     }
+    this.flushThreadRecoveryNotices();
   }
 
   setEncryptors(
@@ -1576,10 +1677,11 @@ export class Kernel {
    */
   private abortTurn(): { ok: boolean; aborted: boolean } {
     this.abortRequested = true;
-    this.queue = [];
+    // 只清本群的排队：A 群按「停」不该把 B 群刚打的字一起丢掉（2026-11-20）
+    this.queue = this.queue.filter((q) => q.threadId !== this.currentThreadId);
     // 用户喊停：嘴也要立刻停，别把上一轮的结论继续念完
     this.voice?.stop();
-    this.setTurn({ pending: 0 });
+    this.setTurn({});
     // 直连路径：立即断开 fetch/SSE；Pi 路径：让 worker 自己中止。
     const directAborted = Boolean(this.chatAbort && !this.chatAbort.signal.aborted);
     this.chatAbort?.abort();
@@ -1595,7 +1697,7 @@ export class Kernel {
       this.setCurLive(null);
     }
     this.card({ kind: "system", text: aborted ? "已停止本轮（已产出的内容保留）。" : "已清空排队；当前没有可停的运行。" });
-    this.emit({ type: "done", tokens: this.usage.turnOut });
+    this.emit({ type: "done", tokens: this.usage.turnOut, threadId: this.activeTurnThreadId() || this.currentThreadId });
     return { ok: true, aborted };
   }
 
@@ -2089,9 +2191,23 @@ export class Kernel {
     if (this.activeTurn) this.activeTurn.liveCard = card;
     else this.liveCard = card;
   }
-  private nextCardId(): number {
-    if (this.activeTurn) return ++this.activeTurn.cardSeq;
-    return ++this.cardSeq;
+  /**
+   * 下一张卡的唯一序号（2026-11-22 修「同群消息重复」）。
+   *
+   * **唯一来源是目标 feed 本身**：取这份 feed 里已有的最大序号（id 与 seq 都算）+ 1。
+   * 以前 id 由两套计数器各自自增（视图的 this.cardSeq 与轮次的 activeTurn.cardSeq），
+   * 轮次收尾又不把计数写回 this.cardSeq —— 下一轮从旧值重新起算，同一个 feed 里
+   * 就会冒出多张同 id 的卡：界面 key 撞车 → 同一条消息渲染成两条；seq 也撞 → 顺序乱。
+   * 改成"现算"后，不管哪套计数器落后，新 id 都一定大于 feed 里任何一张卡，绝不重复。
+   */
+  private nextSeqIn(feed: readonly FeedCard[]): number {
+    const next = maxCardNum(feed) + 1;
+    // 计数器只是缓存/兼容：跟上 feed 的真实最大号即可（永不回退）。
+    if (feed === this.feed) this.cardSeq = Math.max(this.cardSeq, next);
+    if (this.activeTurn && feed === this.activeTurn.feed) {
+      this.activeTurn.cardSeq = Math.max(this.activeTurn.cardSeq, next);
+    }
+    return next;
   }
   private curEphemeralFrom(): number {
     return this.activeTurn ? this.activeTurn.ephemeralFrom : this.ephemeralFrom;
@@ -2099,6 +2215,83 @@ export class Kernel {
   private setCurEphemeralFrom(n: number): void {
     if (this.activeTurn) this.activeTurn.ephemeralFrom = n;
     else this.ephemeralFrom = n;
+  }
+
+  // ---------- 群维度（2026-11-20 串群修复） ----------
+
+  /** 正在跑的轮次属于哪个群（没有在跑的轮次 = 空串） */
+  private activeTurnThreadId(): string {
+    return this.activeTurn?.sessionId ?? "";
+  }
+
+  /**
+   * 当前视图这一群的排队。
+   *
+   * 排队以前是全局一条：A 群在跑时用户去 B 群打字，那条消息会排在 A 的队尾，
+   * A 收轮时被当成 A 的输入发出去——用户看到的就是「消息跑到正在执行的那个群」。
+   * 现在每条排队都认自己的群，读也按群读。
+   */
+  private viewQueue(): QueuedInput[] {
+    const tid = this.currentThreadId;
+    return this.queue.filter((q) => q.threadId === tid);
+  }
+
+  /** 某个群的排队条数 */
+  private pendingFor(threadId: string): number {
+    return this.queue.filter((q) => q.threadId === threadId).length;
+  }
+
+  /**
+   * 「当前视图这一群」的回合状态。
+   *
+   * this.turn 是**正在跑的那一轮**的状态，可能属于 A 群；用户在看 B 群时不能把
+   * A 的 busy 借给 B（否则 B 的发送键变成停止键、还以为 B 在跑）。
+   * 别群在跑时这里如实返回本群空闲，另由 snapshot.busyElsewhere 说明谁在跑。
+   */
+  private viewTurn(): TurnState {
+    const activeId = this.activeTurnThreadId();
+    const pending = this.pendingFor(this.currentThreadId);
+    if (activeId && activeId !== this.currentThreadId) {
+      return { phase: "idle", busy: false, pending, threadId: this.currentThreadId };
+    }
+    return { ...this.turn, pending, threadId: this.currentThreadId };
+  }
+
+  /** 别群正在跑（本群空闲）时是谁在跑：界面据此提示"消息会排在本群" */
+  private busyElsewhere(): { id: string; title: string } | undefined {
+    const activeId = this.activeTurnThreadId();
+    if (!activeId || activeId === this.currentThreadId) return undefined;
+    return { id: activeId, title: this.threads.get(activeId)?.title ?? "另一个群" };
+  }
+
+  /** 把本群视图的回合状态推给界面（排队增删后必调，别让输入台显示旧数字） */
+  private notifyViewTurn(): void {
+    this.notify({ type: "turn", turn: this.viewTurn(), threadId: this.currentThreadId });
+  }
+
+  /**
+   * 这个群还有没有"没收口"的活（2026-11-20）。
+   *
+   * 巡检/心跳是"她主动找事做"：群里所有单都 done/canceled、也没有成员在跑，
+   * 就不该再叫醒她。此前事实集是全局的——A 群还有单，正在看的 B 群（甚至
+   * 已经收工的群）也会每 5 分钟冒出一张「巡检」卡，用户看到的就是
+   * 「这个群明明结束了，还在巡检」。
+   */
+  private threadHasLiveWork(
+    threadId: string,
+    tasks: readonly { id: string; threadId?: string; status: string }[],
+  ): boolean {
+    if (!threadId) return false;
+    /**
+     * 只认**本群**的单，没 threadId 的老单不算任何群。
+     * 宁可让极少数老单少一次自动巡检，也不让它借题在已收工的群里冒巡检卡。
+     */
+    for (const id of this.memberRuns.keys()) {
+      const rec = this.taskStore.get(id);
+      if (!rec) continue;
+      if (rec.threadId === threadId && rec.status !== "done" && rec.status !== "canceled") return true;
+    }
+    return tasks.some((t) => t.threadId === threadId && t.status !== "done" && t.status !== "canceled");
   }
 
   /**
@@ -2129,45 +2322,68 @@ export class Kernel {
     return [...extra, ...tail];
   }
 
-  private card(c: Omit<FeedCard, "id" | "createdAt">): FeedCard {
+  /**
+   * 落一张卡。
+   *
+   * `opts.view`：强制写进**当前视图**（this.feed）。
+   * 默认写进"正在跑的那一轮"（activeTurn）——因为绝大多数 card 调用都来自回合内部。
+   * 只有用户动作产生的通知（换群、换工作区、排队操作）才该用 view，
+   * 否则 A 群在跑时用户对新群做的动作会写进 A 群（2026-11-20 串群修复）。
+   */
+  private card(c: Omit<FeedCard, "id" | "createdAt">, opts?: { view?: boolean }): FeedCard {
     /**
      * 写作规则（2026-11-15 重做）：**这里一个字都不改**。
      * 0.1 曾在展示层改写模型文本，结果是「界面看到 A、落盘与上下文是 B」，
      * 排查时对不上；而且改写需要语义判断，规则只能猜。现在约束放在生成侧
      * （写作规则进系统提示词），展示层保持与模型输出逐字一致。
      */
+    const view = opts?.view === true;
     // 同一张单反复出同一种事件（权限拦截 / 外呼审计）：聚合成一张卡计数，不再一屏刷 N 条
-    const feed = this.curFeed();
+    const feed = view ? this.feed : this.curFeed();
     if (AGGREGATED_BADGES.has(c.badge ?? "") && feed.length > 0) {
       // 聚合看的是"她那张 live 卡之前"的最后一条：live 卡永远在末尾（见下），
       // 直接取 feed 尾部会把聚合判给她的话，同一张单的拦截记录就重新一张张刷屏。
       const tailIdx = feed.length - 1;
-      const live0 = this.curLive();
+      const live0 = view ? this.liveCard : this.curLive();
       const last = live0 && feed[tailIdx] === live0 ? feed[tailIdx - 1] : feed[tailIdx];
       if (last && last.badge === c.badge && last.jobId === c.jobId) {
         return this.bumpBlocked(last, c);
       }
     }
+    const seqNo = this.nextSeqIn(feed);
     const full: FeedCard = {
       ...c,
-      id: `c-${this.nextCardId()}`,
+      id: `c-${seqNo}`,
+      // P1-E：seq 与 id 同源（单调），前端按 seq 稳定排序；搬卡只改 seq 不改物理位置。
+      seq: seqNo,
+      // 2026-11-22（串群二修）：卡自带归属群 id。展示层据此按当前群过滤，
+      // 即使快照/增量被污染，也不把别群的卡画到本群。
+      threadId: view ? this.currentThreadId : (this.activeTurnThreadId() || this.currentThreadId),
       createdAt: new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }),
     };
+    const owner = full.threadId ?? (view ? this.currentThreadId : (this.activeTurnThreadId() || this.currentThreadId));
     /**
      * 顺序纪律（2026-11-16 实机「长任务里仍穿插早期消息」）：
      * 她的实时输出卡（liveCard）一旦建在回合开头，之后所有动作卡与成员回报都排在它后面，
      * 十几分钟后她的话就被埋在中间。这里让 live 卡**永远保持在末尾**：
      * 新卡插到它前面，而不是 push 到它后面。收轮时 live 卡已在末尾，moveCardToEnd 自然幂等。
      */
-    const live = this.curLive();
+    const live = view ? this.liveCard : this.curLive();
     const at = live && live !== full && live.streaming ? feed.lastIndexOf(live) : -1;
     if (at >= 0) feed.splice(at, 0, full);
     else feed.push(full);
-    this.notify({ type: "card", card: full });
+    // 卡片事件带群 id（2026-11-20）：A 群在跑时用户在看 B 群，
+    // 这些增量绝不能被前端 upsert 进 B 的列表——那是「新群出现执行群消息」的根因。
+    this.notify({ type: "card", card: full, threadId: owner });
     // 单点播报判定：所有卡片（含 emit 转出来的 tool 卡）都从这里过白名单
     this.voice?.sayCard(full);
     this.persistThreadSoon();
     return full;
+  }
+
+  /** 写进当前视图的卡（不受"正在跑的别群轮次"影响） */
+  private cardView(c: Omit<FeedCard, "id" | "createdAt">): FeedCard {
+    return this.card(c, { view: true });
   }
 
   // ---------- 群聊：作者、@ 与本群成员（2026-11-12 群聊模式） ----------
@@ -2181,10 +2397,12 @@ export class Kernel {
     if (!name) return undefined;
     let role: string | undefined;
     let avatarId: string | undefined;
+    let voice: string | undefined;
     try {
       const p = this.teamStore.readMember(teamId, name);
       role = p?.role;
       avatarId = p?.avatarId;
+      voice = p?.voice;
     } catch {
       /* 档案读不到：只留名字，不编岗位 */
     }
@@ -2196,6 +2414,7 @@ export class Kernel {
       teamId: teamId || undefined,
       role,
       avatarId: avatarId ?? face.id,
+      voice: voice ? normalizeVoice(voice) : undefined,
     };
   }
 
@@ -2333,7 +2552,18 @@ export class Kernel {
   /** 更新一张已有卡片（流式文本 / 状态变化），并通知渲染层 upsert */
   private patchCard(card: FeedCard, patch: Partial<FeedCard>): void {
     Object.assign(card, patch);
-    this.notify({ type: "card", card, replaced: true });
+    /**
+     * 归属按"这张卡实际躺在哪个 feed 里"判（2026-11-20）：
+     * 在跑轮次的卡属于它的群，视图里的卡属于当前群。不能一律按 activeTurn 判——
+     * A 群在跑时用户对 B 群做的动作卡也在 B 的视图里。
+     */
+    const inTurn = this.activeTurn?.feed.includes(card) ?? false;
+    const owner = inTurn
+      ? this.activeTurn!.sessionId
+      : this.feed.includes(card)
+        ? this.currentThreadId
+        : (this.activeTurnThreadId() || this.currentThreadId);
+    this.notify({ type: "card", card, replaced: true, threadId: owner });
     this.persistThreadSoon();
   }
 
@@ -2346,9 +2576,12 @@ export class Kernel {
     // 会话已被删（删会话会级联清工单，后台成员回报可能随后才到）：
     // 再 saveState 会把 <threadId>.json 重新造出来，变成 index 里没有、界面永远看不见的孤儿文件。
     // 退回当前会话，至少这条信息不丢。
-    if (!threadId || threadId === this.currentThreadId || !this.threadExists(threadId)) {
-      return this.card(c);
-    }
+    if (!threadId || !this.threadExists(threadId)) return this.card(c);
+    const activeId = this.activeTurnThreadId();
+    // 写回正在跑的那一轮：走轮次快照（哪怕用户已经切去看别群）
+    if (activeId && threadId === activeId) return this.card(c);
+    // 写回当前视图：必须用 view 目标，否则会落进别群的在跑轮次（2026-11-20）
+    if (threadId === this.currentThreadId) return this.cardView(c);
     const st = this.threads.loadState(threadId);
     // 跨会话同样聚合：别让某一栏被同一种事件刷成几十行
     if (AGGREGATED_BADGES.has(c.badge ?? "") && st.feed.length > 0) {
@@ -2363,11 +2596,13 @@ export class Kernel {
         return last;
       }
     }
-    const seq =
-      st.feed.reduce((n, x) => Math.max(n, Number(/^c-(\d+)$/.exec(x.id)?.[1] ?? 0)), 0) + 1;
+    const seq = maxCardNum(st.feed) + 1;
     const full: FeedCard = {
       ...c,
       id: `c-${seq}`,
+      // 归属群（2026-11-22）：跨群写回的卡也要带 threadId，读回本群时才能正确过滤。
+      threadId,
+      seq,
       createdAt: new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }),
     };
     st.feed.push(full);
@@ -2385,7 +2620,8 @@ export class Kernel {
 
   /** 同一张卡在别的会话里的状态更新（成员开工卡 → 回报/未完成） */
   private patchCardTo(threadId: string, card: FeedCard, patch: Partial<FeedCard>): void {
-    if (!threadId || threadId === this.currentThreadId || !this.threadExists(threadId)) {
+    const activeId = this.activeTurnThreadId();
+    if (!threadId || !this.threadExists(threadId) || threadId === this.currentThreadId || threadId === activeId) {
       this.patchCard(card, patch);
       return;
     }
@@ -2442,10 +2678,29 @@ export class Kernel {
       // 本地先把它浮到最后一张非 live 卡的位置，再改内容（顺序对了只发一次通知）
       if (local && mode === "append") this.floatAboveLive(hit);
       const lines = (hit.body ?? "").split("\n").filter((l) => l.trim());
-      const nextBody = mode === "meta" ? (hit.body ?? "") : [...lines, text].slice(-8).join("\n");
+      let nextBody = hit.body ?? "";
+      if (mode === "append") {
+        /**
+         * 2026-11-22 打磨：相同步骤不重复堆成 8 行一模一样的"查看目录 ×8"（实测噪音）。
+         * 与最后一行相同时，合并成 "查看目录 ×N"；否则追加，只留最近 8 行。
+         */
+        const last = lines[lines.length - 1] ?? "";
+        const m = /^(.*?) ×(\d+)$/.exec(last);
+        const lastText = m ? m[1] : last;
+        if (lastText && lastText === text) {
+          const n = m ? Number(m[2]) + 1 : 2;
+          lines[lines.length - 1] = `${text} ×${n}`;
+          nextBody = lines.slice(-8).join("\n");
+        } else {
+          nextBody = [...lines, text].slice(-8).join("\n");
+        }
+      }
       this.patchCardTo(threadId, hit, { body: nextBody, meta, createdAt: at });
       return;
     }
+    // 2026-11-22：首次创建时若没有正文（例如刚开工的 meta 占位），不建空卡——空进度卡只是噪音。
+    // 等第一个真实步骤（append 且有 text）再建；meta 更新在卡不存在时直接忽略（状态由台账显示）。
+    if (!hit && mode === "meta" && !String(text ?? "").trim()) return;
     const created = this.cardTo(threadId, {
       kind: "tool",
       badge,
@@ -2491,12 +2746,17 @@ export class Kernel {
     const l2 = feed.lastIndexOf(live);
     if (l2 >= 0) feed.splice(l2, 0, card);
     else feed.push(card);
+    // P1-E：让它与 live 同 seq（前端稳定排序时按数组序 → 贴在 live 前）。
+    // 收轮时 moveCardToEnd 会重定一次序，这里只需保证流式期间贴底不乱。
+    if (typeof live.seq === "number") card.seq = live.seq;
   }
 
   /** 回合状态迁移：所有 UI 的"谁在干什么"都只读这一个字段 */
   private setTurn(patch: Partial<TurnState>): void {
-    this.turn = { ...this.turn, ...patch, pending: this.queue.length };
-    this.notify({ type: "turn", turn: this.turn });
+    // 归属：有在跑轮次时它属于那个群（用户可能已经切去看别的群了）
+    const owner = this.activeTurnThreadId() || this.currentThreadId;
+    this.turn = { ...this.turn, ...patch, pending: this.pendingFor(owner), threadId: owner };
+    this.notify({ type: "turn", turn: this.turn, threadId: owner });
   }
 
   // ---------- 线程落盘（M1-14） ----------
@@ -3132,6 +3392,13 @@ export class Kernel {
   private persistThread(): void {
     if (!this.currentThreadId) return;
     try {
+      /**
+       * A 群在跑、用户在看 B 群时，this.usage 正被 A 的 runChat 更新。
+       * 若照抄进 B 的会话文件，B 的累计用量会被 A 的数覆盖（切回 B 就"花了 A 的钱"）。
+       * 这时只落 B 的 feed/history，用量保留 B 自己上一次落盘的值（2026-11-20）。
+       */
+      const activeElsewhere = Boolean(this.activeTurn && this.activeTurn.sessionId !== this.currentThreadId);
+      const previousUsage = activeElsewhere ? this.threads.loadState(this.currentThreadId).usage : undefined;
       this.threads.saveState(this.currentThreadId, {
         feed: this.trimFeedForPersist(this.feed),
         history: this.history
@@ -3139,14 +3406,20 @@ export class Kernel {
           .map((m) => ({ role: m.role as "user" | "assistant", content: m.content as string }))
           .slice(-200),
         // C4：会话累计用量按线程落盘，切回来读数还对得上
-        usage: {
-          sessionIn: this.usage.sessionIn,
-          sessionOut: this.usage.sessionOut,
-          cacheRead: this.usage.cacheRead,
-          cacheWrite: this.usage.cacheWrite,
-          cost: this.usage.cost,
-          tokensUsed: this.tokensUsed,
-        },
+        ...(activeElsewhere
+          ? previousUsage
+            ? { usage: previousUsage }
+            : {}
+          : {
+            usage: {
+              sessionIn: this.usage.sessionIn,
+              sessionOut: this.usage.sessionOut,
+              cacheRead: this.usage.cacheRead,
+              cacheWrite: this.usage.cacheWrite,
+              cost: this.usage.cost,
+              tokensUsed: this.tokensUsed,
+            },
+          }),
       });
       this.persistPreview();
     } catch {
@@ -3193,7 +3466,7 @@ export class Kernel {
   }
 
   /** 切线程：先存当前，再装载目标；Pi 会话目录按线程隔离 */
-  private switchThread(id: string): void {
+  private switchThread(id: string, opts?: { patrol?: boolean }): void {
     if (id === this.currentThreadId) return;
     // 老卡没有群标记：趁当前群还在，先把它们认领到这里，别跟到新群去
     this.stampDecisionScope();
@@ -3203,6 +3476,7 @@ export class Kernel {
     if (!meta) throw new Error(`会话不存在：${id}`);
     this.persistThread();
     this.currentThreadId = id;
+    this.contextStore.setThread(id); // 温层跟群走（P0-#2）：别群的摘要不该灌进这群
     this.threads.markRead(id); // 切进来 = 都看过了（群列表红点清零）
     const st = this.threads.loadState(id);
     this.feed = [];
@@ -3222,13 +3496,24 @@ export class Kernel {
       contextTokens: 0,
       contextPercent: null,
     };
-    for (const c of st.feed) {
-      this.feed.push(c);
-      const n = Number(/^c-(\d+)$/.exec(c.id)?.[1] ?? 0);
-      if (n > this.cardSeq) this.cardSeq = n;
-    }
+    // 归一化（2026-11-22）：切进一个曾写脏的群，也先修掉重复 id / 撞车 seq 再上屏。
+    this.feed = normalizeFeedCards(st.feed);
+    this.cardSeq = maxCardNum(this.feed);
     this.history = st.history;
     this.liveCard = null;
+    /**
+     * 切回**正在跑的群**（2026-11-20）：在跑轮次的 feed/history 才是权威。
+     * 这一轮还没到最后落盘，磁盘上只有旧副本；用副本会把她刚写的卡与正文"变没"。
+     * 切走再切回时把视图重新指回快照即可，轮次内部仍写同一份引用。
+     */
+    const liveTurn = this.activeTurn && this.activeTurn.sessionId === id ? this.activeTurn : null;
+    if (liveTurn) {
+      this.feed = liveTurn.feed;
+      this.history = liveTurn.history;
+      this.liveCard = liveTurn.liveCard;
+      this.cardSeq = liveTurn.cardSeq;
+      this.ephemeralFrom = liveTurn.ephemeralFrom;
+    }
     /**
      * 切群必须清 progressCards（2026-11-19 修 P0）：
      * progressCards 存的是「某个 feed 里的卡 id」。switchThread 把 this.feed 整个换掉、
@@ -3237,6 +3522,7 @@ export class Kernel {
      * 换会话就清空，让新会话从干净状态重新记。
      */
     this.progressCards.clear();
+    this.flushThreadRecoveryNotices(); // P0-#1：损坏恢复告知（feed 已装载，不会被覆盖）
     // 会话各带一套根：切回来要回到它自己的目录（不同项目的 @ 检索与 Pi cwd 不能串）。
     // 没有显式根的旧会话走默认工作区，绝不"沿用上一个会话"。
     const prevRoot = this.projectRoot;
@@ -3274,11 +3560,20 @@ export class Kernel {
     }
     this.checkpoints.discard();
     /**
-     * silent=true：这次 idle 只是"切了显示"，不是正在跑的轮次结束。
-     * IM 的 waitTurn / 账本据此忽略（2026-11-19），否则桌面切群会让飞书
-     * 轮次被误判结束、提前拿走半截正文。
+     * 2026-11-20 串群修复：有在跑的轮次时**不动** this.turn。
+     *
+     * 以前这里一律 setTurn(idle)：A 群在跑、用户点开 B 群，B 的界面被告知"空闲"，
+     * 但内核 busy 仍是 true——于是 B 里发的消息被静默排进 A 的队列，
+     * 收轮时又按当时的 currentThreadId 发出去，看起来就是"消息跑到正在执行的群"。
+     *
+     * 现在：本群视图的 busy/pending 由 viewTurn() 如实算（别群在跑 = 本群空闲，
+     * 但 snapshot.busyElsewhere 会说明谁在跑）；没有在跑轮次时才真的落 idle。
      */
-    this.setTurn({ phase: "idle", busy: false, pending: 0, taskId: undefined, startedAt: undefined, canUndo: false, changedFiles: [], silent: true });
+    if (this.activeTurn) {
+      this.notifyViewTurn();
+    } else {
+      this.setTurn({ phase: "idle", busy: false, pending: 0, taskId: undefined, startedAt: undefined, canUndo: false, changedFiles: [], silent: true });
+    }
     /**
      * 切到本群后补一次 pending 处理（2026-11-19 修 P0#1）：
      * review/question pending 可能因"属于别的群"被压着（跨群守卫）。切回来后 drain 一次，
@@ -3286,6 +3581,19 @@ export class Kernel {
      */
     this.drainReviewPending();
     this.drainQuestionPending();
+    /**
+     * 本群若有排队而内核此刻空闲（别群刚收轮 / 用户切回来）：立刻发本群那条。
+     * drainQueue 只认本群，绝不会借 A 的回合把 B 的排队发出去。
+     */
+    this.drainQueue();
+    /**
+     * 切进一个群时补一次**本群**巡检（2026-11-20）。
+     * 只由「用户点开群」触发（thread.switch 传 patrol），不能在 feed.send 的
+     * 程序化切换里触发——否则巡检轮会抢在用户这条消息前面把会话占住。
+     * 后台群不再被全局心跳叫醒；用户打开它时，如果里面有未收口的单，
+     * 就在这里立即评估一次，不用等下一个 5 分钟窗口。
+     */
+    if (opts?.patrol) this.requestHeartbeat("thread_switch");
   }
 
   /**
@@ -3296,8 +3604,9 @@ export class Kernel {
   private enterEmptySession(): void {
     this.stampDecisionScope();
     this.currentThreadId = "";
-    // 空场回到默认工作区：不让"上一条会话的目录"残留在内存里变成隐式继承
-    this.applyRoots({ primary: this.defaultWorkspace, extras: [] });
+    this.contextStore.setThread(""); // 空场：温层回落兼容路径，不残留上一群的指向
+    // 空场回到无工作区：不让"上一条会话的目录"残留在内存里变成隐式继承
+    this.applyRoots(emptyRoots());
     this.feed = [];
     this.history = [];
     this.cardSeq = 0;
@@ -3320,10 +3629,83 @@ export class Kernel {
       // 不走 switchThread：它会清空 feed，把这一轮已经生成的心跳卡/工具卡一起抹掉。
       // 这里是"给内存里已有的内容补一个归属"，不是"切到另一条会话"。
       this.currentThreadId = meta.id;
+      this.contextStore.setThread(meta.id); // 补归属的同时把温层/冷层指向新群（P0-#2）
       this.resetMemorySnapshot();
       this.persistThread();
     }
     return this.currentThreadId;
+  }
+
+  /**
+   * 插件启停的唯一执行入口（2026-11-22 架构审查 P0-#4）。
+   * 此前工具面（set_plugin_enabled）与 RPC（plugins.toggle）各抄一份 L1 reload/host 重建逻辑——
+   * 两份必然漂移，人审闸也只有放在单一 choke point 上才有意义。via 留审计线索。
+   */
+  private applyPluginEnabled(id: string, enabled: boolean, via: "agent" | "user" | "decision"): void {
+    const mf = this.pluginHost.manifestOf(id);
+    this.pluginSet.snapshot(
+      via === "agent" ? (enabled ? "enable-by-agent" : "disable-by-agent") : via === "decision" ? "enable-by-user-decision" : "toggle",
+    );
+    this.pluginHost.setEnabled(id, enabled);
+    // L1 两级语义（§4.2.3）：停用=反注册（即时、无残留）；启用=/reload（运行中排队到 settled）
+    if (mf?.manifest.tier === "L1") {
+      if (!enabled) {
+        this.l1.deactivate(id);
+      } else if (!this.pluginSet.isSafeMode()) {
+        void this.l1
+          .requestReload(id)
+          .then((msg) => this.emit({ type: "tool", badge: "工具", title: `L1 插件 · ${id}`, body: msg }));
+        void this.resetAgentHost(); // 下一轮对话重建 worker，带上新工具面
+      }
+    }
+    if (via === "agent") this.log("plugin_toggled_by_agent", { id, enabled, tier: mf?.manifest.tier });
+    else this.log("plugin_toggled", { id, enabled, tier: mf?.manifest.tier, via });
+    this.card({ kind: "system", badge: "工具", text: `${enabled ? "启用" : "停用"}了插件 ${id}（${mf?.manifest.tier ?? "未知档"}）。` });
+  }
+
+  /**
+   * 第三方 L1/L2 启用的人审闸（P0-#4）：返回非 null = 已转成决策卡，调用方**不得**自行启用。
+   *
+   * 为什么：install_plugin + set_plugin_enabled 都在风铃工具面里，模型可以派成员写一个
+   * fs:["**"] 的 L1 包再自装自启，全程无人审——「她不得给自己的产物提权」此前只在工坊一条路成立。
+   * 停用不闸（只减少能力）；L0/U 不闸（声明式数据/iframe，另有沙箱）；official 不闸
+   * （信任根修复 P0-#3 后，official 只能来自应用自己的可信安装，第三方导入一律归一 local）。
+   * 决策卡走既有 decisions/pending.json 通道：跨重启活着，用户在任务台/全景台点「准/驳」。
+   */
+  private pluginEnableGate(id: string): { text: string } | null {
+    const mf = this.pluginHost.manifestOf(id);
+    if (!mf) return null;
+    const tier = mf.manifest.tier;
+    if (!((tier === "L1" || tier === "L2") && mf.manifest.source !== "official")) return null;
+    const p = mf.manifest.permissions;
+    const detail = [
+      tier === "L1"
+        ? "L1：在隔离进程里运行插件代码（Node 权限模型约束读/写/子进程；网络守卫尽力而为）。"
+        : "L2：启动外部 MCP 进程（不在沙箱里，命令本身不受限）。",
+      p?.fs?.length ? `声明读：${p.fs.join("、")}` : "",
+      p?.fsWrite?.length ? `声明写：${p.fsWrite.join("、")}` : "",
+      p?.net?.length ? `声明出网：${p.net.join("、")}` : "",
+      "确认来源可信再批准；批准后它的工具会进风铃的工具面。",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const did = `dec-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    this.decisions.push({
+      id: did,
+      from: "插件",
+      title: `启用插件 ${id}（${tier}）？`,
+      detail,
+      kind: "plugin",
+      threadId: this.currentThreadId,
+      at: new Date().toISOString(),
+      plugin: { id },
+    });
+    this.persistPending();
+    this.emit({ type: "tool", badge: "需要你拍板", title: `启用插件 ${id}（${tier}）？`, body: detail });
+    this.log("plugin_enable_pending_user", { id, tier });
+    return {
+      text: `第三方 ${tier} 插件的启用必须用户拍板：已呈上确认卡（${did}）。批准前它不会加载、工具不会进工具面。不要重复请求，也不要绕道（改档位、改 source 都不行）。`,
+    };
   }
 
   /** 本轮写过文件就把撤销入口亮出来（M1-12） */
@@ -3496,7 +3878,7 @@ export class Kernel {
   }
 
   /** 快照只出本群的挂起卡：新建群/切群后不该看见别群的问题、契约、审批 */
-  private decisionsForCurrentThread(): DecisionEntry[] {
+  private decisionsForCurrentThread(): Decision[] {
     const id = this.currentThreadId;
     return this.decisions.filter((d) => {
       const owner = this.decisionThreadId(d);
@@ -3770,7 +4152,7 @@ export class Kernel {
 
   /** mcp.status / mcp.reload 共用：配置文件里有什么 + 实际连上没连上 */
   private mcpStatusPayload(): {
-    servers: { id: string; command: string; enabled: boolean; lazy: boolean; connected: boolean; tools: number; error?: string }[];
+    servers: { id: string; command: string; enabled: boolean; lazy: boolean; connected: boolean; tools: number; error?: string; note?: string }[];
     globalFile: string;
     projectFile: string;
     projectTrusted: boolean;
@@ -3801,6 +4183,7 @@ export class Kernel {
           connected: st?.connected ?? false,
           tools: st?.tools ?? 0,
           ...(st?.error ? { error: st.error } : {}),
+          ...(st?.note ? { note: st.note } : {}),
         };
       });
     const errors = [global.error, project.error].filter(Boolean) as string[];
@@ -3959,6 +4342,13 @@ export class Kernel {
      * 这里再落一张就是同一份回报画两遍——实机截图里两张一模一样的回报卡。
      */
     announce = true,
+    /**
+     * P0-B 稳定化（2026-11-22 打磨）：本次回报实际携带的**交付物文件**数量。
+     * 调用方（成员跑完）在 solidifyDeliverables 之前就调 registerReport，
+     * 此刻 taskStore 的 deliverables 还没落库——只用 rec.deliverables 会把产物型任务
+     * 误判成结论型、让骨架产物被轻验收直接归档。这里显式传入本次交付物数。
+     */
+    deliverableCount = 0,
   ): string {
     this.tools.reviewResult(teamId, taskId, { member, text, evidence, sessionId: sessionId ?? this.host?.sessionId });
     this.taskCase.append(taskId, { kind: "report", member, text, meta: { evidence } });
@@ -4007,15 +4397,32 @@ export class Kernel {
       });
     }
 
+    /**
+     * 2026-11-22 打磨（稳定修复，非简化）：受阻/缺上下文不是"交回结果"，不该进 in_review 等验收。
+     * 受阻回报应停在 blocked（等风铃判断补料/重派/关单）。此前无条件 transition in_review 导致
+     * 受阻单被当交付验收（实测 S2 场景）。
+     */
+    const earlyState = parseMemberReportState(text);
+    const earlyStuck = isMemberReportStateStuck(earlyState);
     let moved = false;
     try {
-      this.taskStore.transition(taskId, "in_review", { member });
-      /* 成员交的活归风铃验：她 accept 即归档，不弹给用户（用户只审风铃的最终汇报） */
-      this.taskStore.setReviewer(taskId, "lynn");
-      moved = true;
-      this.setTurn({ phase: "review", taskId });
-      this.taskCase.append(taskId, { kind: "transition", member, text: "→ in_review（待风铃验）" });
-      this.taskCase.appendSummary(taskId, `进入待风铃验收（已验证证据 ${verified} 项）`);
+      if (earlyStuck) {
+        this.taskStore.transition(taskId, "blocked", {
+          member,
+          note: earlyState === "missing" ? "成员报缺上下文" : "成员报受阻",
+          blockedReason: "member_stuck",
+        });
+        this.taskCase.append(taskId, { kind: "transition", member, text: "→ blocked（成员报受阻/缺上下文，待风铃决策）" });
+        this.taskCase.appendSummary(taskId, earlyState === "missing" ? "成员报缺上下文 → 待风铃补料/裁决" : "成员报受阻 → 待风铃决策");
+      } else {
+        this.taskStore.transition(taskId, "in_review", { member });
+        /* 成员交的活归风铃验：她 accept 即归档，不弹给用户（用户只审风铃的最终汇报） */
+        this.taskStore.setReviewer(taskId, "lynn");
+        moved = true;
+        this.setTurn({ phase: "review", taskId });
+        this.taskCase.append(taskId, { kind: "transition", member, text: "→ in_review（待风铃验）" });
+        this.taskCase.appendSummary(taskId, `进入待风铃验收（已验证证据 ${verified} 项）`);
+      }
     } catch (err) {
       // 证据不足 → 停在执行中，如实告知；状态已就位 → 忽略
       if (!(err instanceof Error) || !/不允许的迁移/.test(err.message)) {
@@ -4040,6 +4447,34 @@ export class Kernel {
       evidence.length ? evidence.slice(0, 5) : [`回报：${text.slice(0, 40)}`],
     );
 
+    // B5：受阻/缺上下文的回报不是「交回结果」，语音不能念成交付（否则用户以为做完了）
+    const reportState = parseMemberReportState(text);
+    const stuckReportState = isMemberReportStateStuck(reportState);
+    /**
+     * 卡点指纹（2026-11-20 P2）：同一失败点连续两次 → 停手。
+     * 只在成员自己标【受阻】/【缺上下文】时记；普通"完成"回报不参与。
+     */
+    if (stuckReportState) {
+      // dedupe=false：成员每次回报受阻是本轮独立失败，必须累计（重做后再受阻要能收敛停手）
+      const blocker = this.taskStore.noteBlocker(taskId, blockerFingerprint(text, "report"), undefined, false);
+      if (blocker.repeated) {
+        this.cardTo(threadId, {
+          kind: "system",
+          jobId: taskId,
+          text:
+            `同一卡点已连续 ${blocker.count} 次（${String(text).slice(0, 80)}）：按验收规则停手，不要再打回重做。` +
+            "换方法、补能力，或把选择交给用户。",
+        });
+        try {
+          this.taskStore.transition(taskId, "blocked", {
+            note: "同一卡点连续两次：已停止返工，等用户拍板",
+            blockedReason: "same_blocker",
+          });
+        } catch {
+          /* 状态不允许迁移时保留原状态，卡与记录仍然可见 */
+        }
+      }
+    }
     if (announce) {
       const jobTitle = (this.taskStore.get(taskId)?.title ?? taskId).replace(/\s+/g, " ").slice(0, 24);
       const gist = String(text ?? "")
@@ -4047,9 +4482,8 @@ export class Kernel {
         .replace(/\s+/g, " ")
         .split(/[。！？\n]/)[0]
         .slice(0, 36);
-      // B5：受阻/缺上下文的回报不是「交回结果」，语音不能念成交付（否则用户以为做完了）
-      const rState = parseMemberReportState(text);
-      const stuckReport = isMemberReportStateStuck(rState);
+      const rState = reportState;
+      const stuckReport = stuckReportState;
       this.cardTo(threadId, {
         kind: "tool",
         badge: "回报",
@@ -4079,6 +4513,12 @@ export class Kernel {
       this.requestHeartbeat("report");
       if (!notifyLynn) return;
       const reporterIsAcceptor = this.isAcceptor(teamId, member);
+      // P0-B（2026-11-22）：结论型任务先走代码轻验收——结论 + ≥1 条可信证据就自动归档，
+      // 不再叫醒风铃起一整轮模型去读正文/逐条对标准（复盘 task-mwqheotm-5 的 token 大头之一）。
+      // 产物型任务（有 deliverables）仍走原验收（必须看正文）。
+      if (!reporterIsAcceptor && this.tryLightAccept(taskId, member, text, evidence, verified, deliverableCount)) {
+        return;
+      }
       // 执行成员回报 → 交给本队验收员验收（不叫醒风铃读全文）；验收员回报 → 才叫醒风铃看结论。
       // 队里没设验收员时回落老行为：直接叫醒风铃。
       if (!reporterIsAcceptor && this.teamHasAcceptor(teamId)) {
@@ -4098,6 +4538,56 @@ export class Kernel {
     ) + stageTail;
   }
 
+  /**
+   * 自主 turn 预算（P0-A）：按规模给"非用户触发的自主 turn"设上限。
+   * 小 2 / 中 4 / 大 6（用户请求触发的 turn 不计）。返回 true 表示还有额度。
+   */
+  private consumeAutoTurnBudget(taskId: string): boolean {
+    const rec = this.taskStore.get(taskId);
+    const scale = rec?.scale ?? "medium";
+    const cap = scale === "small" ? 2 : scale === "large" ? 6 : 4;
+    const used = this.autoTurnBudget.get(taskId) ?? 0;
+    if (used >= cap) return false;
+    this.autoTurnBudget.set(taskId, used + 1);
+    return true;
+  }
+
+  /** 结论型轻验收（P0-B）：能代码判的直接归档，不起风铃模型轮。返回 true=已代码归档。 */
+  private tryLightAccept(taskId: string, member: string, text: string, evidence: string[], verified: number, deliverableCount = 0): boolean {
+    const rec = this.taskStore.get(taskId);
+    if (!rec) return false;
+    const mode = classifyAcceptanceMode({
+      mode: rec.mode === "explore" ? "explore" : "execute",
+      // 本次交付物数优先（此刻 taskStore.deliverables 可能尚未落库）；再并入已落库的
+      deliverables: deliverableCount > 0 ? [{ n: deliverableCount }] : (rec.deliverables ?? []),
+      evidence: rec.evidence ?? [],
+    });
+    // 产物型（本次交了文件）一律走原验收：必须 read_artifact 看正文，绝不被轻验收放行
+    if (mode !== "conclusion") return false;
+    const { core } = splitAcceptanceMust(rec.acceptance ?? []);
+    const verdict = lightAcceptVerdict({ report: text, evidence, mustChecks: core, verifiedCount: verified });
+    if (verdict.verdict !== "accept") return false;
+    try {
+      this.taskStore.approve(taskId, "lynn", `轻验收（结论型自动）：${verdict.reason}`);
+      this.taskStore.transition(taskId, "done", { member });
+      this.taskCase.append(taskId, { kind: "approve", member: "轻验收", text: verdict.reason });
+      this.taskCase.appendSummary(taskId, "轻验收通过（结论型）→ 已归档");
+      const tid = rec.threadId;
+      if (tid) {
+        this.cardTo(tid, {
+          kind: "system",
+          badge: "进度",
+          jobId: taskId,
+          text: `已自动验收「${String(rec.title ?? taskId).slice(0, 20)}」：${verdict.reason}。`,
+        });
+      }
+      this.log("light_accept", { taskId, member });
+      return true;
+    } catch (err) {
+      this.log("light_accept_failed", { taskId, error: String(err instanceof Error ? err.message : err).slice(0, 160) });
+      return false;
+    }
+  }
   /**
    * 成员交回报 = 闭环的关键节点：立刻叫醒风铃去验收（2026-11-12 用户实测发现）。
    * 此前只有心跳巡检（默认 5 分钟一闸）或用户主动问，风铃才知道有人交了活——闭环断了。
@@ -4181,6 +4671,20 @@ export class Kernel {
     const jobTitle = String(rec?.title ?? taskId).replace(/\s+/g, " ").slice(0, 24);
     // 1) 群时间线：一次人类式发言（不折叠、带头像）。进展类不写 speak——语音只念需要人接的事
     const needVoice = post.kind === "question" || post.kind === "risk";
+    // P1-D（2026-11-22）：update 带结构化进度 → 落一张紧凑进度卡 + 写入全局进度板。
+    // 用户要的形态是「已完成/下一步/预计/困难」，不是又一段正文；风铃读全局板即可掌控全局。
+    const prog = post.kind === "update" ? post.progress : undefined;
+    const hasProg = !!prog && (!!prog.done || !!prog.next || !!prog.eta || !!prog.blockedBy);
+    if (hasProg && prog) {
+      this.globalPulse.set(taskId, {
+        member,
+        done: prog.done,
+        next: prog.next,
+        eta: prog.eta,
+        blockedBy: prog.blockedBy,
+        at: new Date().toISOString(),
+      });
+    }
     this.cardTo(threadId, {
       kind: "tool",
       badge,
@@ -4189,6 +4693,7 @@ export class Kernel {
       body: text,
       meta: post.needAnswer ? "等你答复" : undefined,
       author: this.memberAuthor(teamId, member),
+      ...(hasProg && prog ? { progress: { done: prog.done, next: prog.next, eta: prog.eta, blockedBy: prog.blockedBy } } : {}),
       ...(needVoice
         ? {
             speak: `${member}在「${jobTitle}」里${post.kind === "question" ? "问了一句" : "报了个风险"}：${text.slice(0, 40)}`,
@@ -4403,7 +4908,7 @@ export class Kernel {
     const acceptance = task?.acceptance && task.acceptance.length ? task.acceptance : ["完成标准全部满足"];
     const brief =
       `你是本队的常驻验收员，现在验收 ${taskId}（执行成员：${workerMember}）。\n` +
-      `执行成员的回报如下：\n"""\n${workerReport.slice(0, 2000)}\n"""\n` +
+      `执行成员的回报如下：\n"""\n${workerReport.slice(0, 6000)}${workerReport.length > 6000 ? "\n…（回报过长已截断；完整内容用 check_progress 或 read_artifact 取）" : ""}\n"""\n` +
       `对照完成标准逐条核对：\n${acceptance.map((a, i) => `${i + 1}. ${a}`).join("\n")}\n` +
       `做法：用 list_dir 看工作区产物是否齐全，用 read_file 把关键交付物正文读一遍——` +
       `「文件存在 + 成员说齐全」不是验收，骨架稿 / 占位符 / 空章节只有读了正文才看得见。\n` +
@@ -4417,9 +4922,18 @@ export class Kernel {
     // 否则 dispatchMember 会撞上"已有成员在执行中"把验收误挡掉。
     setTimeout(() => {
       // 验收员在「同一张单」上跑验收：它不参与执行，只做验收；工具面收窄到只读 + 回报。
+      /**
+       * 验收员的工具面（2026-11-22 补 grep / read_symbol）：
+       * 原先只有 read_file/list_dir，要核对"第 123 行确实是这段代码"只能整篇读——
+       * 而同一段预算纪律还要求"每次最多读 2 个文件"。审计类交付的证据是「文件:行号」，
+       * 没有 grep/read_symbol 就只能靠整篇通读猜，验收成本高且容易漏。
+       * 仍然只读：不写、不跑命令。
+       */
       const res = this.dispatchMember(teamId, taskId, acc.name, brief, "", [
         "read_file",
         "list_dir",
+        "grep",
+        "read_symbol",
         "submit_report",
       ]);
       if (!res.ok) {
@@ -4449,12 +4963,13 @@ export class Kernel {
        */
       this.queue.push({
         id: `q-${++this.queueSeq}`,
+        threadId: this.currentThreadId,
         text,
         at: new Date().toISOString(),
         mode: "queue",
         opts,
       });
-      this.setTurn({});
+      this.notifyViewTurn();
       return;
     }
     this.submitTurn(text, undefined, opts);
@@ -4719,6 +5234,22 @@ export class Kernel {
     // 执行工具 = 本次分配 ∩ 内置执行工具；submit_report / post_message 是回报与发言通道，不占白名单
     const assigned = toolsArg ?? profile.tools;
     const allowed = assigned.filter((t) => (MEMBER_EXEC_TOOLS as readonly string[]).includes(t));
+    /**
+     * 功能验收岗位自动带 GUI 工具（2026-11-20）：
+     * 存量验收员档案里通常只有 run_command，没有 gui_*；让用户每单手改档案不现实。
+     * 这里只对 roleId=functional-tester 且本来就有执行工具的人补上——窗口仍要
+     * gui_windows 显式绑定，工具本身不授予“任意桌面”的能力。
+     */
+    const acceptanceRole =
+      profile.roleId === "functional-tester" || /功能测试|功能验收|验收员|黑盒/.test(profile.role);
+    if (acceptanceRole && allowed.includes("run_command")) {
+      const guiTools = ["gui_windows", "gui_screenshot", "gui_click", "gui_type", "gui_keys", "gui_wait", "gui_uia", "gui_ocr"];
+      const added = guiTools.filter((t) => !allowed.includes(t));
+      if (added.length) {
+        allowed.push(...added);
+        this.log("gui_tools_granted", { taskId, member, tools: added.join(",") });
+      }
+    }
     // 名字写错/工具已下架时，以前是静默过滤 → 成员带着缺件的工具集开工，谁都不知道少了一件。
     // 不阻断派单（少一件往往还能干），但必须留痕，便于回查"为什么它没读到文件"。
     // 2026-11-16：通道类工具不再计为"被裁掉"——它们本来就不在白名单里，记进去只会让日志骗人
@@ -4751,6 +5282,18 @@ export class Kernel {
       }
     }
     const recForWork = this.taskStore.get(taskId);
+    /**
+     * 简报里的"只读材料"段（2026-11-22）。
+     *
+     * 触发条件取的是**事实**而非参数：写区落在 tasks/<id>/ 下（产物不落用户项目）+ 本单有只读根。
+     * 这样只读审计单（workspaceMode=ro）会命中，而"工作区就是用户项目"的普通单不会——
+     * 判据不看 args，所以老单、重启后重派、契约卡批准后的路径都一致。
+     * 措辞只陈述 readRoots 本来就成立的语义（只读根不可写），不会误伤普通单。
+     */
+    const readOnlyTask =
+      !draftId &&
+      isInside(path.join(this.dataRoot, "tasks", taskId), recForWork?.workspaceRoot ?? "") &&
+      (recForWork?.readRoots?.length ?? 0) > 0;
     const workdir = draftId
       ? path.join(draftsDir(this.dataRoot), draftId)
       : recForWork?.workspace?.root ?? recForWork?.workspaceRoot ?? path.join(this.dataRoot, "tasks", taskId, "workspace");
@@ -4767,7 +5310,11 @@ export class Kernel {
     fs.mkdirSync(path.dirname(briefFile), { recursive: true });
     fs.writeFileSync(
       briefFile,
-      `# 简报包（来自风铃）\n\n- 截止：${deadline}\n- 工作区：${workdir}（可读写）\n- 本次分配工具：${allowed.join("、") || "无"}\n\n${brief}\n`,
+      `# 简报包（来自风铃）\n\n- 截止：${deadline}\n- 工作区：${workdir}（${readOnlyTask ? "可写，产物落这里" : "可读写"}）\n` +
+        (readOnlyTask
+          ? `- 只读材料：${(recForWork?.readRoots ?? []).join("、")}（**只能读，改它会被工具层直接拒**；结论里引用即可，不要试图修改）\n`
+          : "") +
+        `- 本次分配工具：${allowed.join("、") || "无"}\n\n${brief}\n`,
       "utf-8",
     );
 
@@ -4778,7 +5325,8 @@ export class Kernel {
     const steps: string[] = [];
     const startedAt = Date.now();
     const elapsedSec = () => Math.round((Date.now() - startedAt) / 1000);
-    this.appendProgress(runThreadId, taskId, member, "（等他第一步）", "刚开工");
+    // 初始只给状态，不塞"（等他第一步）"这种占位噪音——用户要的是干净进度。
+    this.appendProgress(runThreadId, taskId, member, "", "刚开工", "进度", "meta");
     let lastStepAt = Date.now();
     const pushStep = (text: string) => {
       steps.push(text);
@@ -4839,10 +5387,12 @@ export class Kernel {
       reasons: compileGate.reasons.join(" | "),
     });
     if (compileGate.promptFallback) {
+      // 2026-11-22 打磨：这是**内部降级提示**，不该把 roleId/promptFallback 这类技术词摆给用户看。
+      // 给一句人话即可（谁是成员、按通用纪律执行），技术细节留在日志里（上面已 log）。
       this.cardTo(runThreadId, {
         kind: "system",
         jobId: taskId,
-        text: `${member}（${compileGate.roleId}）这次没有岗位模板，用的是通用纪律（promptFallback）。原因：${compileGate.reasons[0] ?? "未知"}。`,
+        text: `${member} 这个岗位还没有专属模板，本次按通用纪律执行（不影响干活）。`,
       });
     }
     const run: Promise<MemberRunResult> = runMemberTask({
@@ -4867,6 +5417,9 @@ export class Kernel {
       focus: recNow?.reworkFocus?.items,
       signal: controller.signal,
       workdir,
+      // GUI 验收（2026-11-20）：窗口授权按任务落盘，成员只能操作本任务绑定的那个窗口
+      taskId,
+      dataRoot: this.dataRoot,
       // 项目名：成员要知道自己在哪个项目里干活，回报里也要说得出来
       projectName:
         recNow?.projectName ??
@@ -4992,7 +5545,21 @@ export class Kernel {
         }
         if (ev.kind === "tool") {
           this.memberToolSince.delete(taskId);
-          pushStep(ev.text);
+          // 2026-11-22 打磨：对话流只给人话进度（"读取 a.ts / 查看目录 / 运行命令"），
+          // 不把 "list_dir：."、整段命令这类技术动作原样贴进卡片（用户反馈像看日志）。
+          // 原文仍留在审计日志与卷宗（member_tool / appendProgress 之外的层不受影响）。
+          pushStep(humanizeStep(ev.text));
+        }
+        if (ev.kind === "note") {
+          /**
+           * 2026-11-22 打磨：note 是**内部运维提示**（"3 轮还没落盘""token 预算用尽""已折叠 N 条"），
+           * 不是给用户看的进展——把它们塞进对话流正文就是噪音（用户原话：不要冗长、要干净）。
+           * 唯一跟用户相关的是"收到补充指示"（这是风铃/用户的话），那种只更新状态不刷正文。
+           * 其余 note 只刷新"活着的"时间戳，不进卡片正文。
+           */
+          lastStepAt = Date.now();
+          this.memberStepAt.set(taskId, Date.now());
+          return;
         }
         if (ev.kind === "turn") {
           this.memberToolSince.delete(taskId);
@@ -5095,7 +5662,9 @@ export class Kernel {
           const evidence = result.evidence.map((e) => this.resolveMemberPath(e, workdir, rootsForEvidence));
           // announce=false：下面那张带「轮次/耗时/产物可点」的回报卡才是要露给用户的，
           // 让 registerReport 再落一张就是同一份回报画两遍（2026-11-13 实机截图）。
-          this.registerReport(teamId, taskId, member, result.report, evidence, undefined, runThreadId, result.evidence, workdir, true, false);
+          // deliverableCount=result.deliverables.length：此刻 setDeliverables 还没跑，
+          // 必须把"本次交了产物文件"显式传进去，否则产物型任务会被误判成结论型轻验收放行（2026-11-22 修）。
+          this.registerReport(teamId, taskId, member, result.report, evidence, undefined, runThreadId, result.evidence, workdir, true, false, result.deliverables.length);
           // 顾问（2026-11-14）：独立模型审一遍"这份交付会不会返工"。旁路调用，不 await、不影响验收。
           void this.consultAdvisorFor(taskId, runThreadId, result.report, [...result.deliverables, ...result.evidence]);
           // 交付物与证据分开：交付物永久固化，过程证据只登记
@@ -5440,9 +6009,10 @@ export class Kernel {
     // 4) 当前回合属于这个群：就地中断
     if (tid === this.currentThreadId) {
       this.abortRequested = true;
-      this.queue = [];
+      // 只清本群排队（2026-11-20）：终止 A 群不该丢掉 B 群刚排进去的消息
+      this.queue = this.queue.filter((q) => q.threadId !== tid);
       this.voice?.stop();
-      this.setTurn({ pending: 0 });
+      this.setTurn({});
       this.chatAbort?.abort();
       if (this.host?.isRunning()) void this.host!.abort().catch(() => undefined);
       const liveH = this.curLive();
@@ -5778,7 +6348,7 @@ export class Kernel {
   /**
    * 删会话时连带撤掉挂在它名下的工单。
    * 会话在用户心里就是"任务容器"：只删对话记录、把工单留在台账里，
-   * 结果就是「会话删了工单还在、值台动态区还在动」——两套存储两套真身，界面没法解释。
+   * 结果就是「会话删了工单还在、任务台动态区还在动」——两套存储两套真身，界面没法解释。
    */
   private purgeThreadTasks(threadId: string): { removed: number; kept: number } {
     const mine = this.taskStore.list().filter((t) => t.threadId === threadId);
@@ -6042,9 +6612,18 @@ export class Kernel {
     if (this.isThreadHalted()) return;
     // 她自己在跑（用户任务）时绝不插话——闲时再巡检，避免"巡检和正在执行的任务打架"。
     if (this.busy || this.memberRuns.size === 0) return;
+    /**
+     * 只看**本群**在跑的成员（2026-11-20）：
+     * 以前遍历全局 memberRuns，A 群的成员静默会在用户正看的 B 群起「自动巡检」，
+     * B 群即便早已收工也照样冒巡检卡。巡检必须跟着它要处理的那张单走。
+     */
+    const runIds = [...this.memberRuns.keys()].filter(
+      (id) => this.taskStore.get(id)?.threadId === this.currentThreadId,
+    );
+    if (!runIds.length) return;
     const now = Date.now();
     if (now - this.lastSupervisorAt < INSPECTION_WINDOWS.supervisorGlobalMs) return;
-    const runs = [...this.memberRuns.keys()].map((id) => {
+    const runs = runIds.map((id) => {
       const rec = this.taskStore.get(id);
       const key = `${rec?.teamId ?? ""}::${rec?.member ?? ""}`;
       return {
@@ -6072,6 +6651,12 @@ export class Kernel {
         jobId: hit.taskId,
         text: `这张单我已自动跟进 ${INSPECTION_WINDOWS.supervisorMaxPerTask} 次仍没收敛（${hit.text}），先停手，等你拍板：继续、改需求、还是取消。`,
       });
+      return;
+    }
+    // P0-A：自主 turn 预算闸——这张单的自动跟进次数用完就停手，不再起模型轮。
+    if (!this.consumeAutoTurnBudget(hit.taskId)) {
+      this.lastSupervisorAt = now;
+      this.log("auto_turn_budget_exhausted", { taskId: hit.taskId, via: "supervisor" });
       return;
     }
     this.lastSupervisorAt = now;
@@ -6130,10 +6715,23 @@ export class Kernel {
     const minutes = Math.max(1, Math.round(prefs.heartbeatMinutes || 5));
     // 定时器按分钟节流；事件触发已过唤醒闸（合并窗口/同批冷却/每小时配额），这里不再拦。
     if (trigger === "timer" && now - this.lastHeartbeatAt < minutes * 60_000) return;
+    /**
+     * 只巡检**本群**（2026-11-20）：已经收工的群不该再有任何心跳/巡检。
+     *
+     * 事实集以前是全局的：别的群还有待审/停滞单，正在看的这个群（所有单都
+     * done/canceled）也会被叫醒，并在本群落一张「巡检」卡。现在先按 threadId
+     * 过滤；本群既没有未收口的单、也没有在跑的成员、也没有没接住的 @，直接零动作。
+     */
+    const allTasks = this.taskStore.list();
+    const mentions = this.pendingMentions();
+    const liveHere = this.threadHasLiveWork(this.currentThreadId, allTasks);
+    if (!liveHere && mentions.length === 0) return;
+    // 只取本群的单：没 threadId 的老单不参与任何群的巡检（宁可少巡检，不跨群打扰）
+    const tickTasks = allTasks.filter((t) => t.threadId === this.currentThreadId);
     // 卡住老化：一张单卡住超过 30 分钟还没人处置，就把她叫回来重新判断。
     // 不走 escalateBlockedToLynn 的「每单只注入一次」——那一次若正忙就永久丢了，
     // 单子会安静地烂在台账里，界面上只剩一个"卡住"标签。放在堆积闸之前，避免卡得越多越不管。
-    const aged = this.taskStore.list().filter((t) => {
+    const aged = tickTasks.filter((t) => {
       if (t.status !== "blocked" || this.memberRuns.has(t.id)) return false;
       const since = Date.parse(t.updatedAt);
       if (!Number.isFinite(since) || now - since < INSPECTION_WINDOWS.blockedAgeMs) return false;
@@ -6154,14 +6752,14 @@ export class Kernel {
         `判断与处置由你做主，不要问用户要不要取消：方向仍成立就 assign_task 带 reworkTaskId 在原单重做；` +
         `做不了就 stop_task 带 dismiss=true 关单并如实汇报；已有回报就 review_result 验收。`;
     }
-    const tickTasks = this.taskStore.list();
     const tickById = new Map(tickTasks.map((t) => [t.id, t]));
     const facts: HeartbeatFacts = collectHeartbeatFacts({
       tasks: tickTasks,
       runningTaskIds: [...this.memberRuns.keys()],
       pendingPlanTaskIds: [...this.pendingPlans.values()].map((p) => p.taskId),
-      schedules: this.scheduler.list(),
-      pendingMentions: this.pendingMentions(),
+      // 定时任务是全局的：本群没有在办的活时，不拿它来叫醒这个群
+      schedules: liveHere ? this.scheduler.list() : [],
+      pendingMentions: mentions,
       detailOf: (id) => this.taskFactNote(id, tickById.get(id) ?? null),
     });
     /**
@@ -6264,6 +6862,27 @@ export class Kernel {
       systemTone: "patrol",
       text: `心跳巡检（${brief}）。机器事实已摆到桌面上，由风铃判断处置：停/催/捡/问/汇报。`,
     });
+    // P0-A（2026-11-22）：自主 turn 预算闸。本批涉及的每张单各记一次额度；
+    // 若全部已耗尽（小任务里很常见），本轮不再起模型——事实仍在台账，等用户或真事件再看。
+    const budgetTaskIds = [
+      ...facts.awaitingReview.map((t) => t.taskId),
+      ...facts.stalledTasks.map((t) => t.taskId),
+      ...facts.orphanTasks.map((t) => t.taskId),
+      ...aged.map((t) => t.id),
+    ];
+    const anyBudget = budgetTaskIds.length
+      ? budgetTaskIds.some((id) => {
+          const rec = this.taskStore.get(id);
+          const scale = rec?.scale ?? "medium";
+          const cap = scale === "small" ? 2 : scale === "large" ? 6 : 4;
+          return (this.autoTurnBudget.get(id) ?? 0) < cap;
+        })
+      : true;
+    if (budgetTaskIds.length && !anyBudget) {
+      this.log("auto_turn_budget_exhausted", { via: "heartbeat", count: budgetTaskIds.length });
+      return;
+    }
+    for (const id of budgetTaskIds) this.consumeAutoTurnBudget(id);
     this.heartbeatRuns += 1;
     // 走队列而非硬插：她此刻若有任务在跑，巡检轮等这轮收尾再接，不抢会话。
     // 老化（卡住久未处置）与常规事实合并成一轮，不再互相饿死（2026-11-19 T1）。
@@ -6324,14 +6943,23 @@ export class Kernel {
     if (this.isThreadHalted()) return;
     let facts: HeartbeatFacts;
     try {
-      const tasks = this.taskStore.list();
+      /**
+       * 事件驱动同样只认本群（2026-11-20）：别群成员回报/工单变化时，
+       * 不该把用户正在看的这个「已结束」群叫醒。别群的事走它自己的卡与未读，
+       * 用户切回去时由 switchThread 触发一次本群巡检。
+       */
+      const all = this.taskStore.list();
+      const mentions = this.pendingMentions();
+      const liveHere = this.threadHasLiveWork(this.currentThreadId, all);
+      if (!liveHere && mentions.length === 0) return;
+      const tasks = all.filter((t) => t.threadId === this.currentThreadId);
       const byId = new Map(tasks.map((t) => [t.id, t]));
       facts = collectHeartbeatFacts({
         tasks,
         runningTaskIds: [...this.memberRuns.keys()],
         pendingPlanTaskIds: [...this.pendingPlans.values()].map((p) => p.taskId),
-        schedules: this.scheduler.list(),
-        pendingMentions: this.pendingMentions(),
+        schedules: liveHere ? this.scheduler.list() : [],
+        pendingMentions: mentions,
         detailOf: (id) => this.taskFactNote(id, byId.get(id) ?? null),
       });
     } catch {
@@ -6457,6 +7085,12 @@ export class Kernel {
           // 正文只讲做事风格。以前写「目标：${goal}」，等于把本次任务复写进档案，
           // 实机 31 份档案全部被这样污染，跨任务复用与经验沉淀都无从谈起。
           body: MEMBER_WORK_STYLE_BODY,
+          // 语气（2026-11-20）：她自己写就用自己的；不写按岗位给默认。
+          // 默认是"种子"不是"枚举"——写进档案的永远是那一句话，用户也能在设置里改。
+          ...(() => {
+            const v = normalizeVoice(args.voice) || defaultVoiceFor(String(args.role ?? ""));
+            return v ? { voice: v } : {};
+          })(),
           ...(isAvatarId(args.avatarId) ? { avatarId: args.avatarId } : {}),
           ...(args.acceptor === true ? { acceptor: true } : {}),
         };
@@ -6616,11 +7250,31 @@ export class Kernel {
           .slice(0, 8);
         const priority = String(args.priority ?? "").trim().slice(0, 200);
         const taskMode: "execute" | "explore" = args.mode === "explore" ? "explore" : "execute";
-        const scale = estimateTaskScale(brief, acceptanceList);
+        /**
+         * 规模（2026-11-22 补显式覆盖）：关键词判定只是"弱信号"，判不准时允许她直接指定。
+         * 典型场景：审计/评估类简报里没有「多个文件/整套/端到端」这类词，会被判 small → 8 轮，
+         * 而实际要翻十几个文件。先 probe_path 看体量，再按体量填 scale。
+         */
+        const explicitScale = args.scale === "small" || args.scale === "medium" || args.scale === "large"
+          ? (args.scale as TaskScale)
+          : undefined;
+        const scale = explicitScale ?? estimateTaskScale(brief, acceptanceList);
         const scaleBudget = scaleLimits(scale);
-        // 用户要的是结果，不看证据：默认 optional；只有显式 required 才做内部核验闸。
+        /**
+         * 证据策略（2026-11-11 定，2026-11-22 补提醒）：**默认 optional**——
+         * 用户要的是结果，不该因为缺一项证据把单堵死。显式 required 才做内部核验闸。
+         *
+         * 但 task-scale 里那套「审计/对账/安全/可复跑 → 该强制证据」的判定一直没人调用，
+         * 于是"关键任务才强制"实际上变成了"永远不强制"：审计单验收时只能看成员自己怎么说。
+         * 不改默认（那是拍过的板），改成**派单时把话说到她面前**——她一次调用就能补上。
+         */
         const evPolicy: EvidencePolicy =
           args.evidencePolicy === "required" || args.evidencePolicy === "optional" ? args.evidencePolicy : "optional";
+        const evidenceHint =
+          args.evidencePolicy === undefined && requiresEvidence(brief, acceptanceList)
+            ? "\n提醒：本单简报命中审计/对账/安全/可复跑信号，建议下次带 evidencePolicy=required——" +
+              "关键任务没有已验证证据时进不了审查（accept 前会被拦）。"
+            : "";
         if (maxTurns === undefined) maxTurns = scaleBudget.maxTurns;
         // 标题：优先用模型显式给的 title/taskTitle；否则取简报里最像"任务名"的一行。
         // 2026-11-11：必须清洗——简报首行常是「上一单失败：被当成项目的 C:\Users\Ad…」，
@@ -6658,6 +7312,17 @@ export class Kernel {
         }
         let reworkRound = 0;
         if (reworkRec) {
+          /**
+           * 同一卡点连续两次 → 禁止再返工（2026-11-20 P2）。
+           * 这不是"产品不行"，是"方法/能力不够"：再换一版简报只会烧第三、第四轮。
+           */
+          const streak = this.taskStore.blockerStreak(reworkRec.id);
+          if (streak >= 2) {
+            return (
+              `${reworkRec.id} 的同一卡点已连续 ${streak} 次（${reworkRec.statusNote ?? "见工单备注"}）。` +
+              "按最小消耗与验收规则停手：不要再打回重做，也不要换一版简报再试；先换方法/补能力，或让用户拍板。"
+            );
+          }
           if (this.memberRuns.has(reworkRec.id)) {
             return `${reworkRec.id} 还有成员在跑：用 nudge_member 补话，不要重复开工，也不要新开单。`;
           }
@@ -6755,13 +7420,44 @@ export class Kernel {
         // 没有主根时落任务沙箱，绝不拿应用数据根冒充用户项目。
         // 继承链：显式目录 > 团队根 > 会话主根 > 任务沙箱
         const inheritedRoot = this.teamStore.workspaceOf(teamId) || this.projectRoot;
-        const wsFinal =
-          workspace && workspace !== "sandbox"
+        /**
+         * 只读审计（2026-11-22 workspaceMode="ro"）：
+         * 纯审计/评估类任务不该拿到项目的写权限——此前只有"可写 workspace"与"只读材料"两种落点，
+         * 用户说的「只读分析、别改代码」在系统里没有对应表达，只能靠简报写一句，成员手里仍握着写权。
+         * 实现取最小面：写区挪进任务卷宗，被审计目录挂成只读根——写边界本来就在 Toolkit 的 root 上，
+         * 不新增任何代码路径，越界由现成的 resolveWithin 直接拒。
+         */
+        const readOnlyWs = args.workspaceMode === "ro";
+        const auditTarget = readOnlyWs ? (workspace && workspace !== "sandbox" ? path.resolve(workspace) : inheritedRoot) : undefined;
+        const wsFinal = readOnlyWs
+          ? path.join(this.dataRoot, "tasks", taskId, "workspace")
+          : workspace && workspace !== "sandbox"
             ? path.resolve(workspace)
             : workspace === "sandbox" || !inheritedRoot
               ? path.join(this.dataRoot, "tasks", taskId, "workspace")
               : inheritedRoot;
+        if (readOnlyWs && auditTarget) {
+          // 被审计目录降级为只读根：成员能读、不能写，越界由工具层直接拒
+          const auditReal = (() => {
+            try {
+              return fs.realpathSync(auditTarget);
+            } catch {
+              return auditTarget;
+            }
+          })();
+          const auditForbidden =
+            forbiddenRootReason(auditTarget, this.dataRoot) ?? forbiddenRootReason(auditReal, this.dataRoot);
+          if (auditForbidden) {
+            return `workspaceMode=ro 的被审计目录不能授权只读：${auditForbidden}。换一个具体子目录再派单。`;
+          }
+          const already = (readRoots ?? []).map((r) => path.resolve(r).toLowerCase());
+          if (!already.includes(path.resolve(auditTarget).toLowerCase())) readRoots = [...(readRoots ?? []), auditTarget];
+        }
         const wsRec = this.workspaceRecordFor(taskId, wsFinal);
+        // 契约卡/简报上的落点说明（2026-11-22）：只读审计时不能还写「可读写」——那是假话
+        const wsLabel = readOnlyWs
+          ? `产物落点（可写）· 被审计目录只读${auditTarget ? `：${auditTarget}` : ""}`
+          : "工作区（可读写）";
         // 契约卡上写清项目与落点：用户点「开始」之前就知道这单动的是哪个项目、落在哪
         plan.workspaceRoot = wsFinal;
         if (this.projectRoot) plan.projectName = this.currentProject()?.name ?? defaultProjectName(this.projectRoot);
@@ -6806,8 +7502,16 @@ export class Kernel {
         // blocked→todo / in_review→in_progress 都是状态机允许的迁移（task-store LEGAL）。
         if (reworkRec) {
           try {
-            if (reworkRec.status === "blocked") this.taskStore.transition(taskId, "todo", { threadId: this.ensureThreadId() });
-            else if (reworkRec.status === "in_review") this.taskStore.transition(taskId, "in_progress", { threadId: this.ensureThreadId() });
+            /**
+             * 2026-11-22 串群根因：重做单迁移时**必须沿用原单的 threadId**，不能取
+             * this.ensureThreadId()（= 当前视图群）。实机：原单属于 ni 群，用户在 ni 发起重做、
+             * 但此刻视图已切到新群 → ensureThreadId() 返回新群 → 原单 threadId 被改成新群，
+             * 于是它在 ni 群的进度卡/任务归属与新群错乱，表现为"新群出现旧群消息"。
+             * 重做只是把同一张单状态往前推，它永远属于原单所在的那个群。
+             */
+            const reworkThreadId = reworkRec.threadId || this.ensureThreadId();
+            if (reworkRec.status === "blocked") this.taskStore.transition(taskId, "todo", { threadId: reworkThreadId });
+            else if (reworkRec.status === "in_review") this.taskStore.transition(taskId, "in_progress", { threadId: reworkThreadId });
           } catch {
             /* 状态已就位 */
           }
@@ -6898,7 +7602,7 @@ export class Kernel {
           focusNote;
         if (this.settings.getPrefs().autoStart) {
           // 自动开始跳过契约卡；授权状态并进「派单」工具卡统一出，别再刷第二张系统卡。
-          return `已按任务契约开工（设置里开启了自动开始）。${this.startAssignment(ctx)}\n任务 ID：${taskId}（系统生成；后续查进度/催办都用它，不要自己编）。${turnHint}${reworkNote}${scaleNote}`;
+          return `已按任务契约开工（设置里开启了自动开始）。${this.startAssignment(ctx)}\n任务 ID：${taskId}（系统生成；后续查进度/催办都用它，不要自己编）。${turnHint}${reworkNote}${scaleNote}${evidenceHint}`;
         }
         const decisionId = `plan-${taskId}-${Date.now().toString(36)}`;
         this.pendingPlans.set(decisionId, { ...ctx, decisionId });
@@ -6928,7 +7632,7 @@ export class Kernel {
           id: decisionId,
           from: "计划",
           title: `任务契约 · ${title}`,
-          detail: `${brief}\n\n工作区（可读写）：${wsFinal}${permNote}${methodNote}${scaleNote}`,
+          detail: `${brief}\n\n${wsLabel}：${wsFinal}${permNote}${methodNote}${scaleNote}`,
           kind: "plan",
           jobId: taskId,
           threadId: this.currentThreadId,
@@ -6945,9 +7649,9 @@ export class Kernel {
           badge: "需要你拍板",
           title: `待你确认 · ${taskId}`,
           meta: `${member} · 截止 ${deadline}`,
-          body: `${brief}\n\n验收：${plan.acceptance.join("；")}\n工作区（可读写）：${wsFinal}${permNote}${scaleNote}`,
+          body: `${brief}\n\n验收：${plan.acceptance.join("；")}\n${wsLabel}：${wsFinal}${permNote}${scaleNote}`,
         });
-        return `任务契约已呈给用户，等你确认后才开工。不要重复派单，也不要自己模拟成员执行。任务 ID：${taskId}（系统生成；后续查进度/催办都用它，不要自己编）。${turnHint}${reworkNote}${scaleNote}`;
+        return `任务契约已呈给用户，等你确认后才开工。不要重复派单，也不要自己模拟成员执行。任务 ID：${taskId}（系统生成；后续查进度/催办都用它，不要自己编）。${turnHint}${reworkNote}${scaleNote}${evidenceHint}`;
       }
       case "check_progress": {
         const taskId = String(args.taskId);
@@ -7075,10 +7779,40 @@ export class Kernel {
           exists: true,
           isDirectory: st.isDirectory(),
         };
+        /**
+         * 浅层看一眼（2026-11-22）：只给条目数不够用。
+         *
+         * 实机：拿到一个陌生仓库，"里面有没有 automation 模块、是什么栈"这类问题
+         * 只能靠猜或派一整张勘察单。probe_path 本来就在她手里、本来就走同一套边界校验，
+         * 让它多回一层**名字**，比新增 list_dir/glob（会破单层指挥、每轮都付 schema 费）划算得多。
+         *
+         * 硬约束：只列 1 层、不递归、≤60 条；不可授权的目录（系统盘/数据根）只回拒因不列名。
+         */
         if (st.isDirectory()) {
           try {
-            const entries = fs.readdirSync(raw);
+            const entries = fs.readdirSync(raw, { withFileTypes: true });
             result.entryCount = entries.length;
+            if (forbidden || args.list === false) {
+              // 边界目录只给数字，不泄露内容清单；显式 list:false 同理
+            } else {
+              const MAX_ENTRIES = 60;
+              const sorted = [...entries].sort((a, b) => a.name.localeCompare(b.name));
+              const shown = sorted.slice(0, MAX_ENTRIES);
+              result.entries = shown.map((e) => (e.isDirectory() ? e.name + "/" : e.name));
+              if (entries.length > MAX_ENTRIES) result.entriesTruncated = entries.length - MAX_ENTRIES;
+              const stack = detectStack(entries.map((e) => e.name));
+              if (stack.length) result.stack = stack;
+              // 只数一层子目录的条目数：帮她判断"这是个空壳还是真有东西"，不递归扫盘
+              const childCounts: Record<string, number> = {};
+              for (const e of shown.filter((x) => x.isDirectory()).slice(0, 12)) {
+                try {
+                  childCounts[e.name] = fs.readdirSync(path.join(raw, e.name)).length;
+                } catch {
+                  /* 读不进去就跳过这一项，不影响其它 */
+                }
+              }
+              if (Object.keys(childCounts).length) result.childCounts = childCounts;
+            }
           } catch {
             result.entryCount = null;
             result.readDirDenied = true;
@@ -7231,7 +7965,14 @@ export class Kernel {
         // "文件存在 + 成员说结构齐全"就把四行标题的骨架稿验收通过了（2026-11-12）。
         if (args.verdict === "accept") {
           const rec = this.taskStore.get(String(args.taskId));
-          const hasArtifacts = (rec?.deliverables?.length ?? 0) + (rec?.evidence?.length ?? 0) > 0;
+          // P0-B（2026-11-22）：只有产物型任务（有 deliverables 文件）才要求先读正文。
+          // 结论型任务（诊断/勘察/问答，交付就是回报正文）没有产物文件，强制读正文只会空转一步。
+          const acceptMode = classifyAcceptanceMode({
+            mode: rec?.mode === "explore" ? "explore" : "execute",
+            deliverables: rec?.deliverables ?? [],
+            evidence: rec?.evidence ?? [],
+          });
+          const hasArtifacts = acceptMode === "artifact";
           if (hasArtifacts && !this.artifactsInspected.has(String(args.taskId))) {
             return (
               `${args.taskId} 有产物但还没读过正文：先 read_artifact（不带 ref 读最后一件）把内容过一遍再下结论。` +
@@ -7303,6 +8044,29 @@ export class Kernel {
                 kind: "note",
                 text: `本轮只重做未过项（${failed.length} 条）：${failed.join("；")}`,
               });
+            }
+            /**
+             * 卡点指纹（2026-11-20 P2）：同一组未过判据连续两次 → 不再返工。
+             * 这里只记"风铃打回"这条流；成员报受阻会记另一条流，两者不凑数。
+             */
+            const sigText = failed.length ? failed.join("；") : rejectReasonFor.what;
+            const blocker = this.taskStore.noteBlocker(tidForStage, blockerFingerprint(sigText, "reject"));
+            if (blocker.repeated) {
+              this.cardTo(this.taskStore.get(tidForStage)?.threadId ?? this.currentThreadId, {
+                kind: "system",
+                jobId: tidForStage,
+                text:
+                  `同一卡点已连续 ${blocker.count} 次（${String(sigText).slice(0, 80)}）：停止返工。` +
+                  "先换方法/补能力，或让用户拍板；这张单已被标为 blocked。",
+              });
+              try {
+                this.taskStore.transition(tidForStage, "blocked", {
+                  note: "同一卡点连续两次：已停止返工，等用户拍板",
+                  blockedReason: "same_blocker",
+                });
+              } catch {
+                /* 状态已不可迁移：卡与记录仍然可见 */
+              }
             }
           } catch (err) {
             this.log("stage_reopen_failed", {
@@ -7646,30 +8410,17 @@ export class Kernel {
         const mf = this.pluginHost.manifestOf(id);
         if (!mf) return `没有这个插件：${id}`;
         /**
-         * 停用永远允许；启用受档位约束。
+         * 停用永远允许；启用受档位约束（P0-#4 升级）。
          *
          * 为什么停用不受限：停用只会**减少**能力，不可能提权。
-         * 启用则不同——L1 会重新在主进程/隔离进程里加载代码，那是能力扩张。
-         * Q6 的约束是"她不得给自己的产物提权"，而"启用别人装的插件"不是给自己提权，
-         * 但仍然要留痕：谁在什么时候打开了什么。
+         * 启用则不同——L1/L2 会加载代码/起外部进程，那是能力扩张。
+         * 第三方 L1/L2 的启用一律转用户决策卡（pluginEnableGate），模型批不了自己的提权。
          */
-        this.pluginSet.snapshot(enabled ? "enable-by-agent" : "disable-by-agent");
-        this.pluginHost.setEnabled(id, enabled);
-        if (mf.manifest.tier === "L1") {
-          if (!enabled) this.l1.deactivate(id);
-          else if (!this.pluginSet.isSafeMode()) {
-            void this.l1
-              .requestReload(id)
-              .then((msg) => this.emit({ type: "tool", badge: "工具", title: `L1 插件 · ${id}`, body: msg }));
-            void this.resetAgentHost();
-          }
+        if (enabled) {
+          const gate = this.pluginEnableGate(id);
+          if (gate) return gate.text;
         }
-        this.log("plugin_toggled_by_agent", { id, enabled, tier: mf.manifest.tier });
-        this.card({
-          kind: "system",
-          badge: "工具",
-          text: `${enabled ? "启用" : "停用"}了插件 ${id}（${mf.manifest.tier}）。`,
-        });
+        this.applyPluginEnabled(id, enabled, "agent");
         return `已${enabled ? "启用" : "停用"} ${id}。${enabled ? "新工具面下一轮生效。" : "它的工具已不可用。"}`;
       }
       case "uninstall_plugin": {
@@ -7740,7 +8491,7 @@ export class Kernel {
         this.pluginSet.snapshot("install-by-agent");
         this.log("plugin_installed_by_agent", { id: res.id });
         this.card({ kind: "system", badge: "工具", text: `安装了插件 ${res.id}。` });
-        return `已安装 ${res.id}（落点 ${path.relative(this.dataRoot, res.dir ?? "")}）。用 list_plugins 看一眼，需要就 set_plugin_enabled 启用。`;
+        return `已安装 ${res.id}（落点 ${path.relative(this.dataRoot, res.dir ?? "")}）。用 list_plugins 看一眼；第三方 L1/L2 的启用会先呈上用户确认，批准前不会加载。`;
       }
       case "create_plugin_draft": {
         const title = String(args.title ?? "").trim();
@@ -7783,7 +8534,7 @@ export class Kernel {
   private reportRuntimeError(message: string): void {
     const safe = redactSecrets(String(message)).slice(0, 2_000);
     this.card({ kind: "system", text: `运行时错误：${safe}` });
-    this.emit({ type: "error", message: safe });
+    this.emit({ type: "error", message: safe, threadId: this.activeTurnThreadId() || this.currentThreadId });
   }
 
   /** 起/复用运行时；模型或工具面变化时重建（子进程崩溃不影响壳） */
@@ -7794,8 +8545,31 @@ export class Kernel {
     const official = this.useOfficialRpc;
     // 带上模型 id：两条配置可能只差 Key（同端点同模型），不换 worker 就会用错凭据
     // 根指纹必须进指纹：Pi 的 cwd 只在 spawn 时传入，指纹不含根就会"界面一个目录、命令另一个目录"
-    const stamp = `${official ? "official" : "legacy"}@${this.activeModelId() ?? this.settings.getDefaultModelId() ?? "single"}@${cfg.baseUrl}@${cfg.model}@${cfg.updatedAt}@${this.l1.fingerprint()}@${this.mcp.fingerprint()}@root:${this.projectRoot}`;
-    if (this.host && this.hostStamp === stamp) return this.host;
+    /**
+     * 指纹（2026-11-22，串群根因修复）：**必须含 currentThreadId**。
+     *
+     * 以前只含模型/根/工具指纹，不含群 id。于是两个群若"模型同、项目根同、工具面同"
+     * （非常常见：同一项目下开两个群，或两边都没设工作区 root 为空），stamp 完全相等 →
+     * ensureHost 直接复用同一个 host，**PI 会话进程根本没切**，sessionDir 也没重新生效 →
+     * 新群读到旧群的 PI 会话/上下文，表现为"新群出现旧群消息"。
+     * 把它加进指纹：切群 → stamp 变 → 重建 host（Pi 按新 sessionDir 起新会话），
+     * 这才是 PI 基座"每会话一个 SessionManager"原则在 Lynn 里的正确落地。
+     */
+    const stamp = `${official ? "official" : "legacy"}@${this.activeModelId() ?? this.settings.getDefaultModelId() ?? "single"}@${cfg.baseUrl}@${cfg.model}@${cfg.updatedAt}@${this.l1.fingerprint()}@${this.mcp.fingerprint()}@root:${this.projectRoot}@thread:${this.currentThreadId}`;
+    /**
+     * 复用判据（2026-11-22 照 tether 加固）：指纹相等 **且** 会话目录精确相等才复用。
+     *
+     * tether 的 AgentHostManager 用 Map<sessionPath, host> 按会话路径精确取 host——
+     * "按路径匹配，取不到才建"，天然不可能把 A 会话的 host 复用给 B。
+     * 我们之前只比 hostStamp 字符串指纹，任何维度漏了（如群 id）就复用错。
+     * 这里补上路径精确比对作为硬闸：期望 sessionDir = 当前群 piDir；不等 = 必重建。
+     */
+    const wantSessionDir = this.currentThreadId
+      ? path.resolve(this.threads.piDir(this.currentThreadId))
+      : path.resolve(path.join(this.dataRoot, "session", "pi"));
+    const hostSessionDir = this.host?.sessionDir ? path.resolve(this.host.sessionDir) : undefined;
+    const sameSessionDir = !!hostSessionDir && hostSessionDir === wantSessionDir;
+    if (this.host && this.hostStamp === stamp && sameSessionDir) return this.host;
     await this.resetAgentHost();
     const tools: RpcToolSpec[] = this.allTools().map((t) => ({
       name: t.function.name,
@@ -7820,7 +8594,7 @@ export class Kernel {
           // 三类来源同一道门禁（§4.7）：先过权限，再执行
           const denial = await this.gateTool(name, args);
           if (denial) return denial;
-          // allowed-tools 强制（M2-10）：命中技能后只许声明子集；元工具（管理 8 件 + 定时任务等）始终放行
+          // allowed-tools 强制（M2-10）：命中技能后只许声明子集；元工具（管理型工具 + 定时任务等）始终放行
           if (this.activeSkills.length && !isToolAllowed(name, this.activeSkills, MANAGEMENT_ONLY_TOOLS)) {
             this.log("skill_tool_denied", { tool: name, allowed: this.activeSkills.flatMap((s) => s.allowedTools) });
             return `工具 ${name} 不在当前激活技能的 allowed-tools 声明里（本次允许：${this.activeSkills.flatMap((s) => s.allowedTools).join("、") || "无"}）。按技能边界收窄行动，或在回复里说明为什么需要越界（用户可放宽技能声明）。`;
@@ -7843,16 +8617,35 @@ export class Kernel {
       // 运行时错误必须进对话流：只发事件的话界面会一片空白（用户只看到自己那半句）
       onError: (message: string) => this.reportRuntimeError(message),
     };
-    const host: RuntimeHost = official
-      ? new PiRpcHost({
-        ...common,
-        entryPath: this.rpcEntryPath,
-        extensionPath: this.piExtensionPath,
-        agentDir: path.join(this.dataRoot, "kernel", "agent"),
-        personaFile: path.join(this.dataRoot, "kernel", "persona-live.md"),
-      })
-      : new AgentHost({ ...common, entryPath: this.legacyEntryPath });
-    await host.start();
+    const makeHost = (): RuntimeHost =>
+      official
+        ? new PiRpcHost({
+          ...common,
+          entryPath: this.rpcEntryPath,
+          extensionPath: this.piExtensionPath,
+          agentDir: path.join(this.dataRoot, "kernel", "agent"),
+          personaFile: path.join(this.dataRoot, "kernel", "persona-live.md"),
+        })
+        : new AgentHost({ ...common, entryPath: this.legacyEntryPath });
+    let host = makeHost();
+    try {
+      await host.start();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log("host_start_failed", { error: msg.slice(0, 300), official });
+      await host.stop().catch(() => undefined);
+      /**
+       * 冷启动失败重试一次（2026-11-20）。
+       *
+       * 实机：发第一条消息 → 「运行时超时未响应（已保留已产出内容）。本轮已切到直连模式」，
+       * 点「重启运行时」又一切正常。根因是首次 spawn Pi 子进程的握手超时（旧上限 20s），
+       * 不是模型/网络坏了。入口文件真的不存在时重试没有意义，那类错误直接上抛。
+       */
+      if (/不存在|ENOENT|no-model-config/i.test(msg)) throw err;
+      host = makeHost();
+      await host.start();
+      this.log("host_start_retry_ok", { official });
+    }
     this.createFreshSession = false;
     this.host = host;
     this.hostStamp = stamp;
@@ -7946,7 +8739,13 @@ export class Kernel {
       const kept = stripTrailingRepetition(part.value, hit);
       if (part.kind === "正文") live.text = kept;
       else live.thinking = kept;
-      this.notify({ type: "delta", text: live.text, thinking: live.thinking, cardId: live.id });
+      this.notify({
+        type: "delta",
+        text: live.text,
+        thinking: live.thinking,
+        cardId: live.id,
+        threadId: this.activeTurnThreadId() || this.currentThreadId,
+      });
       this.card({
         kind: "system",
         badge: "已拦截",
@@ -7983,6 +8782,7 @@ export class Kernel {
           text: live.text,
           thinking: live.thinking,
           cardId: live.id,
+          threadId: this.activeTurnThreadId() || this.currentThreadId,
         });
       }
     }
@@ -8005,6 +8805,7 @@ export class Kernel {
           text: live.text,
           thinking: live.thinking,
           cardId: live.id,
+          threadId: this.activeTurnThreadId() || this.currentThreadId,
         });
       }
     }
@@ -8050,11 +8851,7 @@ export class Kernel {
   // ---------- 对话主路径 ----------
 
   /**
-   * 工具执行唯一入口（RPC 回壳与直连降级共用）：
-   * 权限门禁 → L1 → 管理工具面（AGENT_TOOL_NAMES）；失败转成可读文本，不把异常抛回模型循环。
-   */
-  /**
-   * 完整工具面：管理型 8 件 + L1 插件 + L2 MCP（同一道门禁，只是来源不同）。
+   * 完整工具面：管理型（AGENT_TOOL_NAMES）+ L1 插件 + L2 MCP（同一道门禁，只是来源不同）。
    * L1/MCP 来自 Map 遍历（加载完成先后不定）——按名字排序，保证工具段前缀稳定（缓存友好）。
    */
   private allTools(): ToolSchema[] {
@@ -8067,7 +8864,8 @@ export class Kernel {
   /**
    * 巡检轮的工具面（2026-11-17 P2-1b）：**内容与顺序完全固定**，只去掉组织类工具。
    *
-   * 实测量化：全套 20 件序列化 6,781 字符 ≈ 2,211 tokens；巡检 491 次调用光是"带一套用不上的
+   * 实测量化（2026-11-20 用 npm run probe:prompt-size 重跑）：全套 27 件序列化 8,467 字符
+   * ≈ 2,697 tokens；巡检 491 次调用光是"带一套用不上的
    * 工具说明"就付了上百万 tokens。巡检回合只做三件事——看工单、看编制、必要时催/停，
    * 从不建队、不招人、不解散、不发插件、不写插件草稿、不删记忆（这几件只在用户主动说起时发生，
    * 那时候走的是普通回合）。
@@ -8111,6 +8909,103 @@ export class Kernel {
     this.systemPrompt();
     return this.lastPromptSegments.map((s) => ({ name: s.name, chars: s.chars }));
   }
+
+  /**
+   * 上下文容量（2026-11-21）：给「上下文容量」卡提供全部数据，一张卡回答
+   * 「一个任务的上下文与 token 消耗在哪里」。
+   *
+   * 纯只读：不改任何状态（systemPrompt() 自身有缓存，重复调用无副作用）。
+   *
+   * 口径：
+   *  · 窗口占用（window/percent/used）走 contextUsage(this.usage)——有上游 percent 就以它为准，
+   *    压缩后没有 percent 就如实给 null，界面显示「未知」而不是编数；
+   *  · 各类「构成」是**估算**（estimateTokens），用于"谁在吃预算"，不等于计费的输入：
+   *      system  = 系统提示词（compileLynnPrompt 各段正文）
+   *      tools   = 内置工具面（COMPACT_TOOL_JSON，本轮实际发出）
+   *      mcp     = MCP 工具面（mcp.schemas()）
+   *      skill   = 当轮激活技能注入正文（buildInjection 后的那段）
+   *      message = 历史消息（curHistory），已从首条用户消息里剥掉技能段避免重复
+   *      other   = 其余（L1 插件工具 + 估算残差），恒 ≥ 0 用来对平到 100%
+   *  · 成员的 tokens 是**本单累计吞吐**（含命中缓存的输入），与窗口占用是两回事，分开列。
+   */
+  private contextCapacity(): ContextCapacity {
+    const usage = this.usage;
+    const win = usage.contextWindow > 0 ? usage.contextWindow : 0;
+    const cu = contextUsage(usage);
+    const percent = cu.percent === null ? null : Math.round(cu.percent * 10) / 10;
+    const used = cu.tokens;
+
+    // 系统提示词：整段一次性估（段和≈整段，量级一致；systemPrompt 有缓存，重复调用无副作用）
+    const sysTextTokens = estimateTokens(this.systemPrompt() || "");
+
+    // 工具面：本轮实际发出的那套（内置 + L1 + MCP）；卡给人看，用常规全套口径
+    const builtinTools = COMPACT_TOOL_JSON;
+    const l1Tools = this.l1.toolSchemas();
+    const mcpTools = this.mcp.schemas();
+    const toolTokens = estimateTokens(JSON.stringify(builtinTools.map((t) => t.function)));
+    const mcpTokens = mcpTools.length ? estimateTokens(JSON.stringify(mcpTools.map((t: ToolSchema) => t.function))) : 0;
+    const l1Tokens = l1Tools.length ? estimateTokens(JSON.stringify(l1Tools.map((t) => t.function))) : 0;
+    const toolCount = builtinTools.length + l1Tools.length + mcpTools.length;
+
+    // 技能：当轮激活技能注入正文
+    const skillTokens = this.pendingSkillText ? estimateTokens(this.pendingSkillText) : 0;
+
+    // 消息（历史）：逐条估，首条用户消息里若含技能段先剥掉避免重复
+    let messageTokens = 0;
+    for (const m of this.curHistory()) {
+      let content = String(m.content ?? "");
+      if (skillTokens > 0 && content.includes(this.pendingSkillText)) {
+        content = content.split(this.pendingSkillText).join("");
+      }
+      messageTokens += estimateTokens(content);
+    }
+
+    // 其他：L1 插件工具 + 估算残差（保证构成之和对平到窗口占用的量级）
+    const otherTokens = l1Tokens;
+
+    // 成员消耗（本单累计，含命中缓存的输入）——按当前工单所属团队枚举
+    const members: ContextCapacity["members"] = [];
+    let memberTotal = 0;
+    const seenTeams = new Set<string>();
+    for (const rec of this.teamStore.listTeams()) {
+      if (seenTeams.has(rec.id)) continue;
+      seenTeams.add(rec.id);
+      for (const p of this.teamStore.listMembers(rec.id)) {
+        const key = `${rec.id}::${p.name}`;
+        const tokens = Math.round(this.memberUsage.get(key) ?? 0);
+        const cacheRead = Math.round(this.memberCacheRead.get(key) ?? 0);
+        // 2026-11-22：端点没报缓存时，成员累计 cacheRead 恒为 0——命中率应显示「—」而不是 0%。
+        // 判据：tokens>0 但 cacheRead==0 → 视为未上报（端点压根没给缓存字段）。
+        const cacheReported = cacheRead > 0;
+        const hitRate = tokens > 0 && cacheReported ? Math.round((cacheRead / tokens) * 1000) / 10 : null;
+        members.push({ name: p.name, teamId: rec.id, tokens, cacheRead, hitRate, cacheReported });
+        memberTotal += tokens;
+      }
+    }
+    const memberHasData = members.some((m) => m.tokens > 0);
+
+    // 风铃本会话累计吞吐（含命中缓存输入 + 输出）
+    const lynnTotal = usage.sessionIn + usage.cacheRead + usage.cacheWrite + usage.sessionOut;
+
+    return {
+      window: win,
+      percent,
+      used,
+      systemTokens: sysTextTokens,
+      toolTokens,
+      mcpTokens,
+      skillTokens,
+      messageTokens,
+      otherTokens,
+      toolCount,
+      lynnTotal,
+      members,
+      memberTotal,
+      grandTotal: lynnTotal + memberTotal,
+      memberHasData,
+    };
+  }
+
 
   /** 系统生成工单 ID：不透明、可排序，避免模型把「失败复盘」当 id 自造 */
   private nextTaskId(): string {
@@ -8242,6 +9137,10 @@ export class Kernel {
     return this.l1.has(name) ? await this.l1.execute(name, args) : this.runTool(name, args);
   }
 
+  /**
+   * 工具执行唯一入口：Pi onToolCall 与直连降级共用。
+   * 权限门禁 → allowed-tools → 壳内分发（MCP/L1/管理工具）；失败转成可读文本，不把异常抛回模型循环。
+   */
   private async executeToolCall(name: string, args: Record<string, unknown>): Promise<string> {
     // 状态行（对齐蓝本 liveStatus）：工具执行期间界面必须显示"正在做什么 + 已用时"，
     // 否则串行工具轮看起来就是卡死
@@ -8285,7 +9184,7 @@ export class Kernel {
       this.patrolUsage.out += result.completionTokens;
       this.patrolUsage.read += hit;
       this.patrolUsage.write += write;
-      this.setUsage({ turnIn: result.promptTokens, turnOut: result.completionTokens, turnHitRate });
+      this.setUsage({ turnIn: result.promptTokens, turnOut: result.completionTokens, turnHitRate, cacheFieldsReported: result.cacheFieldsReported });
       this.log("usage_patrol", {
         in: result.promptTokens,
         out: result.completionTokens,
@@ -8302,6 +9201,8 @@ export class Kernel {
         cacheRead: this.usage.cacheRead + hit,
         cacheWrite: this.usage.cacheWrite + write,
         turnHitRate,
+        // 2026-11-22：把"端点是否上报缓存字段"带到 UI——false 时命中率显示「—」而非 0%。
+        cacheFieldsReported: result.cacheFieldsReported,
         // 上下文占用 = **本轮发进模型的 prompt 总量**（含缓存读），不是"历次吞吐累加"。
         // 2026-11-19 修：原来是 contextTokens + promptTokens + completionTokens，
         // 那是"这个会话一共处理过多少 token"，多轮之后必然远超窗口，实机就出现了
@@ -8382,13 +9283,27 @@ export class Kernel {
     this.flushFinalReport();
   }
 
-  /** 把一张卡挪到 feed 末尾（顺序靠下一次权威快照生效：done/error 会触发整表重拉） */
+  /**
+   * 把一张卡挪到 feed 末尾（顺序靠下一次权威快照生效：done/error 会触发整表重拉）。
+   *
+   * 2026-11-22 修：**只改 seq，绝不再改 id**。id 是渲染层的 React key 与增量 upsert 的
+   * 身份标识；改名会让前端把"同一张卡"当成"新来的一张"，旧 id 的那条还挂在列表里 ——
+   * 这正是"群内消息两条两条、重启后又看不到重复"的另一条来源。搬卡只需要改顺序
+   * （seq），身份必须稳定。
+   */
   private moveCardToEnd(card: FeedCard): void {
     const feed = this.curFeed();
     const i = feed.indexOf(card);
     if (i < 0 || i === feed.length - 1) return;
     feed.splice(i, 1);
     feed.push(card);
+    // P1-E：搬卡=改 seq（+1 到最大），前端按 seq 排——不再依赖物理位置正确性。
+    const next = this.nextSeqIn(feed);
+    card.seq = next;
+    if (feed === this.feed) this.cardSeq = Math.max(this.cardSeq, next);
+    if (this.activeTurn && feed === this.activeTurn.feed) {
+      this.activeTurn.cardSeq = Math.max(this.activeTurn.cardSeq, next);
+    }
     this.persistThreadSoon();
     this.log("card_moved_to_end", { id: card.id, from: i, to: feed.length - 1 });
   }
@@ -8505,11 +9420,31 @@ export class Kernel {
           cacheRead: (stats.tokens.cacheRead ?? 0) + this.patrolUsage.read,
           cacheWrite: (stats.tokens.cacheWrite ?? 0) + this.patrolUsage.write,
           turnHitRate,
+          // 2026-11-22：Pi 的 stats 不带"是否上报缓存"标志。若它从未回报过任何缓存量
+          // （cacheRead/cacheWrite 都为 0），视为"未上报"——命中率显示「—」而不是 0%。
+          cacheFieldsReported: (stats.tokens.cacheRead ?? 0) > 0 || (stats.tokens.cacheWrite ?? 0) > 0,
           cost: stats.cost ?? 0,
           contextTokens: stats.contextTokens,
           contextWindow: stats.contextWindow,
           contextPercent: stats.contextPercent ?? null,
         });
+        /**
+         * tokensUsed 必须与用量明细同源（2026-11-20）。
+         *
+         * 原来只有直连路径（recordDirectUsage）加这个计数器，Pi 主路径**从来不加**，
+         * 于是同一屏上胶囊是 559.9K、明细输入合计是 1680.1K —— 两个数各自"不算错"，
+         * 但用户没法知道该信哪个。口径统一成：输入(未命中) + 缓存读 + 缓存写 + 输出，
+         * 与 totalPromptInput() + sessionOut 完全一致。
+         */
+        this.tokensUsed =
+          stats.tokens.input +
+          (stats.tokens.cacheRead ?? 0) +
+          (stats.tokens.cacheWrite ?? 0) +
+          stats.tokens.output +
+          this.patrolUsage.in +
+          this.patrolUsage.read +
+          this.patrolUsage.write +
+          this.patrolUsage.out;
         // 缓存命中可观测：累计与单轮都落一行，命中率掉时能回查到哪一轮
         {
           const prompt = stats.tokens.input + (stats.tokens.cacheRead ?? 0) + (stats.tokens.cacheWrite ?? 0);
@@ -8559,7 +9494,7 @@ export class Kernel {
         }
       }
       this.settleCheckpoint();
-      this.emit({ type: "done", tokens: this.usage.turnOut });
+      this.emit({ type: "done", tokens: this.usage.turnOut, threadId: this.activeTurnThreadId() || this.currentThreadId });
     } finally {
       if (this.curLive() === live) this.setCurLive(null);
       if (live.streaming) this.patchCard(live, { streaming: false });
@@ -8603,7 +9538,12 @@ export class Kernel {
       if (streaming && now - this.lastDeltaEmit >= DELTA_FRAME_MIN_GAP_MS) {
         this.lastDeltaEmit = now;
         // cardId 必须带：渲染层只认带 cardId 的 delta，否则降级路径等于没有流式
-        this.notify({ type: "delta", text, cardId: live.id });
+        this.notify({
+          type: "delta",
+          text,
+          cardId: live.id,
+          threadId: this.activeTurnThreadId() || this.currentThreadId,
+        });
       }
       if (streaming) this.guardRepetition();
     };
@@ -8651,14 +9591,9 @@ export class Kernel {
           if (comp.folded > 0) messages.splice(0, messages.length, ...comp.messages);
         }
         let roundText = "";
-        /**
-         * 工具面**全程不变**（2026-11-17 缓存修复 B5）。
-         *
-         * 此前末轮改成 `tools: []`：工具段在请求最前，一变就让该次请求的前缀全量重算
-         * （实测每次 30–40K），而且巡检回合几乎每次都会跑到末轮。
-         * 现在收口改由「跑满轮次后补一次只总结」完成（见循环之后），
-         * 所有请求的工具面保持一致，缓存不再被自己换掉。
-         */
+        // 工具面**全程不变**（2026-11-17 缓存修复 B5）：末轮不再改成 tools: []——工具段在
+        // 请求最前，一变就让该次请求的前缀全量重算（实测每次 30–40K），而巡检回合几乎每次
+        // 都会跑到末轮。收口改由「跑满轮次后补一次只总结」完成（见循环之后）。
         /**
          * 前缀指纹（P1-5）：命中率掉下来时，日志能直接回答"从哪一轮、因为什么变了"。
          * 只在变化时记一条，不刷屏。
@@ -8725,7 +9660,7 @@ export class Kernel {
         }
         this.settleAssistant(live, result.content);
         this.settleCheckpoint();
-        this.emit({ type: "done", tokens: result.promptTokens + result.completionTokens });
+        this.emit({ type: "done", tokens: result.promptTokens + result.completionTokens, threadId: this.activeTurnThreadId() || this.currentThreadId });
         return;
       }
       /**
@@ -8765,7 +9700,7 @@ export class Kernel {
         finalText || "（本轮工具轮次已用尽，风铃先总结到这里；需要继续就直接说「继续」。）",
       );
       this.settleCheckpoint();
-      this.emit({ type: "done", tokens: summary.promptTokens + summary.completionTokens });
+      this.emit({ type: "done", tokens: summary.promptTokens + summary.completionTokens, threadId: this.activeTurnThreadId() || this.currentThreadId });
     } catch (err) {
       // 用户主动停止：只收掉流状态，保留已产出文本；session.abort 已经发过 done，不再报错误
       if (controller.signal.aborted || this.abortRequested) {
@@ -8929,6 +9864,11 @@ export class Kernel {
         }
         // 清空：下一轮（drainQueue 起的）会基于当时的 this.* 重新建快照
         this.activeTurn = null;
+        // 序列号写回（2026-11-22 修「同群消息重复」）：轮次内部走的是 activeTurn.cardSeq，
+        // 收尾必须跟上 this.cardSeq；否则下一轮从旧值重新起算，同一个 feed 里 id 会重复。
+        if (turnCtx.sessionId === this.currentThreadId) {
+          this.cardSeq = Math.max(this.cardSeq, turnCtx.cardSeq);
+        }
       }
       const phase: TurnPhase = this.turn.phase === "failed" ? "failed" : "idle";
       this.setTurn({ phase, busy: false, startedAt: undefined });
@@ -8948,12 +9888,20 @@ export class Kernel {
 
   private drainQueue(): void {
     if (this.busy) return;
-    const next = this.queue.shift();
-    if (!next) {
-      this.setTurn({ pending: 0 });
+    /**
+     * 只发**本群**排在最前的那条（2026-11-20）。
+     *
+     * 以前直接 shift 全队：A 群收轮时会把 B 群（用户刚开的新群）的排队也一起拉过来，
+     * 按当时的 currentThreadId 发出去——这就是"在 A 群执行时新开群发消息，消息跑到 A 群"。
+     * 现在每条排队都带 threadId，别群的排队原地等它自己的群。
+     */
+    const idx = this.queue.findIndex((q) => q.threadId === this.currentThreadId);
+    if (idx < 0) {
+      this.notifyViewTurn();
       return;
     }
-    this.setTurn({ pending: this.queue.length, phase: "accepted" });
+    const [next] = this.queue.splice(idx, 1);
+    this.setTurn({ phase: "accepted" });
     this.submitTurn(next.text, next.attachments, {
       mentions: next.mentions,
       ...(next.opts ?? {}),
@@ -8964,8 +9912,14 @@ export class Kernel {
   private async steerTurn(text: string): Promise<void> {
     if (!this.host?.isRunning()) {
       this.card({ kind: "system", text: "插话没送出去：运行时未在跑，已改为排队。", action: "retry" });
-      this.queue.push({ id: `q-${++this.queueSeq}`, text, at: new Date().toISOString(), mode: "queue" });
-      this.setTurn({});
+      this.queue.push({
+        id: `q-${++this.queueSeq}`,
+        threadId: this.currentThreadId,
+        text,
+        at: new Date().toISOString(),
+        mode: "queue",
+      });
+      this.notifyViewTurn();
       return;
     }
     try {
@@ -9103,7 +10057,7 @@ export class Kernel {
         prev.at = now;
         const bumped = `${copy.title}（同类错误第 ${prev.count} 次；${Math.round(ERROR_MERGE_WINDOW_MS / 60_000)} 分钟内的重复不再单独落卡）`;
         card.text = bumped;
-        this.emit({ type: "error", code, message, action: copy.action });
+        this.emit({ type: "error", code, message, action: copy.action, threadId: this.activeTurnThreadId() || this.currentThreadId });
         const live0 = this.curLive();
         if (live0) {
           live0.streaming = false;
@@ -9127,7 +10081,7 @@ export class Kernel {
       live1.streaming = false;
       this.setCurLive(null);
     }
-    this.emit({ type: "error", code, message, action: copy.action });
+    this.emit({ type: "error", code, message, action: copy.action, threadId: this.activeTurnThreadId() || this.currentThreadId });
   }
 
   /** 有没有配备用模型（决定 5xx 的文案该说"可以切"还是"没得切"） */
@@ -9194,12 +10148,67 @@ export class Kernel {
 
   // ---------- 会话持久化（§4.8 冷层） ----------
 
+  /**
+   * 冷层按群分片（2026-11-22 架构审查 P0-#2）：此前是全局 session/timeline.jsonl，
+   * session.new 一删就是**所有群**的原文档案。现在一群一份（threads/<id>/timeline.jsonl，
+   * 与 Pi 会话目录 threads/<id>/pi 同级）。空场（无 currentThreadId）回落旧全局路径，
+   * 与 ContextStore 的兼容读同纪律；ensureThreadId 建群后会立即换指向。
+   */
+  private threadSessionDir(id: string): string {
+    return path.join(this.dataRoot, "threads", id);
+  }
+
   private get timelineFile(): string {
-    return path.join(this.dataRoot, "session", "timeline.jsonl");
+    return this.currentThreadId
+      ? path.join(this.threadSessionDir(this.currentThreadId), "timeline.jsonl")
+      : path.join(this.dataRoot, "session", "timeline.jsonl");
+  }
+
+  /**
+   * 落卡告知损坏恢复（P0-#1）：只在 feed 装载完成后调（构造末尾 / switchThread），
+   * 否则卡片会被随后的 this.feed = st.feed 覆盖掉——通知就白发了。
+   */
+  private flushThreadRecoveryNotices(): void {
+    const mine = this.threadRecoveryNotices.filter((n) => n.id === this.currentThreadId);
+    if (!mine.length) return;
+    this.threadRecoveryNotices = this.threadRecoveryNotices.filter((n) => n.id !== this.currentThreadId);
+    for (const n of mine) {
+      this.card({
+        kind: "system",
+        text: n.recovered
+          ? "本群的对话文件曾损坏，已从上一份备份（.bak）救回；最近一小段可能丢失。"
+          : "本群的对话文件与备份都已损坏，对话已重置为空。冷层原文仍在 threads 目录的 timeline.jsonl 里，可手工找回。",
+      });
+    }
+    this.persistThreadSoon();
+  }
+
+  /**
+   * 一次性迁移（P0-#2）：把旧全局 session/timeline.jsonl 与 session/context.json
+   * 移进当前群的 threads/<id>/ 下。目标已存在就不覆盖（不拿旧档案砸新档案），留在原地并记日志。
+   * 失败不挡启动：最坏是旧档案暂时读不到，不是丢。
+   */
+  private migrateLegacySessionFiles(): void {
+    if (!this.currentThreadId) return;
+    const destDir = this.threadSessionDir(this.currentThreadId);
+    for (const name of ["timeline.jsonl", "context.json"]) {
+      const legacy = path.join(this.dataRoot, "session", name);
+      const dest = path.join(destDir, name);
+      try {
+        if (!fs.existsSync(legacy) || fs.existsSync(dest)) continue;
+        fs.mkdirSync(destDir, { recursive: true });
+        fs.renameSync(legacy, dest);
+        this.log("session_layer_migrated", { file: name, threadId: this.currentThreadId });
+      } catch (e) {
+        this.log("session_layer_migrate_failed", { file: name, error: e instanceof Error ? e.message : String(e) });
+      }
+    }
   }
 
   private loadSession(): void {
     // 温层优先：摘要 + 最近 N 轮（避免重开线程把陈年对话灌进窗口）
+    // 注意：本方法在构造期跑，currentThreadId 还没选——contextStore 与 timelineFile
+    // 此刻都指向旧全局路径（兼容读），读到的内容随后归给初始群（见 migrateLegacySessionFiles）。
     const warm = this.contextStore.read();
     if (warm.recent.length > 0 || warm.summary) {
       for (const m of this.contextStore.asMessages(10)) {
@@ -9233,7 +10242,8 @@ export class Kernel {
   }
 
   private persist(role: "user" | "assistant", content: string): void {
-    // 冷层：原文只追加、永不改写
+    // 冷层：原文只追加、永不改写（按群分片后目录可能还不存在，先建）
+    fs.mkdirSync(path.dirname(this.timelineFile), { recursive: true });
     fs.appendFileSync(this.timelineFile, JSON.stringify({ role, content, at: new Date().toISOString() }) + "\n", "utf-8");
     // 温层：最近 N 轮 + 摘要；超阈值压缩，冷层原文不动
     this.contextStore.append(role, content);
@@ -9300,12 +10310,16 @@ export class Kernel {
             // 只有真在跑才给进度；空闲时归零，别留着上次的 100%
             progress: runningTask ? this.memberProgress.get(p.name) ?? 0 : 0,
             lastStep: this.memberLastStep.get(key),
-            budgetUsed: Math.round((this.memberUsage.get(key) ?? 0) / 1000),
-            budgetTotal: Math.round(p.limits.budgetTokens / 1000),
+            // 原样给 token 数（2026-11-20 用户要求"有多少显示多少"）：
+            // 这里以前折成 K 再取整，右栏只能显示 349K，连服务商后台的个位都对不上。
+            budgetUsed: Math.round(this.memberUsage.get(key) ?? 0),
+            budgetTotal: Math.round(p.limits.budgetTokens),
             // 看板（2026-11-13）：命中率按 prompt 口径（命中 / 输入总量），多单累计；没跑过不给数
-            cacheUsed: Math.round((this.memberCacheRead.get(key) ?? 0) / 1000),
+            cacheUsed: Math.round(this.memberCacheRead.get(key) ?? 0),
+            // 2026-11-22：端点没报缓存（累计 cacheRead 恒 0）→ 命中率不可判读，给 undefined，
+            // Roster 不显示"命中 0%"（那会误导成"缓存全没命中/很浪费"）。
             hitRate:
-              (this.memberUsage.get(key) ?? 0) > 0
+              (this.memberUsage.get(key) ?? 0) > 0 && (this.memberCacheRead.get(key) ?? 0) > 0
                 ? Math.round(((this.memberCacheRead.get(key) ?? 0) / (this.memberUsage.get(key) ?? 1)) * 1000) / 10
                 : undefined,
             rejections: activeTask?.rejectRounds ?? 0,
@@ -9386,6 +10400,58 @@ export class Kernel {
     }
   }
 
+  /**
+   * 验收看板（2026-11-20 P2）：把一张单的验收状态压成界面能直接画的一组字段。
+   * 只读派生，不改工单；截图只列工作区 evidence/gui 下的 PNG。
+   */
+  private acceptanceView(task: TaskRecord): {
+    verdict: "pass" | "pending" | "blocked" | "n/a";
+    blocker?: string;
+    blockerStreak?: number;
+    reworkFocus?: string[];
+    guiEvidence?: string[];
+  } {
+    const verdict =
+      task.status === "done"
+        ? "pass"
+        : task.status === "canceled"
+          ? "n/a"
+          : task.status === "blocked"
+            ? "blocked"
+            : "pending";
+    const history = task.blockerHistory ?? [];
+    let blockerStreak = 0;
+    if (history.length) {
+      const sig = history[history.length - 1].sig;
+      for (let i = history.length - 1; i >= 0 && history[i].sig === sig; i -= 1) blockerStreak += 1;
+    }
+    let guiEvidence: string[] | undefined;
+    try {
+      // 默认证据目录：tasks/<id>/artifacts/gui（preview.read 只放行 tasks/<id>/ 内）
+      const dir = path.join(this.dataRoot, "tasks", task.id, "artifacts", "gui");
+      const files = fs
+        .readdirSync(dir)
+        .filter((f) => f.toLowerCase().endsWith(".png"))
+        .map((f) => {
+          const full = path.join(dir, f);
+          return { f, at: fs.statSync(full).mtimeMs };
+        })
+        .sort((a, b) => b.at - a.at)
+        .slice(0, 6)
+        .map(({ f }) => `artifacts/gui/${f}`);
+      if (files.length) guiEvidence = files;
+    } catch {
+      /* 没有截图目录 = 没跑过 GUI，正常 */
+    }
+    return {
+      verdict,
+      ...(verdict === "blocked" ? { blocker: task.blockedReason ?? task.statusNote ?? "卡住" } : {}),
+      ...(blockerStreak > 0 ? { blockerStreak } : {}),
+      ...(task.reworkFocus?.items.length ? { reworkFocus: task.reworkFocus.items.slice(0, 8) } : {}),
+      ...(guiEvidence ? { guiEvidence } : {}),
+    };
+  }
+
   private buildTrack(tasks?: TaskRecord[]): BoardData["track"] {
     const loaded = tasks ?? this.taskStore.list();
     // id → 工单：一次读盘换掉每张单一次 get()（长任务下这是快照最贵的一段同步 IO）
@@ -9439,6 +10505,7 @@ export class Kernel {
             reviewer: task.reviewer ?? "user",
             evidence: task.evidence.map((e) => ({ label: e.label, ref: e.ref ?? "", verified: e.verified, at: e.at })),
             deliverables: task.deliverables?.map((d) => ({ path: d.path, ref: d.ref, bytes: d.bytes, at: d.at })),
+            ...this.acceptanceView(task),
             rejectDraft,
             // 阶段账（2026-11-15）：界面直接读，不靠模型描述进展
             ...(task.stagePlan ? { stage: stageBrief(task.stagePlan) } : {}),
@@ -9481,6 +10548,7 @@ export class Kernel {
         reviewer: task.reviewer ?? "user",
         evidence: task.evidence.map((e) => ({ label: e.label, ref: e.ref ?? "", verified: e.verified, at: e.at })),
         deliverables: task.deliverables?.map((d) => ({ path: d.path, ref: d.ref, bytes: d.bytes, at: d.at })),
+        ...this.acceptanceView(task),
         ...(task.stagePlan ? { stage: stageBrief(task.stagePlan) } : {}),
       });
     }
@@ -9854,7 +10922,7 @@ export class Kernel {
         setCurrentThreadId: (id) => {
           this.currentThreadId = id;
         },
-        switchThread: (id) => this.switchThread(id),
+        switchThread: (id, opts) => this.switchThread(id, opts),
         persistThread: () => this.persistThread(),
         enterEmptySession: () => this.enterEmptySession(),
         purgeThreadTasks: (id) => this.purgeThreadTasks(id),
@@ -10059,7 +11127,8 @@ export class Kernel {
       plugins: () => {
         const r = scanUiPlugins(this.dataRoot);
         return {
-          plugins: r.plugins.map((p) => ({ ...p.manifest, html: p.html })),
+          // url 是 iframe 的正式入口；html 保留作兜底（没有协议宿主时仍能显示）
+          plugins: r.plugins.map((p) => ({ ...p.manifest, html: p.html, url: p.url })),
           errors: r.errors,
         };
       },
@@ -10091,10 +11160,22 @@ export class Kernel {
     if (!l1Entry?.enabled) return bad("清理工具插件未启用", "tool_disabled");
     const toolName =
       params.action === "scan" ? "junk_scan"
-      : params.action === "dryRun" || params.action === "clean" ? "junk_clean"
+      : params.action === "dryRun" || params.action === "clean" || params.action === "deepClean" ? "junk_clean"
       : "resource_report";
-    const args = params.action === "dryRun" ? { dryRun: true }
+    // deepClean 是唯一绕过年龄阈值的入口：只碰 tasks，且只删 1 小时前的文件。
+    // 选项写死在这里，iframe 不能自己拼参数（白名单动作，不是通用 RPC）。
+    const args =
+      params.action === "dryRun" ? { dryRun: true }
       : params.action === "clean" ? { dryRun: false }
+      : params.action === "deepClean"
+        ? {
+            dryRun: false,
+            includeRecent: true,
+            categories: ["tasks"],
+            minAgeHours: 1,
+            // 只删 tasks/*/artifacts 下的构建产物；任务 JSON / 时间线 / 报告留着
+            pathIncludes: "/artifacts/",
+          }
       : {};
     try {
       // 走 L1 正常执行路径（隔离 worker）：RPC 通道本身支持 Promise。
@@ -10257,9 +11338,12 @@ export class Kernel {
           },
           feed: [...this.feed],
           board: this.buildBoard(snapshotTasks),
-          turn: { ...this.turn, pending: this.queue.length },
+          // 视图这一群的回合状态：别群在跑时本群是空闲，谁在跑由 busyElsewhere 说明
+          turn: this.viewTurn(),
+          ...(this.busyElsewhere() ? { busyElsewhere: this.busyElsewhere()! } : {}),
           usage: { ...this.usage },
-          queue: this.queue.map((q) => ({ id: q.id, text: q.text, at: q.at })),
+          capacity: this.contextCapacity(),
+          queue: this.viewQueue().map((q) => ({ id: q.id, text: q.text, at: q.at, threadId: q.threadId })),
           prefs: this.settings.getPrefs(),
         };
         return snap as RpcContracts[M]["result"];
@@ -10280,21 +11364,31 @@ export class Kernel {
       }
 
       case "feed.send": {
-        const { text, mode = "queue", attachments, mentions: mentionHint } = params as {
+        const { text, mode = "queue", attachments, mentions: mentionHint, threadId: toThread } = params as {
           text: string;
           mode?: "steer" | "queue";
+          threadId?: string;
           attachments?: TurnAttachments;
           mentions?: { name: string }[];
         };
         const trimmed = text.trim();
         if (!trimmed) return { ok: true, queued: false } as RpcContracts[M]["result"];
+        /**
+         * 消息认群（2026-11-20）：界面把当前群 id 一起发来。
+         * 切群与发送之间只要有一次快照刷新没跟上，内核就可能还停在 A——
+         * 这里按 id 对齐，宁可在 B 群多切一次，也不把 B 的字塞进 A。
+         */
+        if (toThread && toThread !== this.currentThreadId) {
+          if (!this.threadExists(toThread)) return { ok: false, queued: false, error: "这个群已经不在了，消息没有发出。" } as RpcContracts[M]["result"];
+          this.switchThread(toThread);
+        }
         // 用户在这个群开口 = 解除「终止任务」（2026-11-15）：只有他明确的新需求能恢复
         if (this.isThreadHalted()) this.resumeThread(this.currentThreadId);
         const hasAtt = Boolean(attachments && (attachments.files?.length || attachments.images?.length));
         // 群内 @（2026-11-12）：只认本群成员，陌生名字丢弃并如实说清——@ 谁由内核定，不信前端
         const { mentions, unknown } = this.resolveMentions(trimmed, mentionHint);
         if (unknown.length) {
-          this.card({
+          this.cardTo(this.currentThreadId, {
             kind: "system",
             systemTone: "notice",
             text: `群里没有 ${unknown.map((n) => `@${n}`).join("、")}：@ 只能点名本群成员，这句按普通消息处理。`,
@@ -10311,14 +11405,21 @@ export class Kernel {
           this.setTurn({});
         }
         if (this.busy) {
-          if (mode === "steer") {
+          /**
+           * 插话只能插**本群正在跑的那一轮**（2026-11-20）。
+           * A 群在跑、用户在看 B：B 的"插话"没有对象，按排队处理并如实回执 deferred，
+           * 否则这条插话会被送进 A 的 worker，在 A 群里冒出一句 B 的话。
+           */
+          const activeId = this.activeTurnThreadId();
+          const steerHere = mode === "steer" && (!activeId || activeId === this.currentThreadId);
+          if (steerHere) {
             let steerText = trimmed;
             let meta = "插话";
             if (hasAtt) {
               const effective = this.projectRoot ? attachments! : { images: attachments!.images };
               const built = buildTurnAttachments(this.projectRoot || this.dataRoot, this.dataRoot, trimmed, effective);
               if (built.errors.length) {
-                this.card({ kind: "system", text: `这些随附没带上：${built.errors.join("；")}。` });
+                this.cardTo(this.currentThreadId, { kind: "system", text: `这些随附没带上：${built.errors.join("；")}。` });
               }
               steerText = built.fullText;
               if (built.pieces.length) meta = `插话 · 随附 ${built.pieces.map((p) => p.label).join("、")}`;
@@ -10330,7 +11431,9 @@ export class Kernel {
               author: { kind: "user" },
               mentions: mentions.length ? mentions : undefined,
             });
-            this.history.push({ role: "user", content: steerText });
+            // 轮次内的 history 走快照访问器：切走再切回来时 this.history 已换成落盘副本，
+            // 直接 push 会写进视图而不是正在跑的轮次（2026-11-20）。
+            this.curHistory().push({ role: "user", content: steerText });
             this.persist("user", steerText);
             // 定向说明只进当轮插话，不进历史（历史前缀原样，缓存命中不受影响）
             void this.steerTurn(mentions.length ? `${steerText}\n\n${this.groupDirective(mentions)}` : steerText);
@@ -10338,6 +11441,7 @@ export class Kernel {
           }
           const item: QueuedInput = {
             id: `q-${++this.queueSeq}`,
+            threadId: this.currentThreadId,
             text: trimmed,
             at: new Date().toISOString(),
             mode: "queue",
@@ -10345,8 +11449,13 @@ export class Kernel {
             ...(mentions.length ? { mentions } : {}),
           };
           this.queue.push(item);
-          this.setTurn({});
-          return { ok: true, queued: true, queueId: item.id } as RpcContracts[M]["result"];
+          this.notifyViewTurn();
+          return {
+            ok: true,
+            queued: true,
+            queueId: item.id,
+            ...(activeId && activeId !== this.currentThreadId ? { deferred: true } : {}),
+          } as RpcContracts[M]["result"];
         }
         this.submitTurn(trimmed, attachments, { mentions });
         return { ok: true, queued: false } as RpcContracts[M]["result"];
@@ -10611,7 +11720,7 @@ export class Kernel {
       // 先回执"重连前的实况"，完成后落一张卡；界面随后轮询 mcp.status 刷新。
       case "mcp.reload": {
         void this.reloadMcpLive("manual").catch((err) =>
-          this.card({ kind: "system", text: `MCP 重连失败：${err instanceof Error ? err.message : String(err)}` }),
+          this.cardView({ kind: "system", text: `MCP 重连失败：${err instanceof Error ? err.message : String(err)}` }),
         );
         return { ok: true, ...this.mcpStatusPayload() } as RpcContracts[M]["result"];
       }
@@ -10650,7 +11759,7 @@ export class Kernel {
           // 手动建的队归当前群（2026-11-12）：否则它既不属本群也不属别群，
           // 在右栏只能躺在"其他团队"里，用户以为建错了。
           this.bindGroup(created.id);
-          this.card({ kind: "system", text: `已建团队「${created.name}」（ID ${created.id}）。` });
+          this.cardTo(this.currentThreadId, { kind: "system", text: `已建团队「${created.name}」（ID ${created.id}）。` });
           return { ok: true, id: created.id, name: created.name } as RpcContracts[M]["result"];
         } catch (err) {
           return { ok: false, error: err instanceof Error ? err.message : String(err) } as RpcContracts[M]["result"];
@@ -10693,11 +11802,16 @@ export class Kernel {
           .list()
           .filter((t) => t.member === member)
           .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))[0];
+        // 角色识别（2026-11-20）：用户要看"这个岗位名到底会被当成哪个角色"，
+        // 而不是只有一个自由文本。声明优先，其次按岗位名推断，最后才是通用回落。
+        const resolvedRole = resolveRole({ roleId: profile.roleId, role: profile.role });
+        const spec = roleSpec(resolvedRole.roleId);
         return {
           ok: true,
           profile: {
             name: profile.name,
             role: profile.role,
+            ...(profile.roleId ? { roleId: profile.roleId } : {}),
             goal: profile.goal,
             boundaries: profile.boundaries,
             tools: profile.tools,
@@ -10710,6 +11824,16 @@ export class Kernel {
           },
           ...(record ? { record } : {}),
           ...(job ? { job: { id: job.id, title: job.title, status: job.status } } : {}),
+          resolvedRole: {
+            roleId: resolvedRole.roleId,
+            name: spec?.name ?? resolvedRole.roleId,
+            domains: spec?.domains ?? [],
+            template: spec?.template ?? null,
+            source: resolvedRole.source,
+            confidence: resolvedRole.confidence,
+            mixed: resolvedRole.mixed,
+            hits: resolvedRole.hits,
+          },
         } as RpcContracts[M]["result"];
       }
 
@@ -10736,6 +11860,7 @@ export class Kernel {
               tools: p.tools,
               model: p.model,
               avatarId: (avatarById(p.avatarId) ?? avatarFor(p.name)).id,
+              voice: p.voice,
             })),
           }));
           return { teams } as RpcContracts[M]["result"];
@@ -10745,13 +11870,14 @@ export class Kernel {
       }
 
       case "team.member.save": {
-        const { teamId, name, role, goal, body, avatarId } = params as {
+        const { teamId, name, role, goal, body, avatarId, voice } = params as {
           teamId: string;
           name: string;
           role?: string;
           goal?: string;
           body?: string;
           avatarId?: string;
+          voice?: string;
         };
         try {
           const team = this.teamStore.readTeam(String(teamId));
@@ -10761,11 +11887,15 @@ export class Kernel {
           if (avatarId !== undefined && !isAvatarId(avatarId)) {
             return { ok: false, error: `未知头像 id：${avatarId}` } as RpcContracts[M]["result"];
           }
+          if (voice !== undefined && normalizeVoice(voice).length > VOICE_MAX_CHARS) {
+            return { ok: false, error: `语气最多 ${VOICE_MAX_CHARS} 字` } as RpcContracts[M]["result"];
+          }
           const updated = this.teamStore.updateMember(String(teamId), String(name), {
             ...(role !== undefined ? { role: String(role) } : {}),
             ...(goal !== undefined ? { goal: String(goal) } : {}),
             ...(body !== undefined ? { body: String(body) } : {}),
             ...(avatarId !== undefined ? { avatarId } : {}),
+            ...(voice !== undefined ? { voice: normalizeVoice(voice) } : {}),
           });
           // 手改同样过规范，但只记审计不阻断：历史档案（含任务化名字）要能继续编辑。
           // 新增入口 create_member 是硬闸；这里给的是可回查的偏离记录。
@@ -10777,7 +11907,7 @@ export class Kernel {
               rules: [...new Set(profileIssues.map((i) => i.rule))],
             });
           }
-          this.card({ kind: "system", text: `已更新成员「${updated.name}」的岗位（${updated.role}）：下一单按新说明执行。` });
+          this.cardTo(this.currentThreadId, { kind: "system", text: `已更新成员「${updated.name}」的岗位（${updated.role}）：下一单按新说明执行。` });
           return { ok: true } as RpcContracts[M]["result"];
         } catch (err) {
           return { ok: false, error: err instanceof Error ? err.message : String(err) } as RpcContracts[M]["result"];
@@ -10801,7 +11931,7 @@ export class Kernel {
         }
         try {
           this.teamStore.removeMember(String(teamId), String(name));
-          this.card({ kind: "system", text: `已把「${name}」移出编制（岗位档案已删，历史派单记录保留）。` });
+          this.cardTo(this.currentThreadId, { kind: "system", text: `已把「${name}」移出编制（岗位档案已删，历史派单记录保留）。` });
           return { ok: true } as RpcContracts[M]["result"];
         } catch (err) {
           return { ok: false, error: err instanceof Error ? err.message : String(err) } as RpcContracts[M]["result"];
@@ -10829,7 +11959,7 @@ export class Kernel {
         try {
           const rec = this.teamStore.readTeam(String(teamId));
           this.teamStore.dissolveTeam(String(teamId));
-          this.card({ kind: "system", text: `已解散团队「${rec.name}」：档案保留为资产，不能再派活。` });
+          this.cardTo(this.currentThreadId, { kind: "system", text: `已解散团队「${rec.name}」：档案保留为资产，不能再派活。` });
           return { ok: true } as RpcContracts[M]["result"];
         } catch (err) {
           return { ok: false, error: err instanceof Error ? err.message : String(err) } as RpcContracts[M]["result"];
@@ -10860,18 +11990,47 @@ export class Kernel {
 
       case "session.reload": {
         void this.resetAgentHost();
-        this.card({ kind: "system", text: "运行时已重建。下一条消息会重新起进程（会话从磁盘恢复）。" });
+        this.cardView({ kind: "system", text: "运行时已重建。下一条消息会重新起进程（会话从磁盘恢复）。" });
         return { ok: true } as RpcContracts[M]["result"];
       }
 
       case "session.queue": {
-        const p = params as { action: "list" | "clear" | "remove"; id?: string };
-        if (p.action === "clear") this.queue = [];
+        const p = params as { action: "list" | "clear" | "remove" | "update" | "now"; id?: string; text?: string };
+        const mine = () => this.viewQueue().map((q) => ({ id: q.id, text: q.text, at: q.at, threadId: q.threadId }));
+        const ok = (extra?: { ok?: boolean; error?: string }) =>
+          ({ items: mine(), ok: extra?.ok ?? true, ...(extra?.error ? { error: extra.error } : {}) }) as RpcContracts[M]["result"];
+        if (p.action === "clear") this.queue = this.queue.filter((q) => q.threadId !== this.currentThreadId);
         if (p.action === "remove" && p.id) this.queue = this.queue.filter((q) => q.id !== p.id);
-        this.setTurn({});
-        return {
-          items: this.queue.map((q) => ({ id: q.id, text: q.text, at: q.at })),
-        } as RpcContracts[M]["result"];
+        if (p.action === "update" && p.id) {
+          const text = String(p.text ?? "").trim();
+          if (text) this.queue = this.queue.map((q) => (q.id === p.id ? { ...q, text } : q));
+        }
+        if (p.action === "now" && p.id) {
+          const item = this.queue.find((q) => q.id === p.id);
+          if (!item) return ok({ ok: false, error: "这条排队已经不在了" });
+          /**
+           * 立即发送只作用于**本群**的排队：别群的排队在别群的输入台上操作。
+           * 不在这里切群——切群会顺带 drainQueue，可能先把它自己发出去。
+           */
+          if (item.threadId && item.threadId !== this.currentThreadId) {
+            return ok({ ok: false, error: "这条排队属于另一个群：先切到那个群再发送。" });
+          }
+          const live = item;
+          const activeId = this.activeTurnThreadId();
+          if (this.busy && activeId === this.currentThreadId) {
+            // 本群正在跑：先停这一轮，把这条排到本群队首；收轮后 drainQueue 先发它
+            this.abortTurn();
+            this.queue.unshift({ ...live, threadId: this.currentThreadId });
+          } else if (!this.busy) {
+            this.queue = this.queue.filter((q) => q.id !== p.id);
+            this.submitTurn(live.text, live.attachments, { mentions: live.mentions, ...(live.opts ?? {}) });
+          } else {
+            // 别群正在跑：这条挪到本群队首，等本群轮到时先发（绝不中止别群）
+            this.queue = [live, ...this.queue.filter((q) => q.id !== p.id)];
+          }
+        }
+        this.notifyViewTurn();
+        return ok();
       }
 
       case "decision.resolve": {
@@ -10904,10 +12063,24 @@ export class Kernel {
             this.log("command_family_allowed", { family: d.family });
           }
           this.setTurn({ phase: "working" });
-          this.card({
+          this.cardTo(this.currentThreadId, {
             kind: "system",
             text: action === "start" ? (always && d.family ? `已批准，以后「${d.family}」这类删除不再逐次问你。` : "已批准。") : "已拒绝。",
           });
+          return { ok: true } as RpcContracts[M]["result"];
+        }
+
+        // 第三方 L1/L2 启用审批（P0-#4）：准=真正加载，驳=保持停用。
+        // 跨重启有效：plugin 决策与 question/plan 一样持久化在 pending.json。
+        if (d.kind === "plugin") {
+          const pid = d.plugin?.id ?? "";
+          if (action === "start" && pid && this.pluginHost.manifestOf(pid)) {
+            this.applyPluginEnabled(pid, true, "decision");
+          } else if (action === "start") {
+            this.cardTo(this.currentThreadId, { kind: "system", text: `插件 ${pid || "（未知）"} 已不存在，启用取消。` });
+          } else {
+            this.cardTo(this.currentThreadId, { kind: "system", text: `已拒绝启用插件 ${pid}。它保持停用。` });
+          }
           return { ok: true } as RpcContracts[M]["result"];
         }
 
@@ -10932,7 +12105,7 @@ export class Kernel {
                 `团队：${plan.teamId}`,
               ].join("\n"),
             );
-            this.card({
+            this.cardTo(this.currentThreadId, {
               kind: "tool",
               badge: "派单",
               title: `${plan.member} · ${plan.taskId} · 契约`,
@@ -10941,7 +12114,7 @@ export class Kernel {
               author: { kind: "lynn", name: "风铃" },
               mentions: atPlan.mentions,
             });
-            this.card({ kind: "system", text: `计划已确认。${r}` });
+            this.cardTo(this.currentThreadId, { kind: "system", text: `计划已确认。${r}` });
             return { ok: true } as RpcContracts[M]["result"];
           }
           if (action === "reject" && plan) {
@@ -10950,7 +12123,7 @@ export class Kernel {
             } catch {
               /* 状态已不在可取消区间 */
             }
-            this.card({ kind: "system", text: "这件活先不做了，工单已取消。" });
+            this.cardTo(this.currentThreadId, { kind: "system", text: "这件活先不做了，工单已取消。" });
             this.setTurn({ phase: "idle" });
             return { ok: true } as RpcContracts[M]["result"];
           }
@@ -10961,7 +12134,7 @@ export class Kernel {
         }
 
         if (action === "reject") {
-          this.card({ kind: "system", text: "已略过这个问题。" });
+          this.cardTo(this.currentThreadId, { kind: "system", text: "已略过这个问题。" });
           return { ok: true } as RpcContracts[M]["result"];
         }
         const answer = (text ?? "").trim();
@@ -10977,6 +12150,27 @@ export class Kernel {
       case "plugins.list": {
         const r = this.pluginHost.scan();
         return { plugins: r.plugins, errors: r.errors } as RpcContracts[M]["result"];
+      }
+
+      /**
+       * 插件详情「文件」页（2026-11-20）：像看一个仓库那样看插件结构。
+       * 只读；路径解析走 resolvePluginFile（`../` 与符号链接一律拒）。
+       */
+      case "plugins.files": {
+        const p = params as { id?: string };
+        const dir = p.id ? this.pluginHost.dirOf(String(p.id)) : null;
+        if (!dir) return { ok: false, error: "没有这个插件（或它已被移除）", files: [] } as RpcContracts[M]["result"];
+        const r = listPluginFiles(dir);
+        return { ok: true, files: r.files, truncated: r.truncated } as RpcContracts[M]["result"];
+      }
+
+      case "plugins.file": {
+        const p = params as { id?: string; path?: string };
+        const dir = p.id ? this.pluginHost.dirOf(String(p.id)) : null;
+        if (!dir) return { ok: false, error: "没有这个插件（或它已被移除）" } as RpcContracts[M]["result"];
+        const rel = String(p.path ?? "").trim();
+        if (!rel) return { ok: false, error: "没给文件路径" } as RpcContracts[M]["result"];
+        return readPluginFile(dir, rel) as RpcContracts[M]["result"];
       }
 
       /**
@@ -11228,23 +12422,13 @@ export class Kernel {
 
       case "plugins.toggle": {
         const p = params as { id: string; enabled: boolean };
-        // 变更前先快照，崩了能一键回到上一套插件集
-        this.pluginSet.snapshot("toggle");
-        this.pluginHost.setEnabled(p.id, p.enabled);
-        // L1 两级语义（§4.2.3）：停用=反注册（即时、无残留）；启用=/reload（运行中排队到 settled）
-        const mf = this.pluginHost.manifestOf(p.id);
-        if (mf?.manifest.tier === "L1") {
-          if (!p.enabled) {
-            this.l1.deactivate(p.id);
-          } else if (!this.pluginSet.isSafeMode()) {
-            void this.l1
-              .requestReload(p.id)
-              .then((msg) =>
-                this.emit({ type: "tool", badge: "工具", title: `L1 插件 · ${p.id}`, body: msg }),
-              );
-            void this.resetAgentHost(); // 下一轮对话重建 worker，带上新工具面
-          }
+        // P0-#4：第三方 L1/L2 的启用与工具面同闸——界面开关点下去也是呈决策卡，
+        // 用户点「准」才真正加载。RPC 参数无法自证"这是用户手势"，闸放在代码里才成立。
+        if (p.enabled) {
+          const gate = this.pluginEnableGate(p.id);
+          if (gate) return { ok: true, pending: true } as RpcContracts[M]["result"];
         }
+        this.applyPluginEnabled(p.id, p.enabled, "user");
         return { ok: true } as RpcContracts[M]["result"];
       }
 
@@ -11545,7 +12729,7 @@ export class Kernel {
                 envKeys: Object.keys(s.env ?? {}),
               }))
             : undefined;
-        this.card({
+        this.cardTo(this.currentThreadId, {
           kind: "system",
           text: withheld.length
             ? `工作区已换成 ${abs}（原 ${from}）。@ 文件检索、附件与 Pi 的 cwd 都跟着走。` +
@@ -11571,7 +12755,7 @@ export class Kernel {
             /* 索引写失败不影响本次会话 */
           }
         }
-        this.card({
+        this.cardTo(this.currentThreadId, {
           kind: "system",
           text: "这个会话先不用工作区：接下来的任务产出会落在任务卷宗里（~/.lynn/tasks/<id>/workspace）。随时可以在顶栏再选一个。",
         });
@@ -11711,21 +12895,24 @@ export class Kernel {
         // 不弹框（2026-11-10）：默认继承当前会话的根；显式传 projectRoot 才换。
         const { projectRoot } = (params ?? {}) as { projectRoot?: string };
         this.persistThread();
+        /**
+         * 新群默认**不设工作区**（2026-11-20）：上一版的"继承当前群的根"会让
+         * 用户在 B 群以为换了个干净环境，实际还在 A 的项目目录里写东西。
+         * 要接着用某个目录，从工作区菜单里显式选；显式传 projectRoot 的调用方不受影响。
+         */
         const inherited: RootSet = projectRoot
           ? { primary: path.resolve(String(projectRoot)), extras: this.roots.extras }
-          : this.roots;
+          : emptyRoots();
         const meta = this.threads.create("新群", inherited);
         // C4：切走前把还在跑的单记下来——用户以为"从头开始"，后台其实还在烧预算、还可能弹审批
         const running = [...this.memberRuns.keys()];
         this.switchThread(meta.id);
-        try {
-          fs.rmSync(this.timelineFile, { force: true });
-          this.contextStore.clear();
-        } catch {
-          // 忽略
-        }
+        // P0-#2（2026-11-22）：这里原来 rmSync 全局 timeline + clear 全局温层——
+        // 开一个新群会抹掉**所有群**的冷层档案。分片后新群的 threads/<id>/ 天然为空，
+        // 什么都不用删；switchThread 已把温层指向新群。别群档案从此与 session.new 无关。
         const notice = newSessionNotice(running);
-        this.card({ kind: "system", text: notice.text, ...(notice.action ? { action: notice.action } : {}) });
+        // 写进**新群**的视图：上一轮（旧群）可能还在跑，card() 会把它写进旧群的轮次
+        this.cardTo(meta.id, { kind: "system", text: notice.text, ...(notice.action ? { action: notice.action } : {}) });
         return { ok: true, threadId: meta.id } as RpcContracts[M]["result"];
       }
 

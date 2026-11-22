@@ -1,6 +1,7 @@
 import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, Notification, safeStorage, screen, shell, Tray } from "electron";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { autoUpdater } from "electron-updater";
 import type { RpcMethod } from "../shared/contract";
 import { Kernel } from "./kernel";
@@ -18,6 +19,7 @@ import { createSimpleChannel, deriveBotId } from "./im-channels";
 import { needsUserAttention } from "./notify-policy";
 import { VoiceService } from "./voice";
 import { handleShellRpc, handleKernelAsync, isKernelAsyncMethod, type ShellRpcCtx } from "./shell-rpc";
+import { installPluginProtocol, registerPluginScheme } from "./plugin-protocol";
 
 /**
  * stdout/stderr 被管道提前关闭时（命令行重定向后管道断、IDE 启动器关流），
@@ -106,6 +108,10 @@ const logRenderer = (entry: Record<string, unknown>) => {
     /* 日志写不进去不能拖垮界面 */
   }
 };
+
+// U 插件的 iframe 文档走自定义协议（不能走 srcDoc：会继承宿主 CSP，内联脚本全被拦）。
+// 声明必须在 app ready 之前完成，所以放在模块顶层。
+registerPluginScheme();
 
 const kernel = new Kernel();
 /** IM 端点句柄（未启用时为 null；退出时要关掉，否则进程退不干净） */
@@ -507,6 +513,8 @@ app.on("second-instance", () => focusMain());
 
 app.whenReady().then(async () => {
   if (!singleInstance) return;
+  // 插件界面协议要在任何窗口加载插件 iframe 之前接好
+  installPluginProtocol(kernel.dataRoot);
   // 首屏优先：窗口、托盘、快捷键、更新器先起来，不等内核的插件/MCP/office 探测。
   // 内核构造函数已经把会话、记忆、台账、工具面备好；后台 init 完成后，
   // L1/MCP 指纹变化会让下一条消息自动重建 Pi worker（不丢能力）。
@@ -531,7 +539,33 @@ app.whenReady().then(async () => {
     voice,
     handleUpdate: handleUpdateRpc,
   };
-  ipcMain.handle("lynn:rpc", async (_event, method: string, params: unknown) => {
+  ipcMain.handle("lynn:rpc", async (event, method: string, params: unknown) => {
+    /**
+     * 发送者鉴权（2026-11-22 架构审查 P0-#5）：此前 _event 被无视，任何 frame 都能调任何方法——
+     * 渲染层一旦 XSS，可装插件、改 IM 渠道（经 IM 远程驱动 Agent）、改模型端点，等于整机接管。
+     * 三道检查：
+     *  1) 只认主帧：U 档插件 iframe 与任何子帧一律拒（它们本就不该有 window.lynn）；
+     *  2) 帧 URL 必须是应用渲染页（file:// + 同 pathname）：被导航到远程页面后拒；
+     *  3) 选区窗（?capture=1）只许 capture.*——与 preload 层同规则，但在主进程强制（preload 可被绕）。
+     * 桌宠窗（?pet=1）加载同一渲染页，按可信主窗对待。
+     * 诚实边界：这挡的是跨帧/跨窗/远程页调用；主帧自身 XSS 仍需用户手势 nonce（P1 后续），不假装已彻底解决。
+     */
+    const frame = event.senderFrame;
+    let frameUrl: URL | null = null;
+    try {
+      frameUrl = new URL(frame?.url ?? "");
+    } catch {
+      frameUrl = null;
+    }
+    const appUrl = new URL(pathToFileURL(indexHtml()).href);
+    const isTop = !!frame && frame === event.sender.mainFrame;
+    const isAppPage = !!frameUrl && frameUrl.protocol === "file:" && frameUrl.pathname === appUrl.pathname;
+    if (!isTop || !isAppPage) {
+      return { error: "RPC 拒绝：发送者不是应用主窗口" };
+    }
+    if (frameUrl && frameUrl.searchParams.get("capture") === "1" && !method.startsWith("capture.")) {
+      return { error: `选区窗口不允许调用 RPC：${method}` };
+    }
     try {
       const handled = await handleShellRpc(method, params, shellCtx);
       if (handled !== undefined) return handled;

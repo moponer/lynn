@@ -3,8 +3,8 @@
  * 渲染层与主进程只通过两个通道通信：
  *   1. `lynn:rpc`     —— JSON-RPC 语义：invoke(method, params) → result
  *   2. `lynn:event`   —— 主进程推送：流式 delta / 工具调用 / 完成 / 错误
- * 内核当前是主进程内的直连实现（OpenAI 兼容协议 + 管理工具 8 件套）；
- * 未来接入 Pi 运行时（JSON-RPC over stdio）时本契约保持不变。
+ * 内核已接 Pi 运行时（JSON-RPC over stdio），直连降级仍走 OpenAI 兼容协议；
+ * 两条路径共用本契约，契约保持不变。
  */
 
 import type { UiSlot } from "./ui-plugin";
@@ -77,15 +77,6 @@ export interface CaptureStatus {
 
 // ---------- 模型配置（用户自配，§4.4） ----------
 
-/** 存储层的模型配置（apiKey 加密落盘，不进渲染层） */
-export interface ModelConfigStored {
-  provider: string;
-  baseUrl: string;
-  model: string;
-  /** safeStorage 加密后的 base64，或明文（不可用时降级并打标） */
-  apiKey: { encrypted: boolean; data: string };
-  updatedAt: string;
-}
 
 /** 渲染层可见的模型配置（永不含 apiKey 明文） */
 export interface ModelConfigView {
@@ -136,9 +127,11 @@ export interface Member {
   status: MemberStatus;
   statusNote: string;
   progress: number;
+  /** 累计消耗 token（整数，不折算成 K；2026-11-20 起） */
   budgetUsed: number;
+  /** 本单 token 上限（整数） */
   budgetTotal: number;
-  /** 累计命中的缓存输入（K token）；看板用，没跑过就是 0 */
+  /** 累计命中的缓存输入 token（整数）；看板用，没跑过就是 0 */
   cacheUsed?: number;
   /** 累计缓存命中率（%，prompt 口径）；没数据时缺省 undefined——不造假数 */
   hitRate?: number;
@@ -186,6 +179,8 @@ export interface TeamAdminMember {
   model: string;
   /** 头像库 id：设置页里挑的那张，读出来才能让选择器高亮当前项 */
   avatarId?: string;
+  /** 语气（设置页的选择器读它才能高亮当前项；缺省=随岗位） */
+  voice?: string;
 }
 
 /** MCP 服务器实况（mcp.status / mcp.reload）：配置一条不少，连没连上照实说 */
@@ -197,6 +192,8 @@ export interface McpServerView {
   connected: boolean;
   tools: number;
   error?: string;
+  /** 工具面被压缩时的如实说明（第三方 server 的描述过长会截断，不静默） */
+  note?: string;
 }
 
 export interface McpStatusView {
@@ -248,6 +245,8 @@ export interface FeedAuthor {
   role?: string;
   /** 头像库 id（a01…），没存的老档案按名字兜底 */
   avatarId?: string;
+  /** 说话的样子（2026-11-20）：一句自由文本（≤40 字），群里名字后面的徽章显示它的前几个字 */
+  voice?: string;
   /**
    * 消息来源渠道（P20-1）：`飞书` / `QQ` / `钉钉` / `企业微信` / `微信`。
    *
@@ -281,8 +280,14 @@ export type TurnPhase =
 export interface TurnState {
   phase: TurnPhase;
   busy: boolean;
-  /** 排队中的输入条数 */
+  /** 排队中的输入条数（只算本群：别群的排队不占这个数） */
   pending: number;
+  /**
+   * 这条回合状态属于哪个会话（2026-11-20 串群修复）。
+   * 内核是单例，但「A 群在跑、用户在看 B 群」时两边的 busy 必须分开：
+   * 快照里的 turn 只描述**当前视图这一群**，A 群的回合通过 `busyElsewhere` 如实告知。
+   */
+  threadId?: string;
   taskId?: string;
   startedAt?: string;
   /** 正在跑的成员与进度（0–100），给编制表实时显示 */
@@ -324,6 +329,13 @@ export interface UsageView {
   contextWindow: number;
   /** 上下文占用百分比（0–100；压缩后首条回复前可能为 null = 未知，不显示假数） */
   contextPercent?: number | null;
+  /**
+   * 端点有没有上报缓存相关字段（prompt_cache_hit_tokens / cached_tokens 等）。
+   * false = 端点压根没报 → 命中率"不可判读"，界面必须显示「—」而不是 0%
+   * （否则用户会以为"缓存完全没用上/很浪费"，实际是端点数都没给）。
+   * undefined = 老数据/未知，按"能算就算"的老行为处理。
+   */
+  cacheFieldsReported?: boolean;
 }
 
 /**
@@ -331,6 +343,9 @@ export interface UsageView {
  * prompt 为 0 时返回 undefined，界面据此隐藏命中率而不是显示假 0。
  */
 export function cacheHitRate(v: UsageView): number | undefined {
+  // 端点明确没报缓存字段 → 命中率不可判读，返回 undefined（界面显示「—」而不是 0%）。
+  // 2026-11-22 修：以前只判 prompt>0，端点不报时报出 0%，用户误以为缓存没命中。
+  if (v.cacheFieldsReported === false) return undefined;
   const prompt = v.sessionIn + v.cacheRead + v.cacheWrite;
   return prompt > 0 ? (v.cacheRead / prompt) * 100 : undefined;
 }
@@ -383,6 +398,12 @@ export interface QueueItem {
   id: string;
   text: string;
   at: string;
+  /**
+   * 这条排队属于哪个会话（2026-11-20）。
+   * 用户可以在 A 群执行时去 B 群打字：那条消息必须排在 B 群，
+   * 不能在 A 群收轮时被当成 A 群的输入发出去。
+   */
+  threadId?: string;
 }
 
 /** 任务契约（派单前给她与你的同一份说明） */
@@ -474,6 +495,14 @@ export interface PreviewReadResult {
 
 export interface FeedCard {
   id: string;
+  /**
+   * 逻辑顺序（P1-E，2026-11-22）：前端**按 seq 排序**，而不是按数组物理位置。
+   * 落卡时=自增序号；"结论挪到末尾/进度贴底"这类搬卡只改 seq，不再依赖物理 splice 正确性。
+   * 缺省（老卡）→ 前端回退用数组顺序。
+   */
+  seq?: number;
+  /** 归属群 id（2026-11-22 串群兜底）：展示层据此按当前群过滤，别群的卡不画到本群 */
+  threadId?: string;
   kind: CardKind;
   createdAt: string;
   /** user / lynn / system 的文本 */
@@ -517,6 +546,11 @@ export interface FeedCard {
   action?: "settings" | "retry" | "logs" | "reload" | "stopRunning" | "none";
   /** 汇报卡的四段（一段不省） */
   report?: { conclusion: string; evidence: string; unfinished: string; decision: string };
+  /**
+   * 推进式进度（P1-D，2026-11-22）：成员 update 回报的结构化四格。
+   * 渲染层把它画成一条紧凑进度条（已完成/下一步/预计/困难），不是整段正文。
+   */
+  progress?: { done?: string; next?: string; eta?: string; blockedBy?: string };
   /**
    * 谁在说话（群聊模式）。缺省时按 kind 回退旧语义：
    * user → 你、lynn → 风铃、tool → 工具卡、system → 系统提示。
@@ -595,6 +629,16 @@ export interface TaskTrackItem {
   readRoots?: string[];
   /** 成员的读写工作区（= 派单时会话的项目目录；可写，删除需用户点头） */
   workspaceRoot?: string;
+  /** 验收看板（2026-11-20）：pass=已归档；pending=待审/在办；blocked=卡住/同一卡点停手；n/a=取消 */
+  verdict?: "pass" | "pending" | "blocked" | "n/a";
+  /** 卡点原因（blocked 时）：blockedReason 或 statusNote */
+  blocker?: string;
+  /** 同一卡点连续次数（>=2 表示按规则已停止返工） */
+  blockerStreak?: number;
+  /** 本轮只重做这几条（打回后） */
+  reworkFocus?: string[];
+  /** GUI 验收截图（工作区相对路径，按时间倒序） */
+  guiEvidence?: string[];
 }
 
 /** 删除类命令的"族"（2026-11-14）：用户可以"这一类以后都允许"，粒度按族不按单条命令 */
@@ -605,8 +649,10 @@ export interface Decision {
   from: string;
   title: string;
   detail: string;
-  /** question=她问你；plan=任务契约待确认；approval=工具调用等你批准 */
-  kind?: "question" | "plan" | "approval";
+  /** question=她问你；plan=任务契约待确认；approval=工具调用等你批准；plugin=第三方 L1/L2 启用等你批准（P0-#4） */
+  kind?: "question" | "plan" | "approval" | "plugin";
+  /** 只对 plugin 有意义：等批准启用的插件 id */
+  plugin?: { id: string };
   jobId?: string;
   /** 这张卡是哪个群在等你拍板（2026-11-15）：新建群不该看见别群的问题/契约/审批 */
   threadId?: string;
@@ -623,6 +669,49 @@ export interface BoardData {
   decisions: Decision[];
   /** 本次会话累计 token（来自 API usage；取不到就为 0，不造假数） */
   tokensUsed: number;
+}
+
+/**
+ * 上下文容量（2026-11-21）：一张卡回答「一个任务的上下文与 token 消耗在哪里」。
+ *
+ * 口径纪律（与 UsageDetail 同源，不另起一套）：
+ *  · 窗口（window）是**此刻**装进模型的上下文上限；占用（used/percent）是这一刻的值；
+ *  · 成员的 tokens 是**本单累计吞吐**（含命中缓存的输入），不是"此刻占用的窗口"——
+ *    两者在卡上分开列，绝不把累计吞吐冒充窗口占用（那是实机出过的自相矛盾读数）；
+ *  · systemTokens/toolTokens 等按字符估算（CJK 一字≈1 token，其余≈4 字符 1 token，
+ *    与 prompt-size 脚本同口径），界面一律标「≈」；估算只用于"谁在吃预算"，不用于计费。
+ */
+export interface ContextCapacity {
+  /** 上下文窗口（token）：取不到就是 0，界面显示「未知」而不是编一个数 */
+  window: number;
+  /** 此刻上下文占用（%）：压缩后首条回复前可能为 null = 未知 */
+  percent: number | null;
+  /** 此刻上下文占用（token）：由上游 percent 反推，缺 percent 时为 null */
+  used: number | null;
+  /** 系统提示词估算 token（≈） */
+  systemTokens: number;
+  /** 系统（管理型内置）工具估算 token（≈）：本轮实际发出的那套工具 */
+  toolTokens: number;
+  /** MCP 工具估算 token（≈） */
+  mcpTokens: number;
+  /** 技能正文估算 token（≈）：当轮激活技能注入的那段 */
+  skillTokens: number;
+  /** 消息（历史）估算 token（≈）：已扣除技能段，避免与技能重复计 */
+  messageTokens: number;
+  /** 其他（≈）：其余未单列的部分（L1 插件工具、估算残差），恒 ≥ 0 用来对平到 100% */
+  otherTokens: number;
+  /** 本轮工具件数（内置 + L1 + MCP） */
+  toolCount: number;
+  /** 风铃本会话累计吞吐（含命中缓存的输入 + 输出） */
+  lynnTotal: number;
+  /** 每个成员本单累计消耗（含命中缓存的输入）：全员都在，没跑过的消耗为 0 */
+  members: { name: string; teamId: string; tokens: number; cacheRead: number; hitRate: number | null; cacheReported: boolean }[];
+  /** 全部成员累计消耗合计（含命中缓存的输入） */
+  memberTotal: number;
+  /** 风铃 + 全部成员的 token 总量（= 用户要"统计全部的"那个数） */
+  grandTotal: number;
+  /** 是否真的有成员跑过（false 时界面不画成员区，不画假的 0） */
+  memberHasData: boolean;
 }
 
 // ---------- 会话快照 ----------
@@ -703,8 +792,17 @@ export interface SessionSnapshot {
   model: ModelConfigView;
   feed: FeedCard[];
   board: BoardData;
+  /** 当前视图这一群的回合状态（别群在跑时这里是空闲，见 busyElsewhere） */
   turn: TurnState;
+  /**
+   * 另一个群正在执行（2026-11-20）：本群空闲、但内核正被别的群占用。
+   * 界面据此告诉用户「你的消息会排在本群」而不是假装什么都没发生。
+   */
+  busyElsewhere?: { id: string; title: string };
   usage: UsageView;
+  /** 上下文容量卡（2026-11-21）：上下文构成 + 全员（含成员）token 消耗；老快照没有时界面不画 */
+  capacity?: ContextCapacity;
+  /** 当前视图这一群的排队（别群的排队不串进来） */
   queue: QueueItem[];
   prefs: {
     autoStart: boolean;
@@ -718,7 +816,9 @@ export interface SessionSnapshot {
     /** 壁纸整体透出强度（50–100） */
     wallpaperStrength?: number;
     /** 壁纸分层：侧栏/中栏/卡片不透明度 + 模糊 */
-    wallpaperLayers?: { rail?: number; center?: number; card?: number; blur?: number };
+    wallpaperLayers?: { rail?: number; paper?: number; blur?: number };
+    /** 默认工作区（设置 → 数据）：工作区菜单里的「使用默认工作区」读它 */
+    defaultWorkspace?: string;
     /** 语音播报（M4-语音）：旧快照可能没有，渲染层一律按缺省兜底 */
     voiceEnabled?: boolean;
     voiceId?: string;
@@ -757,7 +857,7 @@ export interface HumanizerStatus {
 
 export type KernelEvent =
   /** 流式补字：text 是正文，thinking 是思考（两者互斥更新，渲染层分开落） */
-  | { type: "delta"; text?: string; thinking?: string; cardId?: string }
+  | { type: "delta"; text?: string; thinking?: string; cardId?: string; threadId?: string }
   /** 壳层窗口事件（自绘标题栏）：最大化状态变化 */
   | { type: "window"; maximized: boolean }
   /** 截图完成：图片进输入框的「本轮随附」，用户自己决定发不发 */
@@ -765,6 +865,8 @@ export type KernelEvent =
   | {
       type: "card";
       card: FeedCard;
+      /** 这张卡属于哪个会话：前端只把它 upsert 进正在看的那一群 */
+      threadId?: string;
       /** 只在增量事件里出现的对账序号；前端按 id upsert */
       replaced?: boolean;
     }
@@ -785,11 +887,11 @@ export type KernelEvent =
       /** 语音播报用的一句人话（不渲染），见 FeedCard.speak */
       speak?: string;
     }
-  | { type: "turn"; turn: TurnState }
+  | { type: "turn"; turn: TurnState; threadId?: string }
   /** 另一个会话有新动静（后台成员回报写回了它的出发会话）：前端只刷新，不 upsert */
   | { type: "thread"; threadId: string }
-  | { type: "done"; tokens: number }
-  | { type: "error"; code?: string; message: string; action?: FeedCard["action"] };
+  | { type: "done"; tokens: number; threadId?: string }
+  | { type: "error"; code?: string; message: string; action?: FeedCard["action"]; threadId?: string };
 
 /**
  * 语音播报走独立 IPC 通道（lynn:voice），不塞进 KernelEvent：
@@ -819,6 +921,12 @@ export interface RpcContracts {
     params: {
       text: string;
       mode?: "steer" | "queue";
+      /**
+       * 这条消息要发进哪个群（2026-11-20）：界面必带当前群 id。
+       * 切群与发送之间可能隔着一次快照刷新，内核按它兜底对齐，
+       * 绝不能把用户在 B 群打的字塞进正在跑的 A 群。
+       */
+      threadId?: string;
       /** 本轮随附（M1-16）：文件为项目工作区相对路径，图片为 data URL */
       attachments?: { files?: string[]; images?: { name: string; data: string }[] };
       /**
@@ -827,7 +935,15 @@ export interface RpcContracts {
        */
       mentions?: { name: string }[];
     };
-    result: { ok: true; queued: boolean; queueId?: string };
+    result: {
+      ok: boolean;
+      queued: boolean;
+      queueId?: string;
+      /** ok=false 时的原因（比如这个群已经删了） */
+      error?: string;
+      /** 别群正在执行：这条已排进本群，等内核空出来先发本群的 */
+      deferred?: boolean;
+    };
   };
   /** 项目工作区文件检索（@ 提及补全，M1-16） */
   "files.search": {
@@ -1151,14 +1267,20 @@ export interface RpcContracts {
     params: { title?: string } | undefined;
     result:
       | { canceled: true }
-      | { ok: true; path: string; dataUrl: string }
+      | { ok: true; path: string; dataUrl: string; kind: "image" | "video" }
       | { ok: false; error: string };
+  };
+
+  /** 内置壁纸清单（2026-11-20）：随应用发布的图片与视频，设置页直接选 */
+  "app.builtinWallpapers": {
+    params: void;
+    result: { items: { id: string; label: string; kind: "image" | "video"; bytes: number }[] };
   };
 
   /** 按 prefs 里存的路径重新读一次壁纸（重启后恢复用）；失败只回 ok:false，不抛 */
   "app.readWallpaper": {
     params: { path?: string };
-    result: { ok: true; dataUrl: string } | { ok: false };
+    result: { ok: true; dataUrl: string; kind: "image" | "video" } | { ok: false };
   };
 
   "app.info": {
@@ -1262,9 +1384,18 @@ export interface RpcContracts {
     params: { teamId: string; name: string };
     result: { tasks: number; accepted: number; rejected: number; escalations: number };
   };
-  /** 改成员岗位：角色 / 单一目标 / 提示词正文 / 头像库 id（不给扩工具权限） */
+  /** 改成员岗位：角色 / 单一目标 / 提示词正文 / 头像库 id / 语气（不给扩工具权限） */
   "team.member.save": {
-    params: { teamId: string; name: string; role?: string; goal?: string; body?: string; avatarId?: string };
+    params: {
+      teamId: string;
+      name: string;
+      role?: string;
+      goal?: string;
+      body?: string;
+      avatarId?: string;
+      /** 说话的样子（一句 ≤40 字，见 shared/member-voice）；不传=不改 */
+      voice?: string;
+    };
     result: { ok: true } | { ok: false; error: string };
   };
   /** 删成员：只删岗位档案（派单/回报记录留作审计资产）；手上有单先停 */
@@ -1292,13 +1423,7 @@ export interface RpcContracts {
       error?: string;
     };
   };
-  /**
-   * msg.* 已于 2026-11-18 移除。
-   *
-   * 原实现只有 feishuSend / qqSend——**只能发不能收**（`msg.status` 自己就写着
-   * `receiveSupported: false`），是半成品。IM 能力改由插件提供，
-   * IM 能力改由插件提供（外部网关通过本地 HTTP 端点接入）。
-   */
+  // msg.* 已于 2026-11-18 移除：原实现只能发不能收，IM 能力改由插件（外部网关）提供
   /** MCP 扩展服务器（L2）：配置里有什么 + 实际连上没连上，两个都如实报 */
   "mcp.status": {
     params: void;
@@ -1410,6 +1535,8 @@ export interface RpcContracts {
       profile?: {
         name: string;
         role: string;
+        /** 显式声明的注册角色 id（有就用它，没有才按岗位名推断） */
+        roleId?: string;
         goal: string;
         boundaries: string[];
         tools: string[];
@@ -1422,6 +1549,22 @@ export interface RpcContracts {
       };
       record?: { tasks: number; accepted: number; rejected: number; escalations: number };
       job?: { id: string; title: string; status: string };
+      /**
+       * 角色识别结果（2026-11-20）：这个岗位名最终会被当成哪个注册角色、
+       * 用哪个模板、置信多少。用户据此判断"这个成员的角色建得对不对"。
+       */
+      resolvedRole?: {
+        roleId: string;
+        name: string;
+        domains: string[];
+        /** 岗位模板相对路径（prompts/ 下）；自研角色为 null（走档案正文） */
+        template: string | null;
+        /** declared=显式声明 / inferred=按岗位名推断 / fallback=没匹配上，回落通用 */
+        source: "declared" | "inferred" | "fallback";
+        confidence: number;
+        mixed: boolean;
+        hits: string[];
+      };
     };
   };
   /**
@@ -1518,10 +1661,15 @@ export interface RpcContracts {
     params: { kind: "data" | "logs" };
     result: { ok: boolean; path: string };
   };
-  /** 排队输入：列出 / 清空 / 撤回一条 */
+  /**
+   * 排队输入（2026-11-20 扩展）：
+   *  - list/clear/remove：查看 / 清空本群 / 撤回一条
+   *  - update：改写一条排队内容
+   *  - now：立即发送——停掉本群当前这一轮，把这条排到最前先发
+   */
   "session.queue": {
-    params: { action: "list" | "clear" | "remove"; id?: string };
-    result: { items: QueueItem[] };
+    params: { action: "list" | "clear" | "remove" | "update" | "now"; id?: string; text?: string };
+    result: { items: QueueItem[]; ok?: boolean; error?: string };
   };
   /**
    * 回答她升级上来的问题 / 对任务契约做决定。
@@ -1683,7 +1831,7 @@ export interface RpcContracts {
       /** 壁纸整体强度（50–100，下限锁死防止文字压不住对比度） */
       wallpaperStrength?: number;
       /** 壁纸分层配置：各表面不透明度百分比与模糊像素 */
-      wallpaperLayers?: { rail?: number; center?: number; card?: number; blur?: number };
+      wallpaperLayers?: { rail?: number; paper?: number; blur?: number };
     };
     result: {
       ok: true;
@@ -1878,7 +2026,7 @@ export interface RpcContracts {
         icons?: Record<string, string>;
         /** M3-08：L0 语言包插件才有 */
         langs?: { lang: "zh" | "en"; strings: Record<string, string> }[];
-        /** 占用的卡槽（设置页据此标注「控制台视图」等） */
+        /** 占用的卡槽（设置页据此标注「全景台视图」等） */
         slots?: string[];
         /** 占内置视图卡槽时指名的视图 id */
         view?: string;
@@ -1981,6 +2129,25 @@ export interface RpcContracts {
       keep: number;
     };
   };
+  /**
+   * 插件详情「文件」页（2026-11-20）：列插件目录里的真实文件。
+   * 只读、只列目录内文件、跳过 `state/` 这类私有运行态。
+   */
+  "plugins.files": {
+    params: { id: string };
+    result: {
+      ok: boolean;
+      error?: string;
+      files: { path: string; bytes: number }[];
+      /** 文件太多被截断（界面要如实说，不假装完整） */
+      truncated?: boolean;
+    };
+  };
+  /** 读插件里的一个文本文件（代码 / README / manifest）；二进制与超大文件如实拒绝 */
+  "plugins.file": {
+    params: { id: string; path: string };
+    result: { ok: boolean; error?: string; text?: string; bytes?: number; truncated?: boolean };
+  };
   /** 回滚到某个历史版本（注意：与插件集快照的 `plugins.rollback` 是两件事） */
   "plugins.rollbackVersion": {
     params: { id: string; versionDir: string };
@@ -2010,7 +2177,9 @@ export interface RpcContracts {
     };
   };
   "plugins.toggle": {
-    params: { id: string; enabled: boolean };    result: { ok: true };
+    params: { id: string; enabled: boolean };
+    /** pending=true：第三方 L1/L2 的启用已转成决策卡，等用户拍板，此刻尚未启用（P0-#4） */
+    result: { ok: true; pending?: boolean };
   };
   /** 隔离试装：一次性进程里跑起来、调用一次、再杀干净（L2 走真实 MCP 握手） */
   "plugins.probe": {
@@ -2099,6 +2268,20 @@ export interface RpcContracts {
         description?: string;
         /** iframe 文档内容（已按白名单校验过 manifest） */
         html?: string;
+        /**
+         * iframe 文档的 `lynn-plugin://` 地址（渲染层优先用它，html 只作兜底）。
+         * 为什么不再用 srcDoc：srcdoc 继承宿主 CSP，插件内联脚本会被整段拦掉。
+         */
+        url?: string;
+        /** 独立工作台（U 档）：title/icon/entry + 文档内容与协议地址 */
+        workbench?: {
+          title: string;
+          icon: string;
+          entry: string;
+          sidebar: true;
+          html: string;
+          url?: string;
+        };
         /** 声明 stage.console 时的内置视图 id（渲染层注册表里的键） */
         view?: string;
         /** 插件档位 */
@@ -2121,8 +2304,8 @@ export interface RpcContracts {
       requestId?: string;
       /** 发起动作的 U 档插件 id（当前只有官方清理面板） */
       plugin: string;
-      /** 白名单动作：只读扫描 / 干跑 / 真清 / 资源报告 */
-      action: "scan" | "dryRun" | "clean" | "report";
+      /** 白名单动作：只读扫描 / 干跑 / 真清 / 任务产物深清理 / 资源报告 */
+      action: "scan" | "dryRun" | "clean" | "deepClean" | "report";
     };
     result:
       | { ok: true; requestId?: string; value: unknown }
