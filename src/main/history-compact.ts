@@ -11,6 +11,18 @@
  *     内容都不同，前缀缓存逐轮失效，省下的重放又按全价付回去。
  *  2. 折叠后模型若想重看，read_file 必须能重新给出全文。Toolkit 的"内容未变"
  *     记忆是同一实例级的，所以调用方折叠后要清一次（see Toolkit.forgetReads）。
+ *
+ * 2026-11-23 架构审查 #19 / L7：同一遍里也折早期 assistant 的 write_file/edit_file 参数。
+ * 只折 tool 结果不够——write_file 的全文在 assistant.tool_calls[].function.arguments 的
+ * JSON content 里，覆盖写 N 次 = N 份全文永驻上下文，分代折叠省下的重放被它吃回。
+ *  - 为什么折参数而不删消息：删 assistant 会破坏 tool_calls ↔ tool 配对，端点直接 400；
+ *    折参数后消息还在、id/name/type 不动，arguments 仍是合法 JSON（端点要解析）。
+ *  - 窗口与工具结果同代：只折「最后一条被折工具结果」之前的 assistant（keepRecent 语义
+ *    一致），保留窗口内的参数原文——成员刚写的内容还要靠它核对。
+ *  - 确定性：折叠文案只依赖 path + 原长 + head/tail，不带轮次/时间，保前缀缓存。
+ *  - 模型想重看被折的全文：read_file 该 path 即可（文件未改动时会重新给出全文）。
+ *  - outcome.folded 仍指工具结果条数（兼容旧调用方）；foldedArgs 计被折参数的 tool_call
+ *    数；savedChars 含两者。
  */
 
 import type { ChatMessage } from "./llm";
@@ -69,7 +81,11 @@ export interface CompactOptions {
 
 export interface CompactOutcome {
   messages: ChatMessage[];
+  /** 被折的工具结果条数（保持旧语义，调用方兼容） */
   folded: number;
+  /** 被折参数的 assistant tool_call 数（write_file/edit_file，2026-11-23 L7） */
+  foldedArgs: number;
+  /** 省下的字符数：工具结果 + 参数两者合计 */
   savedChars: number;
 }
 
@@ -88,11 +104,12 @@ export function compactToolHistory(messages: ChatMessage[], opts: CompactOptions
   for (let i = fromIndex; i < messages.length; i += 1) {
     if (messages[i].role === "tool") toolIdx.push(i);
   }
-  if (toolIdx.length <= keepRecent) return { messages, folded: 0, savedChars: 0 };
+  if (toolIdx.length <= keepRecent) return { messages, folded: 0, foldedArgs: 0, savedChars: 0 };
 
   const cutoff = toolIdx.length - keepRecent;
   const out = messages.slice();
   let folded = 0;
+  let foldedArgs = 0;
   let savedChars = 0;
 
   for (let k = 0; k < cutoff; k += 1) {
@@ -112,5 +129,53 @@ export function compactToolHistory(messages: ChatMessage[], opts: CompactOptions
     savedChars += text.length - note.length;
   }
 
-  return { messages: out, folded, savedChars };
+  // 早期 assistant 的 write/edit 全文参数（L7）：与工具结果同代窗口——
+  // 只折「最后一条被折工具结果」之前的 assistant，保留窗口内的参数原文。
+  const argsBefore = toolIdx[cutoff - 1];
+  for (let i = fromIndex; i < argsBefore; i += 1) {
+    const msg = out[i];
+    if (msg.role !== "assistant" || !msg.tool_calls?.length) continue;
+    let calls: NonNullable<ChatMessage["tool_calls"]> | null = null;
+    for (let c = 0; c < msg.tool_calls.length; c += 1) {
+      const call = msg.tool_calls[c];
+      const fnName = call.function?.name ?? "";
+      if (fnName !== "write_file" && fnName !== "edit_file") continue;
+      const rawArgs = call.function?.arguments;
+      if (typeof rawArgs !== "string" || rawArgs.length === 0) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawArgs);
+      } catch {
+        continue; // 非法 JSON 原样保留：不在折叠里制造新的前缀差异
+      }
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+      const args = parsed as Record<string, unknown>;
+      const path = typeof args.path === "string" ? args.path : "";
+      const fields = fnName === "write_file" ? ["content"] : ["old_string", "new_string"];
+      const next = { ...args };
+      let changed = false;
+      for (const field of fields) {
+        const text = next[field];
+        if (typeof text !== "string") continue;
+        if (text.startsWith(FOLD_MARK)) continue; // 已折不重折（幂等）
+        if (text.length < minChars) continue;
+        const head = text.slice(0, headChars);
+        const tail = text.slice(Math.max(headChars, text.length - tailChars));
+        next[field] =
+          `${FOLD_MARK}早期 ${fnName} 参数 ${field}（path=${path}，原文 ${text.length} 字符）已折叠，只保留开头与结尾。\n` +
+          `${head}\n…\n${tail}\n` +
+          "需要原文请 read_file 该路径（文件未改动时会重新给出全文）。";
+        changed = true;
+      }
+      if (!changed) continue;
+      const newArgs = JSON.stringify(next); // 折后仍是合法 JSON；path 等其余字段原样保留
+      if (!calls) calls = msg.tool_calls.slice();
+      calls[c] = { ...call, function: { ...call.function, arguments: newArgs } };
+      foldedArgs += 1;
+      savedChars += rawArgs.length - newArgs.length;
+    }
+    if (calls) out[i] = { ...msg, tool_calls: calls };
+  }
+
+  return { messages: out, folded, foldedArgs, savedChars };
 }

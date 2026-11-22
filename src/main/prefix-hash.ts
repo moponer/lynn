@@ -7,6 +7,11 @@
  *   cache_prefix_changed{ from:"a1b2", to:"c3d4", reason:"fold" }
  *
  * 只做轻量哈希（djb2），不上 crypto：每次请求都要算，同步开销必须可忽略。
+ *
+ * 2026-11-23 架构审查 #19 / L12③：工具部分从「只取 name」改为
+ * name + djb2(description + JSON.stringify(parameters))。描述/参数变化同样改变
+ * 请求前缀，只取名字时这类变化对指纹不可见——命中率掉了归因不到。
+ * schema 摘要仍走 djb2，每请求开销可忽略。
  */
 
 import type { ChatMessage, ToolSchema } from "./llm";
@@ -21,8 +26,9 @@ function djb2(text: string): string {
 }
 
 /**
- * 前缀指纹：system + 工具名序列 + 消息（role:content 拼接）。
- * 不包含 usage 之类不影响前缀的字段；工具只取名字（描述变化同属前缀，但极少变）。
+ * 前缀指纹：system + 工具面（name + schema 内容摘要）+ 消息（role:content 拼接）。
+ * 不包含 usage 之类不影响前缀的字段；工具的 description/parameters 变化必须可见，
+ * 否则命中率掉了归因不到（见头注 L12③）。
  */
 export function prefixFingerprint(input: {
   messages: ChatMessage[];
@@ -39,6 +45,11 @@ export function prefixFingerprint(input: {
     if (calls?.length) parts.push(`calls:${calls.map((c) => c.function?.name ?? "").join(",")}`);
     if (m.role === "tool") parts.push(`tool:${(m as { tool_call_id?: string }).tool_call_id ?? ""}`);
   }
-  const tools = (input.tools ?? []).map((t) => t.function.name).join(",");
+  const tools = (input.tools ?? [])
+    .map((t) => {
+      const schema = djb2(`${t.function.description ?? ""}${JSON.stringify(t.function.parameters ?? {})}`);
+      return `${t.function.name}:${schema}`;
+    })
+    .join(",");
   return djb2(`${tools}|${parts.join("|")}`);
 }
