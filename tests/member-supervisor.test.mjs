@@ -72,10 +72,18 @@ async function until(fn, ms = 6000, label = "条件") {
   assert.fail(`等待超时：${label}`);
 }
 
+// 工单 ID 系统生成（派生单追踪改造）：taskId 参数只是标签，返回系统回报的真 ID
 function start(kernel, taskId = "task-1") {
-  kernel.runTool("assign_task", { teamId: "t1", taskId, member: "林工", brief: `【目标】完成工单 ${taskId}\n【完成标准】产出结果文件，内容与源材料核对一致\n【材料与位置】材料文件在工作区\n【限制】只处理本单，不要动其他工单`, deadline: "30 分钟" });
-  const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === taskId);
+  // 简报带「先…再…」跨阶段信号 → medium（P2-C）：本组测的是巡检**次数上限 3**，
+  // 若判 small，P0-A 自主 turn 预算 2 会先于次数上限停手，测不到被测对象。
+  const out = String(kernel.runTool("assign_task", { teamId: "t1", taskId, member: "林工", brief: `【目标】完成工单 ${taskId}：先核对材料再产出结果文件\n【完成标准】产出结果文件，内容与源材料核对一致\n【材料与位置】材料文件在工作区\n【限制】只处理本单，不要动其他工单`, deadline: "30 分钟" }));
+  const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
+  const id = m[1];
+  const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === id);
+  assert.ok(plan, `应有 ${id} 的契约`);
   kernel.handle("decision.resolve", { id: plan.id, action: "start" });
+  return id;
 }
 
 test("巡检判定：3 分钟没动静 → 跟进；撞墙 3 次 → 优先跟进；冷却期内不重复", () => {
@@ -102,10 +110,10 @@ test("催办：nudgeMember 送进成员下一轮上下文，不重派、不中�
     await kernel.init();
     const { chat, seen } = scripted();
     kernel.memberChatFn = chat;
-    start(kernel);
+    const id1 = start(kernel);
     await until(() => seen.length >= 1, 5000, "成员开跑");
 
-    const r = kernel.nudgeMember("task-1", "你只能访问任务工作区，别再去读 F:/spiker");
+    const r = kernel.nudgeMember(id1, "你只能访问任务工作区，别再去读 F:/spiker");
     assert.match(r, /已送达/);
     await until(() => seen.some((s) => s.includes("【风铃补充指示】")), 6000, "补充指示进入上下文");
     assert.ok(
@@ -113,7 +121,7 @@ test("催办：nudgeMember 送进成员下一轮上下文，不重派、不中�
       "成员下一轮必须看到这句",
     );
     assert.equal(kernel.runningTaskIds().length, 1, "催办不重启成员");
-    kernel.handle("task.cancel", { taskId: "task-1" });
+    kernel.handle("task.cancel", { taskId: id1 });
   } finally {
     await kernel.dispose();
   }
@@ -125,7 +133,7 @@ test("巡检接线：命中就落「阿黎开始跟进」卡并起内部回合�
     await kernel.init();
     const { chat } = scripted(400);
     kernel.memberChatFn = chat;
-    start(kernel);
+    const id1 = start(kernel);
 
     // 只验接线：替换 submitTurnIfIdle（巡检改为走队列），免得真去调模型
     const turns = [];
@@ -133,7 +141,7 @@ test("巡检接线：命中就落「阿黎开始跟进」卡并起内部回合�
       turns.push({ text, internal: !!opts?.internal, ephemeral: !!opts?.ephemeral });
       kernel.busy = true; // 模拟正在跑，防止第二个 tick 抢先
     };
-    kernel.memberStepAt.set("task-1", Date.now() - 240_000);
+    kernel.memberStepAt.set(id1, Date.now() - 240_000);
     kernel.supervisorTick();
 
     assert.equal(turns.length, 1, "应当起一轮跟进");
@@ -148,7 +156,7 @@ test("巡检接线：命中就落「阿黎开始跟进」卡并起内部回合�
     kernel.busy = false;
     kernel.supervisorTick();
     assert.equal(turns.length, 1, "5 分钟节流：不允许连续起回合");
-    kernel.handle("task.cancel", { taskId: "task-1" });
+    kernel.handle("task.cancel", { taskId: id1 });
   } finally {
     await kernel.dispose();
   }
@@ -160,7 +168,7 @@ test("巡检收敛：同一张单超过上限次数就停手、交还用户（�
     await kernel.init();
     const { chat } = scripted(400);
     kernel.memberChatFn = chat;
-    start(kernel);
+    const id1 = start(kernel);
 
     const turns = [];
     kernel.submitTurnIfIdle = (text) => {
@@ -171,7 +179,7 @@ test("巡检收敛：同一张单超过上限次数就停手、交还用户（�
     // 模拟"过了很久、这张单又没动静了，巡检再次命中"的场景
     const fire = (n) => {
       for (let i = 0; i < n; i += 1) {
-        kernel.memberStepAt.set("task-1", Date.now() - 240_000);
+        kernel.memberStepAt.set(id1, Date.now() - 240_000);
         kernel.lastSupervisorAt = 0;
         kernel.supervisorNoted.clear();
         kernel.supervisorTick();
@@ -186,7 +194,7 @@ test("巡检收敛：同一张单超过上限次数就停手、交还用户（�
       feed.some((c) => (c.text ?? "").includes("先停手") && (c.text ?? "").includes("等你拍板")),
       "超过上限要如实停手并交还用户，而不是无限叫醒",
     );
-    kernel.handle("task.cancel", { taskId: "task-1" });
+    kernel.handle("task.cancel", { taskId: id1 });
   } finally {
     await kernel.dispose();
   }

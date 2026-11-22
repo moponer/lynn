@@ -45,13 +45,20 @@ const assign = (kernel, extra) =>
     ...extra,
   });
 
+// 工单 ID 系统生成（派生单追踪改造）：从 assign_task 返回文案解析真 ID
+const parseTaskId = (out) => {
+  const m = String(out).match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m, `派单要回报系统生成的任务 ID：${String(out).slice(0, 160)}`);
+  return m[1];
+};
+
 test("小任务：自动给 8 轮 / 120K，证据默认 optional", () => {
   const { kernel, tasks } = setup();
   kernel.handle("config.prefs", { autoStart: true });
   const reply = assign(kernel, { taskId: "task-a" });
   assert.match(reply, /小任务配置：8 轮 \/ 120K/);
   assert.match(reply, /按交付结果验收/);
-  assert.equal(tasks.get("task-a").evidencePolicy, "optional");
+  assert.equal(tasks.get(parseTaskId(reply)).evidencePolicy, "optional");
 });
 
 test("用户要结果：审计类简报也不再自动强制证据，默认 optional", () => {
@@ -59,31 +66,31 @@ test("用户要结果：审计类简报也不再自动强制证据，默认 opti
   kernel.handle("config.prefs", { autoStart: true });
   const reply = assign(kernel, { taskId: "task-b", title: "权限配置审计", brief: AUDIT });
   assert.match(reply, /按交付结果验收/);
-  assert.equal(tasks.get("task-b").evidencePolicy, "optional", "不再因为简报里有“审计”就卡证据");
+  assert.equal(tasks.get(parseTaskId(reply)).evidencePolicy, "optional", "不再因为简报里有“审计”就卡证据");
 });
 
 test("显式 evidencePolicy 覆盖自动判定", () => {
   const { kernel, tasks } = setup();
   kernel.handle("config.prefs", { autoStart: true });
-  assign(kernel, { taskId: "task-c", evidencePolicy: "required" });
-  assert.equal(tasks.get("task-c").evidencePolicy, "required");
+  const idC = parseTaskId(assign(kernel, { taskId: "task-c", evidencePolicy: "required" }));
+  assert.equal(tasks.get(idC).evidencePolicy, "required");
 });
 
 test("普通任务空证据回报：不再被挡，工单进入待审查", () => {
   const { root, kernel, tasks } = setup();
   kernel.handle("config.prefs", { autoStart: true });
-  assign(kernel, { taskId: "task-a" });
+  const idA = parseTaskId(assign(kernel, { taskId: "task-a" }));
   // 无模型时成员开不了工，手动推到位，只验证证据策略这一段
-  tasks.transition("task-a", "in_progress");
+  tasks.transition(idA, "in_progress");
 
   const msg = kernel.runTool("review_result", {
     teamId: "t1",
-    taskId: "task-a",
+    taskId: idA,
     member: "林工",
     text: "【完成】周报已整理",
     evidence: [],
   });
   assert.match(msg, /证据可选|待审查/);
-  assert.equal(tasks.get("task-a").status, "in_review", "普通任务无证据也能进审查");
-  assert.equal(tasks.get("task-a").evidence.length, 0);
+  assert.equal(tasks.get(idA).status, "in_review", "普通任务无证据也能进审查");
+  assert.equal(tasks.get(idA).evidence.length, 0);
 });

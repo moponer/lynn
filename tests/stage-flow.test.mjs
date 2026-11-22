@@ -69,8 +69,10 @@ function setup({ withAcceptor = false } = {}) {
   return { root, kernel, teams, tasks: new TaskStore(root) };
 }
 
+// 措辞对齐 P2-C 规模判定（2026-11-22）：「写一篇」命中 WRITE_HEAVY 会判 large；
+// 中档夹具用「先…再…」跨阶段信号（hard=1 → medium），保持本测试「中档 4 段」的原意。
 const BRIEF_MEDIUM = [
-  "【目标】写一篇赞叹秋季的散文，落到 article.md",
+  "【目标】把秋季素材整理成赞叹秋天的散文，落到 article.md；先列意象再成文",
   "【完成标准】主题句明确；至少有 3 处季节意象；通读无占位符",
   "【材料与位置】无外部材料，直接在工作区产出",
   "【限制】不要写诗，不要套模板，不要出现 TODO",
@@ -174,20 +176,24 @@ test("派单落阶段账，开工推进契约，查进度带阶段而不是让�
   const { kernel, tasks } = setup();
   try {
     await kernel.init();
-    kernel.runTool("assign_task", { ...ASSIGN_MEDIUM, taskId: "task-s1" });
-    const rec = tasks.get("task-s1");
+    const out = String(kernel.runTool("assign_task", { ...ASSIGN_MEDIUM, taskId: "task-s1" }));
+    // 工单 ID 系统生成：从派单回报里解析真 ID
+    const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
+    const idS1 = m[1];
+    const rec = tasks.get(idS1);
     assert.ok(rec.stagePlan, "派单就该把阶段清单落单");
     assert.equal(rec.stagePlan.stages[0].id, "contract");
     assert.equal(rec.stagePlan.stages[0].status, "active", "建单时只有契约段在执行");
     assert.equal(rec.scale, "medium", "规模要落单（小任务验收下沉靠它）");
-    start(kernel, "task-s1");
-    const after = tasks.get("task-s1");
+    start(kernel, idS1);
+    const after = tasks.get(idS1);
     assert.equal(after.stagePlan.stages.find((s) => s.id === "contract").status, "done", "用户点开始 = 契约段完成");
     assert.equal(after.stagePlan.stages.find((s) => s.id === "produce").status, "active");
-    const poll = kernel.runTool("check_progress", { taskId: "task-s1" });
+    const poll = kernel.runTool("check_progress", { taskId: idS1 });
     assert.match(poll, /阶段 1\/4/, "查进度直接给「阶段 x/y」，不让模型自己数");
     // 界面读同一份阶段账（2026-11-15）：台账一行就能看见走到第几段，不用点开问风铃
-    const track = kernel.handle("session.snapshot").board.track.find((t) => t.id === "task-s1");
+    const track = kernel.handle("session.snapshot").board.track.find((t) => t.id === idS1);
     assert.ok(track?.stage, "快照要带阶段摘要");
     assert.equal(track.stage.total, 4);
     assert.equal(track.stage.done, 1);
@@ -201,22 +207,26 @@ test("成员回报推进产出段；通过后验收段完成；汇报齐了由�
   try {
     await kernel.init();
     kernel.memberChatFn = scriptedChat(WORKER_SCRIPT);
-    kernel.runTool("assign_task", { ...ASSIGN_MEDIUM, taskId: "task-s2" });
-    start(kernel, "task-s2");
-    await until(() => tasks.get("task-s2")?.status === "in_review", 9000, "回报进待审查");
-    const afterReport = tasks.get("task-s2");
+    const out = String(kernel.runTool("assign_task", { ...ASSIGN_MEDIUM, taskId: "task-s2" }));
+    // 工单 ID 系统生成：从派单回报里解析真 ID
+    const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
+    const idS2 = m[1];
+    start(kernel, idS2);
+    await until(() => tasks.get(idS2)?.status === "in_review", 9000, "回报进待审查");
+    const afterReport = tasks.get(idS2);
     assert.equal(afterReport.stagePlan.stages.find((s) => s.id === "produce").status, "done", "成员交了活 = 产出段完成");
     assert.equal(afterReport.stagePlan.stages.find((s) => s.id === "verify").status, "active");
 
-    kernel.runTool("read_artifact", { taskId: "task-s2" });
-    const acc = kernel.runTool("accept_or_reject", { taskId: "task-s2", member: "写作者", verdict: "accept" });
+    kernel.runTool("read_artifact", { taskId: idS2 });
+    const acc = kernel.runTool("accept_or_reject", { taskId: idS2, member: "写作者", verdict: "accept" });
     assert.match(acc, /阶段/, "验收结果要带上阶段进度");
-    const afterAccept = tasks.get("task-s2");
+    const afterAccept = tasks.get(idS2);
     assert.equal(afterAccept.stagePlan.stages.find((s) => s.id === "verify").status, "done");
     assert.equal(afterAccept.stagePlan.finalized, false, "汇报还没交，不许收尾");
 
-    kernel.runTool("report_to_user", { taskId: "task-s2", conclusion: "散文已交付并归档" });
-    const afterReportUser = tasks.get("task-s2");
+    kernel.runTool("report_to_user", { taskId: idS2, conclusion: "散文已交付并归档" });
+    const afterReportUser = tasks.get(idS2);
     assert.equal(afterReportUser.stagePlan.stages.find((s) => s.id === "report").status, "done");
     assert.equal(afterReportUser.stagePlan.finalized, true, "全阶段齐了由代码生成最终验收表");
   } finally {
@@ -229,13 +239,17 @@ test("打回：产出段拉回执行中，未过项落在单上并进重派简�
   try {
     await kernel.init();
     kernel.memberChatFn = scriptedChat(WORKER_SCRIPT);
-    kernel.runTool("assign_task", { ...ASSIGN_MEDIUM, taskId: "task-s3" });
-    start(kernel, "task-s3");
-    await until(() => tasks.get("task-s3")?.status === "in_review", 9000, "回报进待审查");
+    const out = String(kernel.runTool("assign_task", { ...ASSIGN_MEDIUM, taskId: "task-s3" }));
+    // 工单 ID 系统生成：从派单回报里解析真 ID
+    const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
+    const idS3 = m[1];
+    start(kernel, idS3);
+    await until(() => tasks.get(idS3)?.status === "in_review", 9000, "回报进待审查");
 
-    kernel.runTool("read_artifact", { taskId: "task-s3" });
+    kernel.runTool("read_artifact", { taskId: idS3 });
     const rej = kernel.runTool("accept_or_reject", {
-      taskId: "task-s3",
+      taskId: idS3,
       member: "写作者",
       verdict: "reject",
       what: "季节意象只有 1 处",
@@ -244,14 +258,14 @@ test("打回：产出段拉回执行中，未过项落在单上并进重派简�
       failedChecks: ["季节意象不少于 3 处"],
     });
     assert.match(rej, /只重做/, "要明确告诉它只重做未过项");
-    const rec = tasks.get("task-s3");
+    const rec = tasks.get(idS3);
     assert.equal(rec.stagePlan.stages.find((s) => s.id === "produce").status, "active", "只把产出段拉回执行中");
     assert.equal(rec.stagePlan.stages.find((s) => s.id === "verify").status, "pending", "旧验收作废");
     assert.deepEqual(rec.reworkFocus.items, ["季节意象不少于 3 处"]);
 
-    const rework = kernel.runTool("assign_task", { ...ASSIGN_MEDIUM, taskId: "task-s3", reworkTaskId: "task-s3" });
+    const rework = kernel.runTool("assign_task", { ...ASSIGN_MEDIUM, taskId: "task-s3", reworkTaskId: idS3 });
     assert.match(rework, /本轮只重做未过项：季节意象不少于 3 处/, "重派时必须把未过项写在成员看得到的地方");
-    assert.equal(tasks.get("task-s3").stagePlan.stages.length, 4, "重做不新建阶段");
+    assert.equal(tasks.get(idS3).stagePlan.stages.length, 4, "重做不新建阶段");
   } finally {
     await kernel.dispose();
   }
@@ -268,16 +282,20 @@ test("小任务不另起验收员：判据少的事由风铃看核对清单拍�
       wakes.push(`${taskId}::${member}`);
       orig(taskId, member, text);
     };
-    kernel.runTool("assign_task", {
+    const out = String(kernel.runTool("assign_task", {
       teamId: "t1",
       taskId: "task-s4",
       member: "写作者",
       brief: "【目标】写一段 200 字短文\n【完成标准】有结论\n【材料与位置】工作区\n【限制】不要跑题",
       deadline: "10 分钟",
-    });
-    assert.equal(tasks.get("task-s4").scale, "small");
-    start(kernel, "task-s4");
-    await until(() => wakes.includes("task-s4::写作者"), 9000, "小任务直接叫醒风铃");
+    }));
+    // 工单 ID 系统生成：从派单回报里解析真 ID
+    const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
+    const idS4 = m[1];
+    assert.equal(tasks.get(idS4).scale, "small");
+    start(kernel, idS4);
+    await until(() => wakes.includes(`${idS4}::写作者`), 9000, "小任务直接叫醒风铃");
     assert.equal(
       kernel.handle("session.snapshot").feed.some((c) => c.badge === "验收"),
       false,

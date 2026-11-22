@@ -76,14 +76,19 @@ function setup() {
   return { root, kernel, tasks: new TaskStore(root) };
 }
 
-const assign = (kernel, taskId) =>
-  kernel.runTool("assign_task", {
+// 工单 ID 系统生成（派生单追踪改造）：taskId 参数只是标签，返回系统回报的真 ID
+const assign = (kernel, taskId) => {
+  const out = String(kernel.runTool("assign_task", {
     teamId: "t1",
     taskId,
     member: "审计员",
     brief: "【目标】审一遍并写报告\n【完成标准】输出 report.md 且结论清楚\n【材料与位置】工作区\n【限制】只读不改源",
     deadline: "30 分钟",
-  });
+  }));
+  const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
+  return m[1];
+};
 
 const start = (kernel, taskId) => {
   const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === taskId);
@@ -175,8 +180,8 @@ test("成员交回报 → 顾问审一次并落卡；同一单不会审第二次
         ]),
       };
     };
-    assign(kernel, "task-1");
-    start(kernel, "task-1");
+    const id1 = assign(kernel, "task-1");
+    start(kernel, id1);
     await until(
       () => kernel.handle("session.snapshot").feed.some((c) => c.badge === "顾问"),
       8000,
@@ -187,10 +192,10 @@ test("成员交回报 → 顾问审一次并落卡；同一单不会审第二次
     assert.match(card.body ?? "", /值得看/);
     assert.match(card.body ?? "", /依据：/);
     assert.match(card.title ?? "", /顾问意见/);
-    assert.ok(tasks.get("task-1"), "工单还在（顾问不改状态）");
+    assert.ok(tasks.get(id1), "工单还在（顾问不改状态）");
 
     // 再调一次：同一单不重复审
-    await kernel.consultAdvisorFor("task-1", kernel.currentThreadId, "again", []);
+    await kernel.consultAdvisorFor(id1, kernel.currentThreadId, "again", []);
     assert.equal(calls, 1, "每单只审一次");
   } finally {
     await kernel.dispose();
@@ -209,9 +214,9 @@ test("顾问关掉 / 调用失败：都不影响回报与工单状态", async ()
     kernel.advisorChatFn = async () => {
       throw new Error("顾问端点 500");
     };
-    assign(kernel, "task-1");
-    start(kernel, "task-1");
-    await until(() => tasks.get("task-1")?.status === "in_review", 8000, "回报进待审查");
+    const id1 = assign(kernel, "task-1");
+    start(kernel, id1);
+    await until(() => tasks.get(id1)?.status === "in_review", 8000, "回报进待审查");
     // 失败只记日志，不落"顾问看过了"的假卡
     assert.ok(!kernel.handle("session.snapshot").feed.some((c) => c.badge === "顾问"));
   } finally {

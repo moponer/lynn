@@ -108,7 +108,7 @@ test("自动档：只读授权由风铃授予即生效，不再标成「等用�
     kernel.handle("permission.set", { mode: "auto" });
     kernel.handle("config.prefs", { autoStart: true });
     const grant = fs.mkdtempSync(path.join(os.tmpdir(), "lynn-auth-grant-"));
-    kernel.runTool("assign_task", {
+    const out = String(kernel.runTool("assign_task", {
       teamId: "t1",
       taskId: "task-3",
       member: "阿计",
@@ -116,9 +116,13 @@ test("自动档：只读授权由风铃授予即生效，不再标成「等用�
       deadline: "30 分钟",
       acceptance: ["周报存在", "数字一致", "无占位符"],
       readRoots: [grant],
-    });
-    assert.deepEqual(tasks.get("task-3").readRoots, [path.resolve(grant)], "她授予的只读要真的落权");
-    const notes = cases.readTimeline("task-3").map((e) => e.text);
+    }));
+    // 工单 ID 系统生成：从派单回报里解析真 ID
+    const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
+    const id3 = m[1];
+    assert.deepEqual(tasks.get(id3).readRoots, [path.resolve(grant)], "她授予的只读要真的落权");
+    const notes = cases.readTimeline(id3).map((e) => e.text);
     assert.ok(
       notes.some((t) => /风铃授予只读授权/.test(t)),
       `授权归属要写清是谁给的（实际：${notes.join(" | ")}）`,

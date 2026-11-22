@@ -101,7 +101,7 @@ test("派单：禁区/取舍/型态落进工单与契约卡", async () => {
   const { kernel } = setup();
   try {
     await kernel.init();
-    const r = kernel.runTool("assign_task", {
+    const r = String(kernel.runTool("assign_task", {
       teamId: "t1",
       taskId: "task-1",
       member: "林工",
@@ -111,16 +111,20 @@ test("派单：禁区/取舍/型态落进工单与契约卡", async () => {
       forbidden: ["不许把测试 skip 掉", "不许 mock 被测对象"],
       priority: "算得对 > 做得全 > 做得快",
       mode: "explore",
-    });
+    }));
     assert.doesNotMatch(r, /简报不合格|已退回/, "可选参数不该把简报退回");
+    // 工单 ID 系统生成：从返回文案解析真 ID
+    const m = r.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    assert.ok(m, `派单要回报系统生成的任务 ID：${r.slice(0, 160)}`);
+    const id1 = m[1];
 
-    const rec = kernel.taskStore.get("task-1");
+    const rec = kernel.taskStore.get(id1);
     assert.deepEqual(rec.forbidden, ["不许把测试 skip 掉", "不许 mock 被测对象"], "禁区随单落盘");
     assert.equal(rec.priority, "算得对 > 做得全 > 做得快");
     assert.equal(rec.mode, "explore");
 
     // 契约卡上要看得见（用户点「开始」前就该知道这次的红线）
-    const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === "task-1");
+    const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === id1);
     assert.ok(plan, "应有任务契约");
     assert.match(plan.detail, /禁区（不许做）/);
     assert.match(plan.detail, /算得对 > 做得全/);

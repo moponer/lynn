@@ -88,18 +88,26 @@ function setup(withAcceptor) {
 }
 
 /**
- * 判据给 3 条 = 中任务（2026-11-15 起小任务不另起验收员，验收下沉只对中/大任务生效）。
- * 这里测的是「验收下沉的路由」，不是规模判定，所以用中任务。
+ * 验收下沉只对中/大任务生效（2026-11-15），所以显式给 scale=medium。
+ * 2026-11-22：原先靠"3 条判据"隐式落中任务，但规模判定已改成看难度信号不看条数，
+ * 这份简报会被判 small → 不走验收员。这里测的是「验收下沉的路由」，不是规模判定，
+ * 所以把规模显式钉住（顺带覆盖 assign_task.scale 这个新参数）。
  */
-const assign = (kernel, taskId) =>
-  kernel.runTool("assign_task", {
+// 工单 ID 系统生成（派生单追踪改造）：taskId 参数只是标签，返回系统回报的真 ID
+const assign = (kernel, taskId) => {
+  const out = String(kernel.runTool("assign_task", {
     teamId: "t1",
     taskId,
     member: "执行员",
     brief: "【目标】写一份报告\n【完成标准】输出 report.md 且结论清楚\n【材料与位置】工作区\n【限制】只读不改源",
     deadline: "30 分钟",
+    scale: "medium",
     acceptance: ["report.md 存在", "结论清楚", "无占位符"],
-  });
+  }));
+  const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
+  return m[1];
+};
 
 const start = (kernel, taskId) => {
   const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === taskId);
@@ -139,8 +147,8 @@ test("有验收员：执行成员回报后验收员开工，风铃不被执行�
     await kernel.init();
     kernel.memberChatFn = scriptedChat([...workerScript, ...acceptorScript]);
     const wakes = spyWake(kernel);
-    assign(kernel, "task-1");
-    start(kernel, "task-1");
+    const id1 = assign(kernel, "task-1");
+    start(kernel, id1);
     // 验收员开工：群里出现「验收」卡
     await until(() => kernel.handle("session.snapshot").feed.some((c) => c.badge === "验收"), 8000, "验收员开工卡");
     // 验收员交【验收结论】：自己的回报卡 + 这时才叫醒风铃
@@ -149,14 +157,14 @@ test("有验收员：执行成员回报后验收员开工，风铃不被执行�
       8000,
       "验收员的结论卡",
     );
-    await until(() => wakes.includes("task-1::验收员"), 8000, "风铃被验收员的结论叫醒");
+    await until(() => wakes.includes(`${id1}::验收员`), 8000, "风铃被验收员的结论叫醒");
     assert.equal(
-      wakes.includes("task-1::执行员"),
+      wakes.includes(`${id1}::执行员`),
       false,
       `执行成员的回报不该直接叫醒风铃（实际叫醒：${wakes.join("、") || "无"}）`,
     );
     // 验收员跑的确实是「验收」简报，不是执行简报
-    const assigns = teams.readAssignments("t1", "task-1").filter((a) => a.member === "验收员");
+    const assigns = teams.readAssignments("t1", id1).filter((a) => a.member === "验收员");
     assert.ok(assigns.length >= 1, "验收员应有自己的派单记录");
     assert.match(assigns[0].text, /验收结论/, "验收员的简报要求以【验收结论】交回报");
   } finally {
@@ -170,9 +178,9 @@ test("没验收员：回落老行为，执行成员回报直接叫醒风铃", as
     await kernel.init();
     kernel.memberChatFn = scriptedChat(workerScript);
     const wakes = spyWake(kernel);
-    assign(kernel, "task-2");
-    start(kernel, "task-2");
-    await until(() => wakes.includes("task-2::执行员"), 8000, "风铃被执行成员回报叫醒（回落路径）");
+    const id2 = assign(kernel, "task-2");
+    start(kernel, id2);
+    await until(() => wakes.includes(`${id2}::执行员`), 8000, "风铃被执行成员回报叫醒（回落路径）");
     assert.equal(kernel.handle("session.snapshot").feed.some((c) => c.badge === "验收"), false, "不该有验收卡");
   } finally {
     await kernel.dispose();

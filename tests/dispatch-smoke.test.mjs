@@ -38,33 +38,41 @@ const assign = (kernel) =>
     deadline: "周五",
   });
 
+// 工单 ID 系统生成（派生单追踪改造）：从 assign_task 返回文案解析真 ID
+const parseTaskId = (out) => {
+  const m = String(out).match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m, `派单要回报系统生成的任务 ID：${String(out).slice(0, 160)}`);
+  return m[1];
+};
+
 test("默认不自动开工：派单先出任务契约，工单停在 todo", () => {
   const { kernel, tasks } = setup();
   const reply = assign(kernel);
   assert.match(reply, /等待确认|呈给用户/);
-  assert.equal(tasks.get("task-1").status, "todo");
+  const id1 = parseTaskId(reply);
+  assert.equal(tasks.get(id1).status, "todo");
 
   const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan");
   assert.ok(plan, "应有一张任务契约卡");
-  assert.equal(plan.jobId, "task-1");
+  assert.equal(plan.jobId, id1);
   assert.ok(plan.plan.acceptance.length > 0);
-  assert.ok(!fs.existsSync(path.join(kernel.dataRoot, "team", "t1", "assignments", "task-1.jsonl")));
+  assert.ok(!fs.existsSync(path.join(kernel.dataRoot, "team", "t1", "assignments", `${id1}.jsonl`)));
 });
 
 test("用户确认后才尝试开工；无模型时如实告知并停在待办，派单记录仍落盘", () => {
   const { root, kernel, tasks } = setup();
-  assign(kernel);
+  const id1 = parseTaskId(assign(kernel));
   const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan");
   const r = kernel.handle("decision.resolve", { id: plan.id, action: "start" });
   assert.equal(r.ok, true);
 
   // 起不来就不许留在"进行中"：停在待办，台账上不会出现永远转圈的单
-  assert.equal(tasks.get("task-1").status, "todo");
-  const assigns = fs.readFileSync(path.join(root, "team", "t1", "assignments", "task-1.jsonl"), "utf-8");
+  assert.equal(tasks.get(id1).status, "todo");
+  const assigns = fs.readFileSync(path.join(root, "team", "t1", "assignments", `${id1}.jsonl`), "utf-8");
   assert.ok(assigns.includes('"kind":"assign"'));
   // 工作区与简报包不建（没模型就没开工，不能先承诺工作区）
-  assert.ok(!fs.existsSync(path.join(root, "tasks", "task-1", "workspace")));
-  assert.equal(kernel.runTool("check_progress", { teamId: "t1", taskId: "task-1" }).includes('"running": false'), true);
+  assert.ok(!fs.existsSync(path.join(root, "tasks", id1, "workspace")));
+  assert.equal(kernel.runTool("check_progress", { teamId: "t1", taskId: id1 }).includes('"running": false'), true);
 
   const feed = kernel.handle("session.snapshot").feed.map((c) => c.text ?? "").join("\n");
   assert.match(feed, /模型未配置/);

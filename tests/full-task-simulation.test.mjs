@@ -125,28 +125,32 @@ test("模拟任务全链路：派单 → 骨架稿被拒 → checks 回报 → �
     };
 
     // 2) 派单 → 契约确认 → 成员后台真跑
-    kernel.runTool("assign_task", {
+    const assigned = String(kernel.runTool("assign_task", {
       teamId: "t1",
       taskId: "WO-SIM",
       member: "林工",
       brief:
         "【目标】把 9 月材料整理成月报\n【完成标准】数字与源材料核对一致、产出 report.md\n【材料与位置】工作区\n【限制】不要改源材料",
       deadline: "30 分钟",
-    });
-    const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === "WO-SIM");
+    }));
+    // 工单 ID 系统生成：从返回文案解析真 ID
+    const m = assigned.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    assert.ok(m, `派单要回报系统生成的任务 ID：${assigned.slice(0, 160)}`);
+    const simId = m[1];
+    const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === simId);
     assert.ok(plan, "派单先出任务契约");
     assert.equal(kernel.handle("decision.resolve", { id: plan.id, action: "start" }).ok, true);
 
-    await until(() => tasks.get("WO-SIM")?.status === "in_review", 10000, "回报进入待审查");
+    await until(() => tasks.get(simId)?.status === "in_review", 10000, "回报进入待审查");
 
     // 3) 成员工具真的落了盘（不是模拟出来的返回值）
-    const ws = tasks.get("WO-SIM").workspaceRoot;
+    const ws = tasks.get(simId).workspaceRoot;
     assert.ok(ws, "工单要有工作区");
     assert.ok(fs.existsSync(path.join(ws, "report.md")), "report.md 真的被写进工作区");
     assert.ok(fs.existsSync(path.join(ws, "data.csv")), "data.csv 真的被写进工作区");
 
     // 4) 骨架稿确实被挡回去了：最终回报不含 TODO，且带核对清单
-    const reportCards = kernel.handle("session.snapshot").feed.filter((c) => c.jobId === "WO-SIM");
+    const reportCards = kernel.handle("session.snapshot").feed.filter((c) => c.jobId === simId);
     const joined = reportCards.map((c) => `${c.title ?? ""}${c.body ?? ""}`).join("\n");
     assert.ok(!joined.includes("TODO 待补充"), "骨架稿不能成为最终回报");
     assert.match(joined, /核对清单/, "核对清单进了回报");
@@ -155,7 +159,7 @@ test("模拟任务全链路：派单 → 骨架稿被拒 → checks 回报 → �
     // 5) 顾问独立审了一次，且只审一次
     await until(() => kernel.handle("session.snapshot").feed.some((c) => c.badge === "顾问"), 8000, "顾问卡");
     assert.equal(advisorCalls, 1);
-    assert.equal(tasks.get("WO-SIM").status, "in_review", "顾问不改工单状态");
+    assert.equal(tasks.get(simId).status, "in_review", "顾问不改工单状态");
 
     // 6) 项目记忆：只写进当前项目；写入走当轮提示，不热改 system（缓存修复 B3）
     const saved = kernel.runTool("save_memory", { scope: "project", entry: "本项目月报口径：GMV 不含税" });
@@ -168,7 +172,7 @@ test("模拟任务全链路：派单 → 骨架稿被拒 → checks 回报 → �
     //    （自动档不弹卡是 2026-11-15 的口径；这一段要走"询问档"才测得到族放行）
     kernel.handle("permission.set", { mode: "ask" });
     const before = kernel.handle("session.snapshot").board.decisions.length;
-    const waiting = kernel.awaitCommandApproval("林工", "WO-SIM", "del data.csv.bak");
+    const waiting = kernel.awaitCommandApproval("林工", simId, "del data.csv.bak");
     await until(
       () => kernel.handle("session.snapshot").board.decisions.some((d) => d.kind === "approval"),
       3000,
@@ -178,14 +182,14 @@ test("模拟任务全链路：派单 → 骨架稿被拒 → checks 回报 → �
     assert.equal(approval.family, "delete");
     assert.equal(kernel.handle("decision.resolve", { id: approval.id, action: "start", always: true }).ok, true);
     assert.equal((await waiting).ok, true);
-    assert.equal((await kernel.awaitCommandApproval("林工", "WO-SIM", "del old.tmp")).ok, true);
+    assert.equal((await kernel.awaitCommandApproval("林工", simId, "del old.tmp")).ok, true);
     assert.equal(kernel.handle("session.snapshot").board.decisions.length, before, "同族不再弹卡");
 
     // 8) 验收归档
-    const done = kernel.handle("task.decide", { taskId: "WO-SIM", action: "approve" });
+    const done = kernel.handle("task.decide", { taskId: simId, action: "approve" });
     assert.equal(done.ok, true);
     assert.equal(done.status, "done");
-    assert.equal(tasks.get("WO-SIM").status, "done");
+    assert.equal(tasks.get(simId).status, "done");
   } finally {
     await kernel.dispose();
   }

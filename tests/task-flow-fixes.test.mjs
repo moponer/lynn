@@ -60,8 +60,13 @@ function seedModel(root) {
   );
 }
 
-const assign = (kernel, taskId, extra = {}) =>
-  kernel.runTool("assign_task", { teamId: "t1", taskId, member: "林工", brief: BRIEF, deadline: "周五", ...extra });
+// 工单 ID 系统生成（派生单追踪改造）：taskId 参数只是标签，返回系统回报的真 ID
+const assign = (kernel, taskId, extra = {}) => {
+  const out = String(kernel.runTool("assign_task", { teamId: "t1", taskId, member: "林工", brief: BRIEF, deadline: "周五", ...extra }));
+  const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
+  return m[1];
+};
 
 async function until(fn, ms = 8000, label = "条件") {
   const started = Date.now();
@@ -78,9 +83,9 @@ test("check_progress：不给 teamId 时按工单认团队，不再误报「本�
   seedMember(root, "t2", "王工"); // 两支活跃队 → resolveTeamId(undefined) 给不出唯一答案
   const kernel = new Kernel(root);
   kernel.handle("config.prefs", { autoStart: false });
-  assign(kernel, "task-a");
+  const idA = assign(kernel, "task-a");
 
-  const out = kernel.runTool("check_progress", { taskId: "task-a" });
+  const out = kernel.runTool("check_progress", { taskId: idA });
   assert.doesNotMatch(out, /本机还没有任何团队/, "工单在手就必须认得出团队");
   assert.match(out, /"assigns"/);
   // 真没有这张单时也别冒充"没团队"
@@ -118,14 +123,18 @@ test("assign_task：显式轮次低于 8 被抬到下限并说明（3 轮只能�
   const kernel = new Kernel(root);
   kernel.handle("config.prefs", { autoStart: false });
 
-  const reply = assign(kernel, "task-a", { maxTurns: 3 });
+  const reply = String(kernel.runTool("assign_task", { teamId: "t1", taskId: "task-a", member: "林工", brief: BRIEF, deadline: "周五", maxTurns: 3 }));
   assert.match(reply, /下限 8 轮/);
-  const pending = [...kernel.pendingPlans.values()].find((p) => p.taskId === "task-a");
+  const mA = reply.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(mA, `派单要回报系统生成的任务 ID：${reply.slice(0, 160)}`);
+  const pending = [...kernel.pendingPlans.values()].find((p) => p.taskId === mA[1]);
   assert.equal(pending.maxTurns, 8, "派出去的轮次必须是下限后的值");
 
   // 给上限以内的值照旧（不越权改大）
-  assign(kernel, "task-b", { maxTurns: 12 });
-  assert.equal([...kernel.pendingPlans.values()].find((p) => p.taskId === "task-b").maxTurns, 12);
+  // 第二张单显式给不同标题：无 NODE_TEST_CONTEXT 时内容级去重闸生效，
+  // 同成员同标题会被归并进第一张单，这里要的是两张独立的单。
+  const idB = assign(kernel, "task-b", { maxTurns: 12, title: "另一份独立文档" });
+  assert.equal([...kernel.pendingPlans.values()].find((p) => p.taskId === idB).maxTurns, 12);
 });
 
 test("read_artifact：读得到 docx 正文与表格；没有产物时如实说", () => {
@@ -133,9 +142,9 @@ test("read_artifact：读得到 docx 正文与表格；没有产物时如实说"
   seedMember(root);
   const kernel = new Kernel(root);
   kernel.handle("config.prefs", { autoStart: false });
-  assign(kernel, "task-a");
+  const idA = assign(kernel, "task-a");
 
-  const artDir = path.join(root, "tasks", "task-a", "artifacts");
+  const artDir = path.join(root, "tasks", idA, "artifacts");
   fs.mkdirSync(artDir, { recursive: true });
   fs.writeFileSync(
     path.join(artDir, "周报.docx"),
@@ -149,19 +158,20 @@ test("read_artifact：读得到 docx 正文与表格；没有产物时如实说"
     }),
   );
   const tasks = new TaskStore(root);
-  tasks.setDeliverables("task-a", [
+  tasks.setDeliverables(idA, [
     { path: "C:\\tmp\\周报.docx", ref: "artifacts/周报.docx", at: new Date().toISOString() },
   ]);
 
-  const out = kernel.runTool("read_artifact", { taskId: "task-a" });
+  const out = kernel.runTool("read_artifact", { taskId: idA });
   assert.match(out, /产物：artifacts\/周报\.docx/);
   assert.match(out, /第一章 漏洞发现/);
   assert.match(out, /GMV 100\.00/);
   assert.match(out, /\| 项 \| 值 \|/, "表格要按列读得出来");
 
   // 另一张还没产物的单：不假装读到内容
-  assign(kernel, "task-b");
-  assert.match(kernel.runTool("read_artifact", { taskId: "task-b" }), /还没有可读产物/);
+  // 显式不同标题，避免被内容级去重闸归并进上一张单（要的是独立的第二张单）
+  const idB = assign(kernel, "task-b", { title: "另一份独立文档" });
+  assert.match(kernel.runTool("read_artifact", { taskId: idB }), /还没有可读产物/);
   assert.match(kernel.runTool("read_artifact", { taskId: "task-zzz" }), /没有这张单/);
 });
 
@@ -172,16 +182,17 @@ test("check_progress：latest 文本超 400 字截断并声明原文长度（轮
   kernel.handle("config.prefs", { autoStart: false });
 
   const longText = "回报正文".repeat(200); // 800 字
-  assign(kernel, "task-a"); // 走真 assign_task：工单记录与派单记录都要在
-  kernel.tools.reviewResult("t1", "task-a", { member: "林工", text: longText, evidence: [] });
-  const out = kernel.runTool("check_progress", { teamId: "t1", taskId: "task-a" });
+  const idA = assign(kernel, "task-a"); // 走真 assign_task：工单记录与派单记录都要在
+  kernel.tools.reviewResult("t1", idA, { member: "林工", text: longText, evidence: [] });
+  const out = kernel.runTool("check_progress", { teamId: "t1", taskId: idA });
   assert.match(out, /已截断：原文 800 字/, "超长文本必须带截断声明");
   assert.match(out, /read_artifact/, "截断声明要指路细读通道");
   assert.ok(!out.includes("回报正文".repeat(150)), "第 400 字之后的正文不该出现在结果里");
 
   // 短文本原样通过（不误伤）
-  assign(kernel, "task-b");
-  const short = kernel.runTool("check_progress", { teamId: "t1", taskId: "task-b" });
+  // 显式不同标题，避免被内容级去重闸归并进上一张单（要的是独立的第二张单）
+  const idB = assign(kernel, "task-b", { title: "另一份独立文档" });
+  const short = kernel.runTool("check_progress", { teamId: "t1", taskId: idB });
   assert.doesNotMatch(short, /已截断/);
 });
 
@@ -190,23 +201,23 @@ test("read_artifact：默认读头段，超长带 offset 指路；翻页能读�
   seedMember(root);
   const kernel = new Kernel(root);
   kernel.handle("config.prefs", { autoStart: false });
-  assign(kernel, "task-a");
+  const idA = assign(kernel, "task-a");
 
-  const artDir = path.join(root, "tasks", "task-a", "artifacts");
+  const artDir = path.join(root, "tasks", idA, "artifacts");
   fs.mkdirSync(artDir, { recursive: true });
   const body = `第一章 开头。${"正文内容。".repeat(500)}`; // 2500+ 字，超过 maxChars 的 1000 字下限钳制
   fs.writeFileSync(path.join(artDir, "长文.md"), body);
-  new TaskStore(root).setDeliverables("task-a", [
+  new TaskStore(root).setDeliverables(idA, [
     { path: "C:\\tmp\\长文.md", ref: "artifacts/长文.md", at: new Date().toISOString() },
   ]);
 
-  const first = kernel.runTool("read_artifact", { taskId: "task-a", maxChars: 100 });
+  const first = kernel.runTool("read_artifact", { taskId: idA, maxChars: 100 });
   assert.match(first, /第一章 开头/);
   assert.match(first, /已截断：原文 \d+ 字/);
   const m = /offset=(\d+)/.exec(first);
   assert.ok(m, "截断尾注要给出续读 offset");
 
-  const second = kernel.runTool("read_artifact", { taskId: "task-a", maxChars: 100000, offset: Number(m[1]) });
+  const second = kernel.runTool("read_artifact", { taskId: idA, maxChars: 100000, offset: Number(m[1]) });
   assert.match(second, /从第 \d+ 字起继续读/);
   assert.match(second, /已到文末/, "翻到尾页要说明已读完");
   const page = /-{48}\n([\s\S]*)/.exec(second)[1];
@@ -218,19 +229,19 @@ test("验收硬闸：有产物但没读过正文，不许直接点头", () => {
   seedMember(root);
   const kernel = new Kernel(root);
   kernel.handle("config.prefs", { autoStart: false });
-  assign(kernel, "task-a");
-  const artDir = path.join(root, "tasks", "task-a", "artifacts");
+  const idA = assign(kernel, "task-a");
+  const artDir = path.join(root, "tasks", idA, "artifacts");
   fs.mkdirSync(artDir, { recursive: true });
   fs.writeFileSync(path.join(artDir, "骨架.docx"), buildDocx({ blocks: [{ type: "paragraph", text: "占位" }] }));
-  new TaskStore(root).setDeliverables("task-a", [
+  new TaskStore(root).setDeliverables(idA, [
     { path: "C:\\tmp\\骨架.docx", ref: "artifacts/骨架.docx", at: new Date().toISOString() },
   ]);
 
-  const blocked = kernel.runTool("accept_or_reject", { teamId: "t1", taskId: "task-a", verdict: "accept", member: "林工" });
+  const blocked = kernel.runTool("accept_or_reject", { teamId: "t1", taskId: idA, verdict: "accept", member: "林工" });
   assert.match(blocked, /read_artifact/, "没读正文就验收必须被拦下");
-  kernel.runTool("read_artifact", { taskId: "task-a" });
+  kernel.runTool("read_artifact", { taskId: idA });
   assert.doesNotMatch(
-    kernel.runTool("accept_or_reject", { teamId: "t1", taskId: "task-a", verdict: "accept", member: "林工" }),
+    kernel.runTool("accept_or_reject", { teamId: "t1", taskId: idA, verdict: "accept", member: "林工" }),
     /read_artifact/,
     "读过正文后闸就开",
   );
@@ -259,13 +270,13 @@ test("成员交回报但没附证据：照样进待审查（不再掉进 blocked
 
   try {
     await kernel.init();
-    assign(kernel, "task-1");
-    const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === "task-1");
+    const id1 = assign(kernel, "task-1");
+    const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === id1);
     assert.ok(plan, "应有任务契约");
     assert.equal(kernel.handle("decision.resolve", { id: plan.id, action: "start" }).ok, true);
 
-    await until(() => tasks.get("task-1").status === "in_review", 8000, "无证据回报也要进待审查");
-    assert.equal(tasks.get("task-1").evidence.length, 0);
+    await until(() => tasks.get(id1).status === "in_review", 8000, "无证据回报也要进待审查");
+    assert.equal(tasks.get(id1).evidence.length, 0);
     assert.equal(kernel.runningTaskIds().length, 0);
   } finally {
     await kernel.dispose();
@@ -296,12 +307,12 @@ test("消耗看板：成员跑完一单，编制快照带命中率与缓存读�
 
   try {
     await kernel.init();
-    assign(kernel, "task-1");
-    const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === "task-1");
+    const id1 = assign(kernel, "task-1");
+    const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === id1);
     assert.ok(plan);
     kernel.handle("decision.resolve", { id: plan.id, action: "start" });
 
-    await until(() => tasks.get("task-1").status === "in_review", 8000, "成员跑完");
+    await until(() => tasks.get(id1).status === "in_review", 8000, "成员跑完");
     const m = kernel
       .handle("session.snapshot")
       .board.teams.find((t) => t.id === "t1")

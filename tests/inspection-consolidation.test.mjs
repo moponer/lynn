@@ -55,10 +55,16 @@ function setup() {
 
 const tc = (id, name, args) => ({ id, name, arguments: JSON.stringify(args) });
 
+// 工单 ID 系统生成（派生单追踪改造）：taskId 参数只是标签，返回系统回报的真 ID
 function start(kernel, taskId = "task-1") {
-  kernel.runTool("assign_task", { teamId: "t1", taskId, member: "林工", brief: `【目标】完成 ${taskId}\n【完成标准】产出结果\n【材料与位置】工作区\n【限制】只处理本单`, deadline: "30 分钟" });
-  const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === taskId);
+  const out = String(kernel.runTool("assign_task", { teamId: "t1", taskId, member: "林工", brief: `【目标】完成 ${taskId}\n【完成标准】产出结果\n【材料与位置】工作区\n【限制】只处理本单`, deadline: "30 分钟" }));
+  const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
+  const id = m[1];
+  const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === id);
+  assert.ok(plan, `应有 ${id} 的契约`);
   kernel.handle("decision.resolve", { id: plan.id, action: "start" });
+  return id;
 }
 
 async function until(fn, ms = 6000, label = "条件") {
@@ -77,8 +83,8 @@ test("收敛：静默成员由 supervisorTick 单一入口处置，探针不再�
     // 让成员停在"在跑但静默"：本测试只验证路径收敛，不真跑模型——用一个永不 resolve 的占位 run
     let release;
     kernel.memberChatFn = () => new Promise((res) => { release = res; });
-    start(kernel);
-    await until(() => kernel.runningTaskIds().includes("task-1"), 5000, "成员进入在跑集合");
+    const id1 = start(kernel);
+    await until(() => kernel.runningTaskIds().includes(id1), 5000, "成员进入在跑集合");
 
     // 记录 supervisorTick 被调用次数（探针命中应转交给它）
     let supervisorCalls = 0;
@@ -91,8 +97,8 @@ test("收敛：静默成员由 supervisorTick 单一入口处置，探针不再�
     kernel.requestHeartbeat = (reason) => { reasons.push(reason); return realHB(reason); };
 
     // 把成员推到静默超时（stepAt 拉到 120s 之前），清掉探针 5 分钟窗口
-    kernel.memberStepAt.set("task-1", Date.now() - 240_000);
-    kernel.silentNoted.delete("task-1");
+    kernel.memberStepAt.set(id1, Date.now() - 240_000);
+    kernel.silentNoted.delete(id1);
     kernel.probeTick();
 
     assert.ok(supervisorCalls >= 1, "静默成员应交给 supervisorTick 处置");

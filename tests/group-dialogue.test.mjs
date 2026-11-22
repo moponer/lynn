@@ -93,14 +93,19 @@ function spyTurns(kernel) {
   return woke;
 }
 
-const assign = (kernel, taskId) =>
-  kernel.runTool("assign_task", {
+// 工单 ID 系统生成（派生单追踪改造）：taskId 参数只是标签，返回系统回报的真 ID
+const assign = (kernel, taskId) => {
+  const out = String(kernel.runTool("assign_task", {
     teamId: "t1",
     taskId,
     member: "审计员",
     brief: "【目标】审一遍并写报告\n【完成标准】输出 report.md 且结论清楚\n【材料与位置】工作区\n【限制】只读不改源",
     deadline: "30 分钟",
-  });
+  }));
+  const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
+  return m[1];
+};
 
 const start = (kernel, taskId) => {
   const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === taskId);
@@ -118,16 +123,16 @@ test("成员的进展发言落进群里，但不会叫醒风铃（降噪：沉�
       { toolCalls: [tc("2", "post_message", { kind: "update", text: "数据清洗完了，下一步核对总数" })] },
       { toolCalls: [tc("3", "submit_report", { text: "完成：报告已出", evidence: ["report.md"] })] },
     ]);
-    assign(kernel, "task-1");
-    start(kernel, "task-1");
-    await until(() => tasks.get("task-1")?.status === "in_review", 8000, "回报进待审查");
+    const id1 = assign(kernel, "task-1");
+    start(kernel, id1);
+    await until(() => tasks.get(id1)?.status === "in_review", 8000, "回报进待审查");
 
     const feed = kernel.handle("session.snapshot").feed;
     const said = feed.find((c) => c.badge === "进展");
     assert.ok(said, "中途发言必须落进群时间线");
     assert.equal(said.author?.kind, "member", "发言要带成员身份，不是系统卡");
     assert.equal(said.author?.name, "审计员");
-    assert.equal(said.jobId, "task-1");
+    assert.equal(said.jobId, id1);
     assert.match(said.body ?? "", /清洗完了/);
 
     assert.ok(!woke.some((t) => t.includes("成员在群里说话")), "进展类发言不该唤醒风铃");

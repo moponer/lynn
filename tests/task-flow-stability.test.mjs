@@ -77,14 +77,19 @@ function setup() {
   return { root, kernel, tasks: new TaskStore(root) };
 }
 
-const assign = (kernel, taskId) =>
-  kernel.runTool("assign_task", {
+// 工单 ID 系统生成（派生单追踪改造）：taskId 参数只是标签，返回系统回报的真 ID
+const assign = (kernel, taskId) => {
+  const out = String(kernel.runTool("assign_task", {
     teamId: "t1",
     taskId,
     member: "审计员",
     brief: "【目标】审一遍并写报告\n【完成标准】输出 report.md 且结论清楚\n【材料与位置】工作区\n【限制】只读不改源",
     deadline: "30 分钟",
-  });
+  }));
+  const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
+  return m[1];
+};
 
 const start = (kernel, taskId) => {
   const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === taskId);
@@ -170,12 +175,12 @@ test("打回后工单回到执行中（真的重做），不是停在卡住", as
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 报告" })] },
       { toolCalls: [tc("2", "submit_report", { text: "审计完成", evidence: ["report.md"] })] },
     ]);
-    assign(kernel, "task-1");
-    start(kernel, "task-1");
-    await until(() => tasks.get("task-1")?.status === "in_review", 8000, "回报进待审查");
+    const id1 = assign(kernel, "task-1");
+    start(kernel, id1);
+    await until(() => tasks.get(id1)?.status === "in_review", 8000, "回报进待审查");
     const out = kernel.runTool("accept_or_reject", {
       teamId: "t1",
-      taskId: "task-1",
+      taskId: id1,
       member: "审计员",
       verdict: "reject",
       what: "结论缺依据",
@@ -184,7 +189,7 @@ test("打回后工单回到执行中（真的重做），不是停在卡住", as
       failedChecks: ["结论有出处"],
     });
     assert.doesNotMatch(String(out), /已达上限/, "第 1 轮打回不该报上限");
-    const rec = tasks.get("task-1");
+    const rec = tasks.get(id1);
     assert.equal(rec.status, "in_progress", "打回后要回到执行中重做");
     assert.equal(rec.rejectRounds, 1);
     assert.deepEqual(rec.reworkFocus?.items, ["结论有出处"], "未过项要记在单上，重派只重做这几条");
@@ -201,11 +206,11 @@ test("验收归档后的系统汇总：报清轮次与交付物，不再只说�
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 报告\n两条隐患" })] },
       { toolCalls: [tc("2", "submit_report", { text: "审计完成", evidence: ["report.md"] })] },
     ]);
-    assign(kernel, "task-1");
-    start(kernel, "task-1");
-    await until(() => tasks.get("task-1")?.status === "in_review", 8000, "回报进待审查");
-    kernel.runTool("read_artifact", { taskId: "task-1" });
-    kernel.runTool("accept_or_reject", { teamId: "t1", taskId: "task-1", member: "审计员", verdict: "accept" });
+    const id1 = assign(kernel, "task-1");
+    start(kernel, id1);
+    await until(() => tasks.get(id1)?.status === "in_review", 8000, "回报进待审查");
+    kernel.runTool("read_artifact", { taskId: id1 });
+    kernel.runTool("accept_or_reject", { teamId: "t1", taskId: id1, member: "审计员", verdict: "accept" });
     const live = kernel.card({ kind: "lynn", text: "", streaming: true });
     kernel.liveCard = live;
     kernel.settleAssistant(live, "");
@@ -287,11 +292,11 @@ test("一张单只有一张进度卡（此前单张单刷到 31 张，148/200 �
       ...steps,
       { toolCalls: [tc("9", "submit_report", { text: "列完了", evidence: [] })] },
     ]);
-    assign(kernel, "task-1");
-    start(kernel, "task-1");
-    await until(() => tasks.get("task-1")?.status === "in_review" || !kernel.memberRuns.has("task-1"), 15000, "成员跑完");
+    const id1 = assign(kernel, "task-1");
+    start(kernel, id1);
+    await until(() => tasks.get(id1)?.status === "in_review" || !kernel.memberRuns.has(id1), 15000, "成员跑完");
     const feed = kernel.handle("session.snapshot").feed;
-    const progress = feed.filter((c) => c.badge === "进度" && c.jobId === "task-1");
+    const progress = feed.filter((c) => c.badge === "进度" && c.jobId === id1);
     assert.equal(progress.length, 1, `同一张单只该有一张进度卡，实际 ${progress.length} 张`);
     const lines = String(progress[0].body ?? "").split("\n").filter((l) => l.trim());
     assert.ok(lines.length <= 8, `进度卡正文要滚动截断（最多 8 行），实际 ${lines.length} 行`);
@@ -473,15 +478,21 @@ test("验收员没验完：明确交回风铃，不让单子挂在待审里没�
       for (const c of step.toolCalls) input.messages.push({ role: "tool", tool_call_id: c.id, name: c.name, content: "（占位）" });
       return { content: "", toolCalls: step.toolCalls, promptTokens: 10, completionTokens: 5 };
     };
-    kernel.runTool("assign_task", {
+    const out = String(kernel.runTool("assign_task", {
       teamId: "t1",
       taskId: "task-1",
       member: "执行员",
-      brief: "【目标】写 out.md\n【完成标准】文件存在且有结论\n【材料与位置】工作区\n【限制】只读不改源",
+      // 「先…再…」跨阶段信号 → medium（P2-C）：small 走轻验收不起独立验收员，
+      // 本测试的被测对象（验收员跑挂→交回风铃）需要 medium+ 的独立验收段。
+      brief: "【目标】先核对材料再把结论写进 out.md\n【完成标准】文件存在且有结论\n【材料与位置】工作区\n【限制】只读不改源",
       acceptance: ["文件存在", "有结论", "结论可核对"],
       deadline: "30 分钟",
-    });
-    start(kernel, "task-1");
+    }));
+    // 工单 ID 系统生成：从派单回报里解析真 ID
+    const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
+    const id1 = m[1];
+    start(kernel, id1);
     await until(
       () =>
         kernel

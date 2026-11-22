@@ -109,20 +109,25 @@ test("派单：成员工作区 = 会话项目目录（可写），简报不污�
       { toolCalls: [tc("2", "submit_report", { text: "改好了", evidence: ["src/new.ts"] })] },
     ]);
 
-    kernel.runTool("assign_task", {
+    const out = String(kernel.runTool("assign_task", {
       teamId: "t1",
       taskId: "task-1",
       member: "阿黎",
       brief: "【目标】在 src 下新增 new.ts 导出常量 x\n【完成标准】src/new.ts 存在且内容可编译\n【材料与位置】参考 src/a.ts 的写法（文件在工作区）\n【限制】只加文件，不要改既有代码",
       deadline: "10 分钟",
-    });
-    const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === "task-1");
+    }));
+    // 工单 ID 系统生成：从派单回报里解析真 ID
+    const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
+    const id1 = m[1];
+    const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === id1);
+    assert.ok(plan, `应有 ${id1} 的契约`);
     kernel.handle("decision.resolve", { id: plan.id, action: "start" });
 
     await until(() => fs.existsSync(path.join(proj, "src", "new.ts")), 6000, "文件写进项目目录");
-    assert.equal(new TaskStore(root).get("task-1").workspaceRoot, proj, "工单记住读写工作区");
+    assert.equal(new TaskStore(root).get(id1).workspaceRoot, proj, "工单记住读写工作区");
     assert.ok(!fs.existsSync(path.join(proj, "_brief.md")), "简报不该塞进用户项目");
-    assert.ok(fs.existsSync(path.join(root, "tasks", "task-1", "_brief.md")), "简报在任务目录里");
+    assert.ok(fs.existsSync(path.join(root, "tasks", id1, "_brief.md")), "简报在任务目录里");
   } finally {
     await kernel.dispose();
   }

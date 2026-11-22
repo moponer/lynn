@@ -50,7 +50,10 @@ test("自动开工：readRoots 同步落权，授权信息并进派单卡不重�
     readRoots: [grant],
   });
   assert.match(reply, /按任务契约开工/);
-  assert.deepEqual(tasks.get("task-a").readRoots, [path.resolve(grant)], "开工即落权，不用再等人补授权");
+  // 工单 ID 系统生成：从派单回报里解析真 ID
+  const m = String(reply).match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m, `派单要回报系统生成的任务 ID：${String(reply).slice(0, 160)}`);
+  assert.deepEqual(tasks.get(m[1]).readRoots, [path.resolve(grant)], "开工即落权，不用再等人补授权");
   const snap = kernel.handle("session.snapshot");
   assert.ok(
     !snap.feed.some((c) => /已按契约自动开工/.test(c.text ?? "")),
@@ -62,16 +65,21 @@ test("重派不丢授权：同一会话里用户已批准的只读根自动继�
   const { kernel, tasks } = setup();
   kernel.handle("config.prefs", { autoStart: true });
   const grant = fs.mkdtempSync(path.join(os.tmpdir(), "lynn-grant-"));
-  kernel.runTool("assign_task", {
+  const reply1 = kernel.runTool("assign_task", {
     teamId: "t1", taskId: "task-a", title: "9月订单周报", member: "林工",
     brief: BRIEF_A, deadline: "周五", readRoots: [grant],
   });
+  const m1 = String(reply1).match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m1, `派单要回报系统生成的任务 ID：${String(reply1).slice(0, 160)}`);
   const reply2 = kernel.runTool("assign_task", {
     teamId: "t1", taskId: "task-b", title: "10月库存差异表", member: "林工",
     brief: BRIEF_B, deadline: "周五",
   });
   assert.doesNotMatch(reply2, /这活已经派过了/, "不同任务不该被去重闸拦下");
-  assert.deepEqual(tasks.get("task-b").readRoots, [path.resolve(grant)], "忘了带 readRoots 也要继承已批准的根");
+  // 工单 ID 系统生成：从派单回报里解析真 ID
+  const m2 = String(reply2).match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m2, `派单要回报系统生成的任务 ID：${String(reply2).slice(0, 160)}`);
+  assert.deepEqual(tasks.get(m2[1]).readRoots, [path.resolve(grant)], "忘了带 readRoots 也要继承已批准的根");
 });
 
 test("check_progress：结果没变时第 3 次明确叫停轮询", () => {

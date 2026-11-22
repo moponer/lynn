@@ -99,20 +99,24 @@ test("e2e（假桥）：派单 → 成员交付 → 快照 → 派生 → 界面
       return { content: "", toolCalls: step.toolCalls, promptTokens: 10, completionTokens: 5 };
     };
 
-    const assigned = kernel.runTool("assign_task", {
+    const assigned = String(kernel.runTool("assign_task", {
       teamId: "t1",
       taskId: "task-e2e",
       member: "执行员",
       brief: "【目标】写 report.md\n【完成标准】有结论\n【材料与位置】工作区\n【限制】只动工作区",
       acceptance: ["有结论"],
       deadline: "30 分钟",
-    });
-    assert.doesNotMatch(String(assigned), /简报不合格|已退回/);
+    }));
+    assert.doesNotMatch(assigned, /简报不合格|已退回/);
+    // 工单 ID 系统生成：从返回文案解析真 ID
+    const m = assigned.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    assert.ok(m, `派单要回报系统生成的任务 ID：${assigned.slice(0, 160)}`);
+    const jobId = m[1];
 
     // 批准契约 → 真开工。注意必须走 decision.resolve：直接调 accept_or_reject 是**验收**，
     // 不是批准契约（两者语义完全不同，早先的测试就踩过这个坑）。
-    const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === "task-e2e");
-    assert.ok(plan, "应有 task-e2e 的任务契约");
+    const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === jobId);
+    assert.ok(plan, `应有 ${jobId} 的任务契约`);
     assert.equal(kernel.handle("decision.resolve", { id: plan.id, action: "start" }).ok, true, "契约应能批准开工");
 
     await until(
@@ -125,8 +129,8 @@ test("e2e（假桥）：派单 → 成员交付 → 快照 → 派生 → 界面
     const snap = kernel.handle("session.snapshot");
     const desk = model.deskFromSnapshot(snap);
     assert.ok(desk.jobs.length >= 1, "派生的 Desk 里应有这张单");
-    const job = desk.jobs.find((j) => j.id === "task-e2e");
-    assert.ok(job, "Desk 里找不到 task-e2e");
+    const job = desk.jobs.find((j) => j.id === jobId);
+    assert.ok(job, `Desk 里找不到 ${jobId}`);
     /**
      * 断言要对着**真实存在的链路**：
      * `FeedCard.report` 只挂在 `report_to_user` 的「汇报」卡上（风铃对用户的最终汇报），
@@ -135,7 +139,7 @@ test("e2e（假桥）：派单 → 成员交付 → 快照 → 派生 → 界面
      */
     assert.equal(job.status, "in_review", `成员交付后单子应进待审，实际 ${job.status}`);
     assert.equal(job.member, "执行员");
-    const reportCard = snap.feed.find((c) => c.badge === "回报" && c.jobId === "task-e2e");
+    const reportCard = snap.feed.find((c) => c.badge === "回报" && c.jobId === jobId);
     assert.ok(reportCard, "应有这张单的回报卡");
     assert.match(String(reportCard.text ?? reportCard.body ?? ""), /三条要点/, "回报正文要能读到");
 

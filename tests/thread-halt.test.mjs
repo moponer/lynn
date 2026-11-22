@@ -49,14 +49,19 @@ function seedTeam(root) {
   });
 }
 
-const assign = (kernel, taskId, title = "审一遍") =>
-  kernel.runTool("assign_task", {
+// 工单 ID 系统生成（派生单追踪改造）：taskId 参数只是标签，返回系统回报的真 ID
+const assign = (kernel, taskId, title = "审一遍") => {
+  const out = String(kernel.runTool("assign_task", {
     teamId: "t1",
     taskId,
     member: "审计员",
     brief: `【目标】${title}并写报告\n【完成标准】输出 report.md 且结论清楚\n【材料与位置】工作区\n【限制】只读不改源`,
     deadline: "30 分钟",
-  });
+  }));
+  const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
+  return m[1];
+};
 
 const start = (kernel, taskId) => {
   const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === taskId);
@@ -94,24 +99,24 @@ test("终止任务：本群成员停机、只出一条汇总卡、心跳闭嘴�
   };
   try {
     await kernel.init();
-    assign(kernel, "task-1");
-    start(kernel, "task-1");
+    const id1 = assign(kernel, "task-1");
+    start(kernel, id1);
     const tid = kernel.handle("session.snapshot").thread.id;
-    assert.ok(kernel.runningTaskIds().includes("task-1"), "开工后应有一张在跑的单");
+    assert.ok(kernel.runningTaskIds().includes(id1), "开工后应有一张在跑的单");
 
     const before = kernel.heartbeatRunCount();
     const r = kernel.handle("thread.halt", {});
     assert.equal(r.ok, true);
     assert.equal(r.threadId, tid);
     assert.equal(r.stopped, 1, "本群那张在跑的单要被停掉");
-    assert.equal(kernel.memberAborts.get("task-1")?.signal.aborted, true, "中止信号要真的发下去");
+    assert.equal(kernel.memberAborts.get(id1)?.signal.aborted, true, "中止信号要真的发下去");
 
     // 汇总卡：一条说清停了几张、怎么恢复；不再逐张"已停 WO-…"刷屏
     const feed = kernel.handle("session.snapshot").feed;
     const halts = feed.filter((c) => (c.text ?? "").includes("已终止本群"));
     assert.equal(halts.length, 1, `终止只该有一条汇总卡，实际 ${halts.length} 条`);
     assert.match(halts[0].text, /发一条消息即可恢复/);
-    assert.equal(feed.filter((c) => /已停 task-1/.test(c.text ?? "")).length, 0, "逐张停机卡属于刷屏");
+    assert.equal(feed.filter((c) => new RegExp(`已停 ${id1}`).test(c.text ?? "")).length, 0, "逐张停机卡属于刷屏");
 
     // 状态：内存 + 快照 + 落盘
     const snap = kernel.handle("session.snapshot");
@@ -131,7 +136,7 @@ test("终止任务：本群成员停机、只出一条汇总卡、心跳闭嘴�
 
     release();
     await until(() => kernel.runningTaskIds().length === 0, 8000, "成员收手");
-    assert.equal(tasks.get("task-1")?.status, "blocked", "被停的单收口成卡住，不再假装在跑");
+    assert.equal(tasks.get(id1)?.status, "blocked", "被停的单收口成卡住，不再假装在跑");
 
     // 用户发新消息 = 唯一恢复条件
     kernel.handle("feed.send", { text: "接着干：先把报告写出来" });
@@ -183,10 +188,10 @@ test("终止状态下点「开始」也是新需求：解除终止并真的开�
     assert.equal(kernel.handle("session.snapshot").thread.halted, true);
 
     // 契约卡上的「开始」是用户的明确决定，不该被终止状态闷住
-    assign(kernel, "task-2", "换一件事");
-    start(kernel, "task-2");
+    const id2 = assign(kernel, "task-2", "换一件事");
+    start(kernel, id2);
     assert.equal(kernel.handle("session.snapshot").thread.halted, false, "拍板等于新需求，要恢复");
-    assert.ok(kernel.runningTaskIds().includes("task-2"), "点了开始就要真的开工");
+    assert.ok(kernel.runningTaskIds().includes(id2), "点了开始就要真的开工");
   } finally {
     release();
     await kernel.dispose();
@@ -206,9 +211,9 @@ test("只停当前群：别群在跑的单不受影响", async () => {
     await kernel.init();
     // 在别的群派一张单并开工
     const other = kernel.handle("session.new").threadId;
-    assign(kernel, "task-b", "整理另一件事");
-    start(kernel, "task-b");
-    assert.ok(kernel.runningTaskIds().includes("task-b"));
+    const idB = assign(kernel, "task-b", "整理另一件事");
+    start(kernel, idB);
+    assert.ok(kernel.runningTaskIds().includes(idB));
 
     // 回到原来的群，只终止这个群
     const home = kernel.handle("session.snapshot").threads.find((t) => t.id !== other)?.id;
@@ -216,7 +221,7 @@ test("只停当前群：别群在跑的单不受影响", async () => {
     const r = kernel.handle("thread.halt", {});
     assert.equal(r.threadId, home);
     assert.equal(r.stopped, 0, "本群没有在跑的单，一单都不该被算进去");
-    assert.ok(kernel.runningTaskIds().includes("task-b"), "别群在跑的单不许被顺带停掉");
+    assert.ok(kernel.runningTaskIds().includes(idB), "别群在跑的单不许被顺带停掉");
     assert.equal(new ThreadStore(root).isHalted(other), false, "别群的终止状态不能被连坐");
 
     // 不存在群：如实拒绝

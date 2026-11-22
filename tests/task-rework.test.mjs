@@ -52,15 +52,19 @@ test("标题清洗：重派轮次后缀不进台账", () => {
 test("reworkTaskId：重做归并到原单，不新建工单，卷宗记一轮", () => {
   const { root, kernel, tasks } = setup();
   kernel.handle("config.prefs", { autoStart: true });
-  kernel.runTool("assign_task", base({ taskId: "task-a" }));
+  const first = String(kernel.runTool("assign_task", base({ taskId: "task-a" })));
+  // 工单 ID 系统生成：从派单回报里解析真 ID
+  const m = first.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m, `派单要回报系统生成的任务 ID：${first.slice(0, 160)}`);
+  const idA = m[1];
   const second = kernel.runTool("assign_task", base({
     title: "G盘实习材料盘点（workspace模式重派）",
-    reworkTaskId: "task-a",
+    reworkTaskId: idA,
   }));
   assert.match(second, /没有新建工单/);
   assert.equal(tasks.list().length, 1, "台账里只该有一张单");
-  assert.equal(tasks.get("task-a").title, "G盘实习材料盘点", "原标题保留，不带轮次后缀");
-  assert.match(timelineOf(root, "task-a"), /第 2 轮重做/);
+  assert.equal(tasks.get(idA).title, "G盘实习材料盘点", "原标题保留，不带轮次后缀");
+  assert.match(timelineOf(root, idA), /第 2 轮重做/);
 });
 
 test("不传 reworkTaskId 也自动归并同成员同标题的重派", () => {
@@ -86,21 +90,29 @@ test("reworkTaskId 指向不存在的单：如实拒绝", () => {
 test("stop_task dismiss=true：风铃自己关单，卷宗写明是她判定", () => {
   const { root, kernel, tasks } = setup();
   kernel.handle("config.prefs", { autoStart: true });
-  kernel.runTool("assign_task", base({ taskId: "task-a" }));
+  const first = String(kernel.runTool("assign_task", base({ taskId: "task-a" })));
+  // 工单 ID 系统生成：从派单回报里解析真 ID
+  const m = first.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m, `派单要回报系统生成的任务 ID：${first.slice(0, 160)}`);
+  const idA = m[1];
   // 有交付物才是「正常关单」；无交付物的分支由 reply-guard 测试覆盖（必须报未完成）
-  tasks.setDeliverables("task-a", [{ path: "out.md", ref: "artifacts/out.md", at: new Date().toISOString() }]);
-  const r = kernel.runTool("stop_task", { taskId: "task-a", reason: "方向已错", dismiss: true });
+  tasks.setDeliverables(idA, [{ path: "out.md", ref: "artifacts/out.md", at: new Date().toISOString() }]);
+  const r = kernel.runTool("stop_task", { taskId: idA, reason: "方向已错", dismiss: true });
   assert.match(r, /风铃判定不再继续/);
-  assert.equal(tasks.get("task-a").status, "canceled");
-  assert.match(timelineOf(root, "task-a"), /风铃判定不再继续，取消这张单/);
+  assert.equal(tasks.get(idA).status, "canceled");
+  assert.match(timelineOf(root, idA), /风铃判定不再继续，取消这张单/);
 });
 
 test("同一张单重做超过 4 轮被拦，不无限重派", () => {
   const { kernel, tasks } = setup();
   kernel.handle("config.prefs", { autoStart: true });
-  kernel.runTool("assign_task", base({ taskId: "task-a" }));
+  const first = String(kernel.runTool("assign_task", base({ taskId: "task-a" })));
+  // 工单 ID 系统生成：从派单回报里解析真 ID
+  const m = first.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m, `派单要回报系统生成的任务 ID：${first.slice(0, 160)}`);
+  const idA = m[1];
   let last = "";
-  for (let i = 0; i < 5; i += 1) last = kernel.runTool("assign_task", base({ reworkTaskId: "task-a" }));
+  for (let i = 0; i < 5; i += 1) last = kernel.runTool("assign_task", base({ reworkTaskId: idA }));
   assert.match(last, /已经重做/);
   assert.equal(tasks.list().length, 1, "被拦下也不能新开单");
 });

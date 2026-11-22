@@ -63,12 +63,13 @@ test("同一条任务线复用同团队；切到新会话后不复用上一条�
     assert.equal(teams.listTeams().length, 1, "同一任务线的第一张单应复用已有班底");
 
     // 会话 A 内再来一张 → 仍然是同一条任务线，继续复用
-    assign(kernel, "WO-2");
+    // （显式不同标题：内容级去重闸会把同成员同标题的派单归并成重做，这里要的是独立的第二张单）
+    assign(kernel, "WO-2", "小丹", { title: "整理另一批课程材料" });
     assert.equal(teams.listTeams().length, 1, "同一会话的第二张单不该另起团队");
 
     // 切到新会话（= 新任务）→ 不许塞进上一条任务线的团队
     kernel.handle("session.new");
-    const msg = assign(kernel, "WO-3");
+    const msg = assign(kernel, "WO-3", "小丹", { title: "审查 hermix 项目代码" });
     assert.equal(teams.listTeams().length, 2, "新任务要新班底，不能复用超星学习攻坚组");
     // 新团队里没有「小丹」：错误信息必须给两条可操作路径
     assert.match(msg, /显式传 teamId|重新 create_member/, `实际：${msg}`);
@@ -84,10 +85,14 @@ test("显式给 teamId 才复用旧班底（同一任务线的后续单）", asy
     await kernel.init();
     assign(kernel, "WO-1");
     kernel.handle("session.new");
-    const msg = assign(kernel, "WO-2", "小丹", { teamId: "superstar" });
+    // 显式不同标题：内容级去重闸会把同成员同标题的派单归并成重做，这里要的是独立的后续单
+    const msg = assign(kernel, "WO-2", "小丹", { teamId: "superstar", title: "核对另一份完全不同的材料" });
     assert.equal(teams.listTeams().length, 1, "显式 teamId 时不再新建团队");
     assert.match(msg, /任务契约|计划/, `应出任务契约，实际：${msg}`);
-    assert.equal(tasks.get("WO-2").teamId, "superstar");
+    // 工单 ID 系统生成：从派单回报里解析真 ID
+    const m = String(msg).match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+    assert.ok(m, `派单要回报系统生成的任务 ID：${String(msg).slice(0, 160)}`);
+    assert.equal(tasks.get(m[1]).teamId, "superstar");
   } finally {
     await kernel.dispose();
   }

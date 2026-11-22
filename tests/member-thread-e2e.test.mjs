@@ -99,8 +99,13 @@ function setup() {
   return { root, kernel, tasks: new TaskStore(root) };
 }
 
-const assign = (kernel, taskId, member = "林工") =>
-  kernel.runTool("assign_task", { teamId: "t1", taskId, member, brief: "【目标】把 9 月材料整理成月报\n【完成标准】产出月报文件，数字与源材料核对一致\n【材料与位置】材料文件在工作区\n【限制】只做 9 月，不要改源材料", deadline: "30 分钟" });
+// 工单 ID 系统生成（派生单追踪改造）：taskId 参数只是标签，返回系统回报的真 ID
+const assign = (kernel, taskId, member = "林工") => {
+  const out = String(kernel.runTool("assign_task", { teamId: "t1", taskId, member, brief: "【目标】把 9 月材料整理成月报\n【完成标准】产出月报文件，数字与源材料核对一致\n【材料与位置】材料文件在工作区\n【限制】只做 9 月，不要改源材料", deadline: "30 分钟" }));
+  const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
+  return m[1];
+};
 
 const start = (kernel, taskId) => {
   const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === taskId);
@@ -118,10 +123,10 @@ test("C1：跨会话派单 → 后台回报落回出发会话；新会话点名�
     ]);
 
     const threadA = kernel.handle("session.snapshot").thread.id;
-    assign(kernel, "task-1");
-    start(kernel, "task-1"); // 派单即开工
-    assert.deepEqual(kernel.runningTaskIds(), ["task-1"], "成员应真的在跑");
-    assert.equal(tasks.get("task-1").threadId, threadA, "派单要钉住出发会话");
+    const id1 = assign(kernel, "task-1");
+    start(kernel, id1); // 派单即开工
+    assert.deepEqual(kernel.runningTaskIds(), [id1], "成员应真的在跑");
+    assert.equal(tasks.get(id1).threadId, threadA, "派单要钉住出发会话");
 
     // 用户切到新会话——此时后台还在跑
     const created = kernel.handle("session.new");
@@ -132,10 +137,10 @@ test("C1：跨会话派单 → 后台回报落回出发会话；新会话点名�
     assert.match(notice.text, /1 张单在后台跑/);
 
     // 等后台真跑完并登记
-    await until(() => tasks.get("task-1").status === "in_review", 8000, "成员回报进待审查");
+    await until(() => tasks.get(id1).status === "in_review", 8000, "成员回报进待审查");
     assert.equal(kernel.runningTaskIds().length, 0, "回报之后不再算在跑");
     // 成员的工作区＝会话项目目录（可读写）；不是任务隔离目录
-    const wsRoot = kernel.handle("session.snapshot").board.track.find((t) => t.id === "task-1")?.workspaceRoot;
+    const wsRoot = kernel.handle("session.snapshot").board.track.find((t) => t.id === id1)?.workspaceRoot;
     assert.ok(wsRoot, "工单要记下成员工作区");
     assert.ok(fs.existsSync(path.join(wsRoot, "report.md")), "成员真把文件写进了工作区");
 
@@ -145,7 +150,7 @@ test("C1：跨会话派单 → 后台回报落回出发会话；新会话点名�
 
     kernel.handle("thread.switch", { id: threadA });
     const feedA = kernel.handle("session.snapshot").feed;
-    assert.ok(feedA.some((c) => c.badge === "回报" && (c.title ?? "").includes("task-1")), "回报卡回到出发会话");
+    assert.ok(feedA.some((c) => c.badge === "回报" && (c.title ?? "").includes(id1)), "回报卡回到出发会话");
   } finally {
     await kernel.dispose();
   }
@@ -158,9 +163,9 @@ test("C1：task.cancelAll 真停后台成员，停止卡也归出发会话", asy
     kernel.memberChatFn = slowChat();
     const threadA = kernel.handle("session.snapshot").thread.id;
 
-    assign(kernel, "task-1");
-    start(kernel, "task-1");
-    assert.deepEqual(kernel.runningTaskIds(), ["task-1"]);
+    const id1 = assign(kernel, "task-1");
+    start(kernel, id1);
+    assert.deepEqual(kernel.runningTaskIds(), [id1]);
 
     // 在另一个会话里点「全部停掉」
     kernel.handle("session.new");
@@ -169,7 +174,7 @@ test("C1：task.cancelAll 真停后台成员，停止卡也归出发会话", asy
 
     await until(() => kernel.runningTaskIds().length === 0, 6000, "成员收手");
     assert.equal(kernel.handle("task.cancelAll").stopped, 0, "没有在跑的单时如实回 0");
-    assert.notEqual(tasks.get("task-1").status, "in_review", "没交活不能进待审查");
+    assert.notEqual(tasks.get(id1).status, "in_review", "没交活不能进待审查");
 
     const feedB = kernel.handle("session.snapshot").feed;
     assert.ok(!feedB.some((c) => c.badge === "已停止"), "停止卡不该写进当前会话");

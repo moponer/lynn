@@ -40,6 +40,13 @@ function setup() {
   return { root, kernel, tasks: new TaskStore(root) };
 }
 
+// 工单 ID 系统生成（派生单追踪改造）：从 assign_task 返回文案解析真 ID
+const parseTaskId = (out) => {
+  const m = String(out).match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m, `派单要回报系统生成的任务 ID：${String(out).slice(0, 160)}`);
+  return m[1];
+};
+
 // ---------- validateBrief 纯函数 ----------
 
 test("简报太薄：退回并附重写模板（成员看不到对话，简报必须自足）", () => {
@@ -99,8 +106,8 @@ test("workspace 不存在 / 盘符根：拒绝并让风铃去问用户，不猜�
 test("workspace 有效目录：工单钉住它，契约卡明示（用户点开始=批准）", () => {
   const { root, kernel, tasks } = setup();
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), "lynn-ws-"));
-  kernel.runTool("assign_task", { teamId: "t1", taskId: "task-1", member: "林工", brief: GOOD, deadline: "周五", workspace: ws });
-  assert.equal(tasks.get("task-1").workspaceRoot, path.resolve(ws), "工单记住派单时的工作区");
+  const id1 = parseTaskId(kernel.runTool("assign_task", { teamId: "t1", taskId: "task-1", member: "林工", brief: GOOD, deadline: "周五", workspace: ws }));
+  assert.equal(tasks.get(id1).workspaceRoot, path.resolve(ws), "工单记住派单时的工作区");
   const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan");
   assert.match(plan.detail, new RegExp(ws.replace(/\\/g, "\\\\")), "契约卡上要写清成员在哪个目录干活");
 });
@@ -116,22 +123,22 @@ test("readRoots：不存在的目录拒绝；有效目录开工才落权（自�
   assert.match(bad, /readRoots 里这些目录不存在/);
 
   const grant = fs.mkdtempSync(path.join(os.tmpdir(), "lynn-grant-"));
-  kernel.runTool("assign_task", { teamId: "t1", taskId: "task-2", member: "林工", brief: GOOD, deadline: "周五", readRoots: [grant] });
-  assert.equal(tasks.get("task-2").readRoots, undefined, "开工前不落权（成员不能自己扩权）");
-  const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === "task-2");
+  const id2 = parseTaskId(kernel.runTool("assign_task", { teamId: "t1", taskId: "task-2", member: "林工", brief: GOOD, deadline: "周五", readRoots: [grant] }));
+  assert.equal(tasks.get(id2).readRoots, undefined, "开工前不落权（成员不能自己扩权）");
+  const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === id2);
   assert.match(plan.detail, /只读授权（风铃判断风险后授予/, "自动档：卡上是告知她给了什么，不是征求");
 
   const r = kernel.handle("decision.resolve", { id: plan.id, action: "start" });
   assert.equal(r.ok, true);
-  assert.deepEqual(tasks.get("task-2").readRoots, [path.resolve(grant)], "开工即落权");
+  assert.deepEqual(tasks.get(id2).readRoots, [path.resolve(grant)], "开工即落权");
 });
 
 test("maxTurns：非法值拒绝；合法值进派单上下文并钳到 40", () => {
   const { kernel } = setup();
   const bad = kernel.runTool("assign_task", { teamId: "t1", taskId: "task-1", member: "林工", brief: GOOD, deadline: "周五", maxTurns: 0 });
   assert.match(bad, /maxTurns 必须是 ≥1 的数字/);
-  kernel.runTool("assign_task", { teamId: "t1", taskId: "task-2", member: "林工", brief: GOOD, deadline: "周五", maxTurns: 100 });
-  const pending = [...kernel.pendingPlans.values()].find((p) => p.taskId === "task-2");
+  const id2 = parseTaskId(kernel.runTool("assign_task", { teamId: "t1", taskId: "task-2", member: "林工", brief: GOOD, deadline: "周五", maxTurns: 100 }));
+  const pending = [...kernel.pendingPlans.values()].find((p) => p.taskId === id2);
   assert.equal(pending.maxTurns, 40);
 });
 
@@ -139,5 +146,5 @@ test("合格简报正常走到任务契约卡", () => {
   const { kernel, tasks } = setup();
   const reply = kernel.runTool("assign_task", { teamId: "t1", taskId: "task-1", member: "林工", brief: GOOD, deadline: "周五" });
   assert.match(reply, /任务契约已呈给用户/);
-  assert.equal(tasks.get("task-1").status, "todo");
+  assert.equal(tasks.get(parseTaskId(reply)).status, "todo");
 });

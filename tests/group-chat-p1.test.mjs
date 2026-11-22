@@ -70,15 +70,22 @@ const start = (kernel, taskId) => {
   assert.equal(kernel.handle("decision.resolve", { id: plan.id, action: "start" }).ok, true);
 };
 
+// 工单 ID 系统生成（派生单追踪改造）：taskId 参数只是标签，返回系统回报的真 ID
+const parseTaskId = (out) => {
+  const m = String(out).match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m, `派单要回报系统生成的任务 ID：${String(out).slice(0, 160)}`);
+  return m[1];
+};
+
 const assign = (kernel, taskId, teamId = "t1", who = "林工", brief = BRIEF) =>
-  kernel.runTool("assign_task", {
+  parseTaskId(kernel.runTool("assign_task", {
     teamId,
     taskId,
     member: who,
     brief,
     deadline: "30 分钟",
     acceptance: ["数字可对账"],
-  });
+  }));
 
 async function until(fn, ms = 5000, label = "等待") {
   const t0 = Date.now();
@@ -113,15 +120,16 @@ test("群绑定：派单建队时把队绑到当前群；本群队伍优先复�
     assert.equal(teams.readTeam("t1").threadId, threadId, "本群的队要显式绑到本群");
 
     // 本群已有工单 → 不传 teamId 也不该另起新队（群里不该冒出两支班底）
-    const again = kernel.runTool("assign_task", {
+    const again = String(kernel.runTool("assign_task", {
       taskId: "task-2",
       member: "林工",
       brief: BRIEF,
       deadline: "30 分钟",
-    });
+    }));
     assert.doesNotMatch(again, /找不到|没有可用团队/, "本群队伍要能直接复用");
+    const id2 = parseTaskId(again);
     const snap = kernel.handle("session.snapshot");
-    const t2 = snap.board.track.find((t) => t.id === "task-2");
+    const t2 = snap.board.track.find((t) => t.id === id2);
     assert.equal(t2?.teamId, "t1", "第二张单还是本群那支队");
   } finally {
     await kernel.dispose();
@@ -198,21 +206,21 @@ test("右键菜单的数据源：成员档案 / 工单详情 / 催办", async ()
   const { kernel } = setup();
   try {
     await kernel.init();
-    assign(kernel, "task-1");
+    const id1 = assign(kernel, "task-1");
 
     const prof = kernel.handle("team.member.detail", { teamId: "t1", name: "林工" });
     assert.equal(prof.ok, true);
     assert.equal(prof.profile.role, "数据整理员");
     assert.ok(prof.profile.goal, "档案要有目标");
-    assert.equal(prof.job?.id, "task-1", "要能看出他手上那张单");
+    assert.equal(prof.job?.id, id1, "要能看出他手上那张单");
 
-    const det = kernel.handle("task.detail", { taskId: "task-1" });
+    const det = kernel.handle("task.detail", { taskId: id1 });
     assert.equal(det.ok, true);
     assert.match(det.detail.brief, /【目标】/, "简报原文要留在单上（判卷口径冻结）");
     assert.deepEqual(det.detail.acceptance, ["数字可对账"], "完成标准是派单时冻结的那版");
 
     // 没人跑 → 催办如实失败，不假装催到了
-    const nudge = kernel.handle("task.nudge", { taskId: "task-1" });
+    const nudge = kernel.handle("task.nudge", { taskId: id1 });
     assert.equal(nudge.ok, false);
     assert.match(nudge.error, /没有在跑/);
   } finally {
@@ -262,23 +270,23 @@ test("多群并行：群 A 的成员在跑时，群 B 照样能派单——两�
     };
 
     const A = kernel.handle("session.snapshot").thread.id;
-    assign(kernel, "task-A");
-    start(kernel, "task-A");
+    const idA = assign(kernel, "task-A");
+    start(kernel, idA);
 
     // 群 A 的成员还在跑，切到群 B 再派一张（各群各用自己的班底：一支队不能跨群同时干两件事）
     const B = kernel.handle("session.new").threadId;
-    assign(
+    const idB = assign(
       kernel,
       "task-B",
       "t2",
       "阿明",
       "【目标】写 10 月周报\n【完成标准】出周报文件\n【材料与位置】工作区\n【限制】只写周报",
     );
-    start(kernel, "task-B");
+    start(kernel, idB);
 
     const running = kernel.runningTaskIds();
-    assert.ok(running.includes("task-A"), "群 A 的成员还在跑");
-    assert.ok(running.includes("task-B"), "群 B 的成员同时在跑——多群不是只能有一个");
+    assert.ok(running.includes(idA), "群 A 的成员还在跑");
+    assert.ok(running.includes(idB), "群 B 的成员同时在跑——多群不是只能有一个");
     assert.equal(kernel.currentThreadId, B, "当前站在群 B，但群 A 的活没停");
   } finally {
     await kernel.dispose();
@@ -344,15 +352,15 @@ test("群列表未读：别群有动静 → 红点 +1；切进去清零", async 
       { toolCalls: [tc("2", "submit_report", { text: "月报完成，数字来自源表", evidence: ["report.md"] })] },
     ]);
     const threadA = kernel.handle("session.snapshot").thread.id;
-    assign(kernel, "task-1");
-    start(kernel, "task-1");
+    const id1 = assign(kernel, "task-1");
+    start(kernel, id1);
 
     // 切到别的群（= 离开 A）
     const created = kernel.handle("session.new");
     assert.notEqual(created.threadId, threadA, "要真的离开 A 才能算未读");
 
     await until(
-      () => kernel.handle("session.snapshot").board.track.some((t) => t.id === "task-1" && t.status === "in_review"),
+      () => kernel.handle("session.snapshot").board.track.some((t) => t.id === id1 && t.status === "in_review"),
       8000,
       "成员回报进待审查",
     );

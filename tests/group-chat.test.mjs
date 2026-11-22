@@ -78,15 +78,20 @@ function setup() {
   return { root, kernel };
 }
 
-const assign = (kernel, taskId, member = "林工") =>
-  kernel.runTool("assign_task", {
+// 工单 ID 系统生成（派生单追踪改造）：taskId 参数只是标签，返回系统回报的真 ID
+const assign = (kernel, taskId, member = "林工") => {
+  const out = String(kernel.runTool("assign_task", {
     teamId: "t1",
     taskId,
     member,
     brief:
       "【目标】把 9 月材料整理成月报\n【完成标准】产出月报文件，数字与源材料核对一致\n【材料与位置】材料文件在工作区\n【限制】只做 9 月，不要改源材料",
     deadline: "30 分钟",
-  });
+  }));
+  const m = out.match(/任务 ID：(task-[A-Za-z0-9-]+)/);
+  assert.ok(m, `派单要回报系统生成的任务 ID：${out.slice(0, 160)}`);
+  return m[1];
+};
 
 const start = (kernel, taskId) => {
   const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === taskId);
@@ -134,8 +139,8 @@ test("群聊：派单与契约卡由工具层强制点名 @成员", async () => 
   const { kernel } = setup();
   try {
     await kernel.init();
-    assign(kernel, "task-2");
-    start(kernel, "task-2");
+    const id2 = assign(kernel, "task-2");
+    start(kernel, id2);
 
     const feed = kernel.handle("session.snapshot").feed;
     const plan = feed.find((c) => c.badge === "派单");
@@ -159,8 +164,8 @@ test("群聊：成员交回报 → 群里以他本人名义发言（带头像）
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 月报\nGMV 100.00" })] },
       { toolCalls: [tc("2", "submit_report", { text: "月报完成，数字来自源表", evidence: ["report.md"] })] },
     ]);
-    assign(kernel, "task-3");
-    start(kernel, "task-3");
+    const id3 = assign(kernel, "task-3");
+    start(kernel, id3);
 
     await until(
       () => kernel.handle("session.snapshot").feed.some((c) => c.badge === "回报" && c.author?.kind === "member"),
