@@ -37,12 +37,14 @@ export default defineConfig({
      *   index-*.js（@js-preview/excel，xlsx 预览时才 import）约 1.69 MB——它与入口 chunk
      *     同名前缀但不是一个块；CI 的入口体积闸按 index.html 的 module script 定位真入口
      *   pptx-preview.es（pptx 预览时才 import）约 1.25 MB
-     * 头像数据不在其列：运行时走构建期生成的 avatars.generated.ts（约 102 KB，随 MemberAvatar
-     * 进 bundle），@dicebear 只在 scripts/gen-avatars.mjs 里用，渲染层零 import。
+     * 头像数据不在其列：运行时走构建期生成的 avatars.generated.ts（约 102 KB）；DeskView
+     * 懒加载后随 MemberAvatar 进 Desk/SettingsModal 的共享块（两个都是 lazy 块，不进入口），
+     * @dicebear 只在 scripts/gen-avatars.mjs 里用，渲染层零 import。
      * 入口 chunk 瘦身前 729 KB；SettingsModal / ConsoleDesk / CaptureOverlay 改 React.lazy
-     * 后 vite 报 519.73 kB；Wizard / Standby 再懒加载后 vite 报 506.37 kB（2026-11-22）。
-     * 注意 vite 报告按字符数计：中文 UTF-8 一字 3 字节，落盘实为 534,589 字节（522.06 KiB），
-     * 由 CI 的 550 KB（=563,200 字节）闸看住；距 500 KB 闸还差约 22.6 KB，下一批候选见 ci.yml 注释。
+     * 后 vite 报 519.73 kB；Wizard / Standby 再懒加载后 vite 报 506.37 kB；DeskView 整棵
+     * 懒加载 + BootScreen 期预载后 vite 报 207.48 kB（2026-11-22 收尾）。
+     * 注意 vite 报告按字符数计：中文 UTF-8 一字 3 字节，落盘实为 232,790 字节（227.33 KiB），
+     * 由 CI 的 500 KB（=512,000 字节）闸看住，余量约 272.7 KiB；再瘦的候选见 ci.yml 注释。
      * 门槛设 1700 kB 是为让**新增**的大块仍然报出来。
      */
     chunkSizeWarningLimit: 1700,

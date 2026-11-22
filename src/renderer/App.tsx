@@ -10,7 +10,6 @@ import type {
 } from "../shared/contract";
 import { DELTA_FRAME_MIN_GAP_MS } from "../shared/stream";
 import { Icon } from "./components/Icon";
-import { DeskView } from "./desk/Desk";
 import { StageFrame, useUiPlugins } from "./desk/ui-host";
 import { pluginsForSlot } from "../shared/ui-plugin";
 import { consoleViewOf } from "./console/registry";
@@ -78,6 +77,35 @@ const SettingsModal = lazy(() =>
  */
 const Wizard = lazy(() => import("./desk/Wizard").then((m) => ({ default: m.Wizard })));
 const Standby = lazy(() => import("./desk/Standby").then((m) => ({ default: m.Standby })));
+
+/**
+ * 任务台按需加载 + 启动期预载（P1-#18 收尾，2026-11-22）：
+ * DeskView 整棵树（desk/* 合计约 266 KiB，含 avatars.generated 102.5 KiB 与
+ * lynn-logo.generated 23.5 KiB）此前静态打进入口 chunk，是入口里最大的一坨。
+ * 改 lazy 后整棵移入独立块（avatars 与 SettingsModal 共享、一并提出入口），
+ * 入口落盘字节实测值钉在 ci.yml 的体积闸注释里。
+ *
+ * 与 Wizard/Standby 不同：任务台是**默认舞台**，不能让用户在 BootScreen 淡出后
+ * 再等一次块加载。所以配预载——App 首次提交（BootScreen 仍在屏上）就 import()
+ * 同一块（见下方 effect）；本地 file:// 加载毫秒级，主界面接管时块几乎必然就绪。
+ * 极端未就绪时 Suspense fallback 用 StageSkeleton kind="desk"（任务台三栏骨相，
+ * 形状相符），不闪空白——这与 ConsoleHost 的 Suspense 是同一条纪律。
+ *
+ * 语义保持不变：舞台切换 / keep-alive（mountedStages + Freeze）/ 双 rAF 铺骨架 /
+ * 竞态防护全部原样；块到达后 lazy 不再 suspend，切回任务台仍是同步显示。
+ * desk/* 内部（含 P2 刚做的 Sheet/Feed 引用稳定化）一行未动，只是加载时机变了。
+ */
+/** 与 lazy() 共用同一次块请求：模块级缓存保证预载 / StrictMode 双跑 / 重挂载只加载一次。
+ *  失败时清缓存再抛——一次偶发加载失败不该把任务台永久毒死（lazy 下次渲染可重试）。 */
+let deskChunk: Promise<typeof import("./desk/Desk")> | null = null;
+function loadDeskChunk(): Promise<typeof import("./desk/Desk")> {
+  deskChunk ??= import("./desk/Desk").catch((err) => {
+    deskChunk = null;
+    throw err;
+  });
+  return deskChunk;
+}
+const DeskView = lazy(() => loadDeskChunk().then((m) => ({ default: m.DeskView })));
 
 /** 渲染层只认 contract.ts 里的类型化 RPC；不感知内核实现是直连还是 Pi。 */
 async function rpc<M extends RpcMethod>(
@@ -645,6 +673,20 @@ export default function App() {
     const t = window.setTimeout(() => setBootDone(true), 280);
     return () => window.clearTimeout(t);
   }, [desk, snap]);
+
+  /**
+   * desk 块预载（P1-#18 收尾）：首次提交即 BootScreen 在屏期间发起 import()，
+   * 与 lazy() 共用 loadDeskChunk 的同一 Promise——不额外多一次请求。
+   * 首启向导 / 待机路径同样受益：向导完成进任务台时块早已到达。
+   * 预载失败不阻塞启动：lazy 首次渲染会再发起同一请求（失败已清缓存）。
+   * 桌宠小窗（?pet=1）不挂任务台，不替它预载。
+   */
+  useEffect(() => {
+    if (isPet) return;
+    void loadDeskChunk().catch(() => {
+      /* 静默：块真加载不出来时由 lazy + 顶层 ErrorBoundary 兜底报错 */
+    });
+  }, [isPet]);
 
   const applyPermission = useCallback(
     async (mode: PermissionMode) => {
@@ -1381,6 +1423,10 @@ export default function App() {
               aria-hidden={activeStage !== "desk" || undefined}
             >
               <Freeze frozen={activeStage !== "desk"}>
+                {/* DeskView 是 lazy 块（见顶部头注）：BootScreen 期间已预载，fallback 只是
+                    块未就绪的极端兜底——任务台三栏骨架，与 ConsoleHost 的 Suspense 同款；
+                    块到达后 keep-alive 切回是同步的，不再 suspend */}
+                <Suspense fallback={<StageSkeleton kind="desk" />}>
                 <DeskView
                 desk={desk}
                 permission={snap.permission}
@@ -1520,6 +1566,7 @@ export default function App() {
                 }}
                 captureShot={captureShot && captureShot.threadId === desk.thread.id ? captureShot.shot : null}
               />
+                </Suspense>
               </Freeze>
             </div>
           )}
