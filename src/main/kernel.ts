@@ -1340,7 +1340,8 @@ export class Kernel {
    * Pi 的 session stats 只包含主会话，巡检轮的消耗单独累计，展示时合并进 usage——
    * 既不污染 Pi 的单轮增量计算，也不在看板里漏掉这部分真实开销。
    */
-  private patrolUsage = { in: 0, out: 0, read: 0, write: 0 };
+  /** 巡检用量按群记账（L12①）：旧全局累计切群不清零 → beforeIn 为负被钳 0、turnHitRate 失真 */
+  private patrolUsage = new Map<string, { in: number; out: number; read: number; write: number }>();
   /**
    * 自主 turn 预算（P0-A，2026-11-22 复盘 task-mwqheotm-5）：
    * 一次小任务里风铃为"自动巡检/自主跟进"起了 29 轮模型，token 是干活的 2.5 倍。
@@ -2233,6 +2234,16 @@ export class Kernel {
   /** 正在跑的轮次属于哪个群（没有在跑的轮次 = 空串） */
   private activeTurnThreadId(): string {
     return this.activeTurn?.sessionId ?? "";
+  }
+
+  /** 某群的巡检用量累计（L12①：按群隔离，新群从 0 起，切群不再互相污染） */
+  private patrolUsageOf(threadId: string): { in: number; out: number; read: number; write: number } {
+    let p = this.patrolUsage.get(threadId);
+    if (!p) {
+      p = { in: 0, out: 0, read: 0, write: 0 };
+      this.patrolUsage.set(threadId, p);
+    }
+    return p;
   }
 
   /**
@@ -9396,11 +9407,13 @@ export class Kernel {
     const turnPrompt = result.promptTokens + write;
     const turnHitRate = turnPrompt > 0 ? Math.round((hit / turnPrompt) * 1000) / 10 : null;
     if (opts.patrol) {
-      // 巡检轮：只记单独的累计，不动 Pi 会话的 usage（下一轮 runChatRpc 会合并展示）
-      this.patrolUsage.in += unhit;
-      this.patrolUsage.out += result.completionTokens;
-      this.patrolUsage.read += hit;
-      this.patrolUsage.write += write;
+      // 巡检轮：只记单独的累计，不动 Pi 会话的 usage（下一轮 runChatRpc 会合并展示）。
+      // 按群记账（L12①）：记到本轮所属群，切群后别群的巡检量不该混进来。
+      const pu = this.patrolUsageOf(this.activeTurnThreadId() || this.currentThreadId);
+      pu.in += unhit;
+      pu.out += result.completionTokens;
+      pu.read += hit;
+      pu.write += write;
       this.setUsage({ turnIn: result.promptTokens, turnOut: result.completionTokens, turnHitRate, cacheFieldsReported: result.cacheFieldsReported });
       this.log("usage_patrol", {
         in: result.promptTokens,
@@ -9588,10 +9601,11 @@ export class Kernel {
     this.progressPolls.clear();
     // 展示值是「Pi 主会话 + 巡检轮」合并后的累计；算单轮增量时要扣掉巡检部分，
     // 否则下一轮 Pi 会把巡检轮的量当成自己这一轮的暴涨（假 turnHitRate）。
-    const beforeIn = Math.max(0, this.usage.sessionIn - this.patrolUsage.in);
-    const beforeOut = Math.max(0, this.usage.sessionOut - this.patrolUsage.out);
-    const beforeCacheRead = Math.max(0, this.usage.cacheRead - this.patrolUsage.read);
-    const beforeCacheWrite = Math.max(0, this.usage.cacheWrite - this.patrolUsage.write);
+    const pu = this.patrolUsageOf(this.currentThreadId);
+    const beforeIn = Math.max(0, this.usage.sessionIn - pu.in);
+    const beforeOut = Math.max(0, this.usage.sessionOut - pu.out);
+    const beforeCacheRead = Math.max(0, this.usage.cacheRead - pu.read);
+    const beforeCacheWrite = Math.max(0, this.usage.cacheWrite - pu.write);
     // 从收到指令那一刻就开始计时：避免冷启动/首 token 期间界面完全静默
     this.setTurn({ activity: "model", activityName: undefined, activityAt: Date.now() });
     try {
@@ -9630,12 +9644,12 @@ export class Kernel {
         const turnPrompt = dIn + dRead + dWrite;
         const turnHitRate = turnPrompt > 0 ? Math.round((dRead / turnPrompt) * 1000) / 10 : null;
         this.setUsage({
-          sessionIn: stats.tokens.input + this.patrolUsage.in,
-          sessionOut: stats.tokens.output + this.patrolUsage.out,
+          sessionIn: stats.tokens.input + pu.in,
+          sessionOut: stats.tokens.output + pu.out,
           turnIn: dIn,
           turnOut: Math.max(0, stats.tokens.output - beforeOut),
-          cacheRead: (stats.tokens.cacheRead ?? 0) + this.patrolUsage.read,
-          cacheWrite: (stats.tokens.cacheWrite ?? 0) + this.patrolUsage.write,
+          cacheRead: (stats.tokens.cacheRead ?? 0) + pu.read,
+          cacheWrite: (stats.tokens.cacheWrite ?? 0) + pu.write,
           turnHitRate,
           // 2026-11-22：Pi 的 stats 不带"是否上报缓存"标志。若它从未回报过任何缓存量
           // （cacheRead/cacheWrite 都为 0），视为"未上报"——命中率显示「—」而不是 0%。
@@ -9658,10 +9672,10 @@ export class Kernel {
           (stats.tokens.cacheRead ?? 0) +
           (stats.tokens.cacheWrite ?? 0) +
           stats.tokens.output +
-          this.patrolUsage.in +
-          this.patrolUsage.read +
-          this.patrolUsage.write +
-          this.patrolUsage.out;
+          pu.in +
+          pu.read +
+          pu.write +
+          pu.out;
         // 缓存命中可观测：累计与单轮都落一行，命中率掉时能回查到哪一轮
         {
           const prompt = stats.tokens.input + (stats.tokens.cacheRead ?? 0) + (stats.tokens.cacheWrite ?? 0);
@@ -9765,6 +9779,20 @@ export class Kernel {
       if (streaming) this.guardRepetition();
     };
     const messages: ChatMessage[] = [{ role: "system", content: this.systemPrompt() }, ...this.curHistory()];
+    /**
+     * 直连主路径上下文水位闸（L8，2026-11-23）：保底路径此前**从不压缩**，Pi 挂掉降级后
+     * 长会话直连必撞端点上下文上限（400/超时）——保底路径反而最脆弱。超水位时对请求副本做
+     * 确定性分代折叠（含 write/edit 参数，见 history-compact）：不改权威 history（落盘不受影响），
+     * 折叠确定性 → 越过水位后前缀稳定，缓存只在首次越线断一次。fromIndex=1 跳过 system。
+     */
+    const ctxWindow = this.resolveContextWindow(cfg.provider) ?? 128_000;
+    if (estimateTokens(JSON.stringify(messages)) > ctxWindow * 0.8) {
+      const comp = compactToolHistory(messages, { keepRecent: compactKeepRecent(), fromIndex: 1 });
+      if (comp.folded > 0 || comp.savedChars > 0) {
+        messages.splice(0, messages.length, ...comp.messages);
+        this.log("direct_context_folded", { folded: comp.folded, savedChars: comp.savedChars, window: ctxWindow });
+      }
+    }
     // 群内定向说明只改当轮 user 消息（尾部）：历史前缀原样，缓存命中不被 @ 抖动打穿
     if (userText) {
       for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -10155,6 +10183,16 @@ export class Kernel {
   /** 错误分类：前端按 code 给动作，不拼后端英文原文 */
   private classifyError(err: unknown): { code: string; message: string; action: FeedCard["action"] } {
     const raw = err instanceof Error ? err.message : String(err);
+    // L10（2026-11-23）：结构化 status 优先——LlmError 带 status，比文案正则可靠。
+    // 此前纯正则随文案/语言漂移：端点原文不含中文关键词（或英文报错）就落 unknown。
+    const status = err instanceof LlmError ? err.status : undefined;
+    if (status === 401 || status === 403)
+      return { code: "auth_401", message: "API Key 被端点拒绝（401）。", action: "settings" };
+    if (status === 429)
+      return { code: "rate_429", message: "端点限流或额度不足（429）。", action: "retry" };
+    if (typeof status === "number" && status >= 500 && status < 600)
+      return { code: "endpoint_5xx", message: `端点返回服务端错误（${status}）。`, action: "retry" };
+    // 兜底：非 LlmError（进程/网络/超时）或 status 缺失时按文案
     if (/401|unauthorized|invalid.*(api.?key|token)|incorrect api key/i.test(raw))
       return { code: "auth_401", message: "API Key 被端点拒绝（401）。", action: "settings" };
     if (/429|rate.?limit|too many requests|quota|insufficient/i.test(raw))
