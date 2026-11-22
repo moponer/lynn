@@ -178,7 +178,10 @@ import {
   MEMBER_EXEC_TOOLS,
   type MemberRunResult,
   type MemberPost,
+  type MemberRunInput,
 } from "./member-runner";
+import { startMemberWorker, type MemberWorkerHandle, type MemberWorkerHandlers } from "./member-host";
+import type { WorkerMemberInput } from "./member-protocol";
 import {
   collectHeartbeatFacts,
   heartbeatSignature,
@@ -1401,6 +1404,8 @@ export class Kernel {
   private memberCacheRead = new Map<string, number>();
   /** 每张单的中止器（用户点「停」）：没有它就只能解散全队来止损 */
   private memberAborts = new Map<string, AbortController>();
+  /** 成员执行子进程句柄（P1-#10）：inbox 推送 / 授权刷新 / 停止 / 收尾 */
+  private memberWorkers = new Map<string, MemberWorkerHandle>();
   /** 成员占用：`teamId::成员` → 正在跑的 taskId（同一成员不许并发跟两张单） */
   private memberActive = new Map<string, string>();
   private listeners = new Set<(ev: KernelEvent) => void>();
@@ -3258,6 +3263,8 @@ export class Kernel {
   private applyRoots(roots: RootSet): void {
     this.roots = normalizeRoots(roots) ?? emptyRoots();
     this.projectRoot = primaryOf(this.roots);
+    // P1-#10：子进程成员的授权是缓存值——根变化即推送刷新（中途补授权下一轮生效）
+    for (const [, w] of this.memberWorkers) w.refreshEnv();
   }
 
   /**
@@ -3767,6 +3774,11 @@ export class Kernel {
 
   private get piExtensionPath(): string {
     return unpackedPath(path.join(__dirname, "..", "..", "agent", "extensions", "lynn-bridge.mjs"));
+  }
+
+  /** 成员执行子进程入口（P1-#10）：L1 worker 同款形状（ELECTRON_RUN_AS_NODE） */
+  private get memberWorkerEntry(): string {
+    return unpackedPath(path.resolve(__dirname, "..", "..", "agent", "member-worker.mjs"));
   }
 
   /**
@@ -5421,7 +5433,7 @@ export class Kernel {
         text: `${member} 这个岗位还没有专属模板，本次按通用纪律执行（不影响干活）。`,
       });
     }
-    const run: Promise<MemberRunResult> = runMemberTask({
+    const memberInput: MemberRunInput = {
       profile,
       brief,
       deadline,
@@ -5600,7 +5612,108 @@ export class Kernel {
        * 落卡与"要不要叫醒风铃"的判定都在内核，成员侧只管说。
        */
       onMessage: (post) => this.memberSaid(runThreadId, teamId, taskId, member, post),
-    });
+    };
+    /**
+     * 成员执行出主进程（P1-#10，2026-11-22）：生产走子进程（ELECTRON_RUN_AS_NODE，
+     * L1 worker 同款形状），runMemberTask 原样在子进程跑——同步 fs/扫盘不再阻塞 UI 事件循环。
+     * 安全网：测试注入 chatFn / NODE_TEST_CONTEXT / LYNN_MEMBER_INPROC=1 → 进程内（旧路径原样）；
+     * 子进程**启动失败** → 记日志降级进程内（还没开跑、无副作用，安全重跑）；
+     * 已开跑后崩溃 → 如实报错走崩溃卡，**绝不重跑**（副作用可能已发生）。
+     */
+    // LYNN_MEMBER_INPROC 显式优先（=1 进程内 / =0 子进程，测试与排障用）；缺省自动：
+    // 注入 chatFn 或 NODE_TEST_CONTEXT（CI runner）→ 进程内，生产 → 子进程。
+    const forceEnv = process.env.LYNN_MEMBER_INPROC;
+    const inProc = forceEnv === "1" ? true : forceEnv === "0" ? false : Boolean(this.memberChatFn) || Boolean(process.env.NODE_TEST_CONTEXT);
+    let run: Promise<MemberRunResult>;
+    if (inProc) {
+      run = runMemberTask(memberInput);
+    } else {
+      const v = sandboxVerdict(undefined, this.dataRoot);
+      const writableNow = () => [
+        ...this.roots.extras.filter((r) => r.mode === "rw").map((r) => r.path),
+        ...(this.taskStore.get(taskId)?.workspace?.roots ?? []).filter((r) => r.mode === "rw").map((r) => r.path),
+      ];
+      const workerInput: WorkerMemberInput = {
+        profile: memberInput.profile,
+        brief: memberInput.brief,
+        deadline: memberInput.deadline,
+        tools: memberInput.tools,
+        maxTurns: memberInput.maxTurns,
+        budgetMinutes: memberInput.budgetMinutes,
+        forbidden: memberInput.forbidden,
+        priority: memberInput.priority,
+        mode: memberInput.mode,
+        lessons: memberInput.lessons as unknown[] | undefined,
+        focus: memberInput.focus,
+        workdir: memberInput.workdir,
+        taskId,
+        dataRoot: this.dataRoot,
+        projectName: memberInput.projectName,
+        scratchDir: memberInput.scratchDir,
+        model: memberInput.model,
+        runStartedAt: memberInput.runStartedAt,
+        skills: memberInput.skills as unknown[] | undefined,
+        writingRules: memberInput.writingRules,
+        readRoots: this.effectiveReadRoots(taskId, teamId),
+        writableRoots: writableNow(),
+        outboundAllowed: this.taskStore.get(taskId)?.network?.granted === true,
+        sandboxVerdict: { mode: v.mode, helperPath: v.helperPath },
+        bridges: { office: true, browser: true, kb: true, apps: true },
+      };
+      const handlers: MemberWorkerHandlers = {
+        onEvent: (ev) => memberInput.onEvent?.(ev),
+        onAudit: (ev) => memberInput.onAudit?.(ev as Parameters<NonNullable<typeof memberInput.onAudit>>[0]),
+        onToolCall: (ev) => memberInput.onToolCall?.(ev),
+        onBeforeWrite: (rel, full, existed) => memberInput.onBeforeWrite?.(rel, full, existed),
+        onDegraded: (reason) => memberInput.onSandboxDegraded?.(reason),
+        // 审批/发言/单例桥回主进程既有实现——凭据与单例不出主进程。
+        // 用映射表而非 switch case：这些是**成员子进程内部 RPC**，不是内核对外 RPC 面，
+        // 文本 parity 守卫（rpc-contract-parity）按 case "x.y" 扫内核 RPC，映射表不被误认。
+        rpc: async (method, args) => {
+          const dispatch: Record<string, () => unknown> = {
+            beforeCommand: () => memberInput.onBeforeCommand?.(String(args[0])),
+            message: () => memberInput.onMessage?.(args[0] as MemberPost),
+            "office.read": () => memberInput.office?.read(String(args[0])),
+            "office.write": () => memberInput.office?.write(String(args[0]), args[1] as { headers: string[]; rows: string[][] }),
+            "browser.navigate": () => memberInput.browser?.navigate(String(args[0])),
+            "browser.snapshot": () => memberInput.browser?.snapshot(),
+            "browser.click": () => memberInput.browser?.click(String(args[0])),
+            "browser.fill": () => memberInput.browser?.fill(String(args[0]), String(args[1])),
+            "browser.extract": () => memberInput.browser?.extract(args[0] as "text" | "table", args[1] as string | undefined),
+            "browser.close": () => memberInput.browser?.close(),
+            "kb.add": () => memberInput.kb?.add(String(args[0]), String(args[1])),
+            "apps.request": () => memberInput.apps?.request(args[0] as { app: string; method: string; path: string; body?: string }),
+            "apps.ssh": () => memberInput.apps?.ssh?.(args[0] as { app: string; command: string }),
+          };
+          const fn = dispatch[method];
+          if (!fn) throw new Error(`未知成员 RPC：${method}`);
+          return fn();
+        },
+        env: () => ({
+          readRoots: this.effectiveReadRoots(taskId, teamId),
+          writableRoots: writableNow(),
+          outboundAllowed: this.taskStore.get(taskId)?.network?.granted === true,
+        }),
+      };
+      const handle = startMemberWorker({
+        workerEntry: this.memberWorkerEntry,
+        input: workerInput,
+        handlers,
+        markerDir: path.join(this.dataRoot, "runtime", "workers"),
+      });
+      this.memberWorkers.set(taskId, handle);
+      this.log("member_worker_start", { taskId, entry: this.memberWorkerEntry });
+      run = (async () => {
+        try {
+          await handle.started;
+        } catch (e) {
+          this.log("member_worker_fallback", { taskId, error: e instanceof Error ? e.message : String(e) });
+          this.memberWorkers.delete(taskId);
+          return runMemberTask(memberInput);
+        }
+        return handle.result;
+      })();
+    }
     this.log("member_start", {
       taskId,
       member,
@@ -5835,6 +5948,7 @@ export class Kernel {
       .finally(() => {
         clearInterval(stallTimer);
         this.memberRuns.delete(taskId);
+        this.memberWorkers.delete(taskId);
         // 成员结束/崩溃：立即评估一次心跳（不用等 5 分钟定时器）；是否叫醒模型由闸决定
         this.requestHeartbeat("member_exit");
         this.memberAborts.delete(taskId);
@@ -5905,6 +6019,8 @@ export class Kernel {
    */
   cancelMemberTask(taskId: string, opts: { quiet?: boolean } = {}): { ok: boolean; error?: string } {
     const controller = this.memberAborts.get(taskId);
+    // P1-#10：子进程模式同步发 abort（worker 内 AbortController 收尾，交回 aborted 结果）
+    this.memberWorkers.get(taskId)?.abort();
     // 已经在停（信号已发、成员还没交出收手回执）：幂等返回，不重复收口也不重复计数
     if (controller?.signal.aborted) return { ok: true };
     const rec0 = this.taskStore.get(taskId);
@@ -6606,6 +6722,12 @@ export class Kernel {
     const box = this.memberInbox.get(taskId) ?? [];
     box.push(text);
     this.memberInbox.set(taskId, box);
+    // P1-#10：子进程模式推送收件箱 + 顺带刷新授权（催办常伴随补授权）
+    const w = this.memberWorkers.get(taskId);
+    if (w) {
+      w.pushInbox([text]);
+      w.refreshEnv();
+    }
     const rec = this.taskStore.get(taskId);
     const owner = rec?.threadId ?? this.currentThreadId;
     // 催促是风铃对某个成员说的话：走"她的话"而不是系统提示，并点名 @他
@@ -8778,6 +8900,9 @@ export class Kernel {
       this.mcpReloadTimer = null;
     }
     this.persistThread();
+    // P1-#10：成员子进程一并收尾（杀进程树 + 清孤儿标记），不留后台进程
+    for (const [, w] of this.memberWorkers) w.kill();
+    this.memberWorkers.clear();
     await this.resetAgentHost().catch(() => undefined);
     await this.mcp.stopAll().catch(() => undefined);
     // F12 接线（plugin-polish）：正常退出写 clean 标记——安全模式只数「上次 running 未 clean」

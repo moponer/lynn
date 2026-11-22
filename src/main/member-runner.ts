@@ -273,7 +273,7 @@ export interface MemberRunInput {
    * 群内中途发言（2026-11-16）：成员说给群里听的一句话（进展/结论/疑问/风险）。
    * 内核负责落卡、按打断级别路由（只有提问与风险才叫醒风铃）与限流；返回值是给成员看的回执。
    */
-  onMessage?: (post: MemberPost) => string;
+  onMessage?: (post: MemberPost) => string | Promise<string>;
   /** 命令审计回调（M1-11：壳写 audit.jsonl） */
   onAudit?: (ev: {
     kind: "cmd_blocked" | "cmd_net" | "cmd_run" | "cmd_auto";
@@ -954,7 +954,8 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
             blockedBy: String(rawProgress.blockedBy ?? "").trim() || undefined,
           }
         : undefined;
-      const receipt = input.onMessage?.({
+      // P1-#10：允许异步回执——子进程模式下 onMessage 经 IPC 回主进程，返回 Promise
+      const receipt = await input.onMessage?.({
         kind,
         text,
         needAnswer: args.needAnswer === true,
@@ -1419,6 +1420,23 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
       error: "turn_limit",
     };
   } catch (err) {
+    // P1-#10（2026-11-22）：用户中止可能从模型流以 throw 形式出来（fetch AbortError）——
+    // 循环后的 aborted 检查接不住 throw 路径，这里补上：中止是正常收口，不是执行出错。
+    // 此前脚本注入的测试 chatFn 中止时正常返回（走循环条件退出），throw 路径从未被测到。
+    if (input.signal?.aborted) {
+      return {
+        status: "aborted",
+        report: "已被停止（用户中止）。已写出的文件留在工作区，未提交汇报。",
+        evidence: [],
+        deliverables: deliverablesOut([]),
+        turns,
+        promptTokens,
+        completionTokens,
+        cacheReadTokens,
+        cacheWriteTokens,
+        producedFiles: writtenFiles.slice(),
+      };
+    }
     return {
       status: "error",
       report: `成员执行出错：${err instanceof Error ? err.message : String(err)}`,
