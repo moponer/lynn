@@ -67,3 +67,17 @@ docs/token-cache-audit-lynn.md
 # 兜底：以后往 docs/ 根目录丢的任何 md 都不进仓库（pet-assets 是产品规格，例外）
 docs/*.md
 !docs/pet-assets.md
+
+# 测试输出捕获（个别 runner/命令重定向会落在这里，不入库）
+/.test-out.txt
+
+# 本地探针/临时残留（2026-11-22 架构审查轮清理，不入库）
+/.acl-repair/
+/.tmptest/
+/probe-root.txt
+/.shot-plugin-alpha.png
+/install-icons.cmd
+/scripts/tmp-verify-session.mjs
+/tests/_run-batch*.ps1
+/bench/golden/.probe.txt
+/wallpapers-new/

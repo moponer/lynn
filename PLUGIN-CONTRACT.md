@@ -13,7 +13,7 @@
 | 卡槽 | 语义 |
 |---|---|
 | `theme.tokens` | 主题 token 覆盖（只许声明式 Token，禁止脚本） |
-| `stage.view` | 图纸主舞台视图 |
+| `stage.view` | 整屏主舞台视图（U 档第三方，iframe + 数据桥；2026-11-21 做实） |
 | `card.renderer` | 对话卡片渲染器 |
 | `avatar.driver` | 形象驱动 |
 | `sidebar.item` | 台账侧栏条目 |
@@ -34,6 +34,34 @@ iframe 沙箱（U 档）拿不到 `window.lynn`。所以卡槽只开「选一个
 
 L0 插件占本卡槽时**不读 entry、不下发 html**，只把 `view` 这个名字传给渲染层；
 禁用插件 → `<Slot>` 渲染空 → 自动回落值台，不需要在本地记「当前是不是大屏」。
+
+## stage.view：第三方整屏主舞台（2026-11-21 做实）
+
+`stage.view` 是上面 8 个冻结卡槽之一，语义"整屏主舞台视图"自冻结日起就写在这里；
+2026-11-21 之前渲染层一直没有挂载点（声明了也无处渲染）。本次**把承诺兑现**：
+占 `stage.view` 的 U 档插件自带 `entry` HTML，iframe 铺满主舞台，在顶栏视图切换器里
+与「任务台 / 全景台」并列。这属于 v1 允许的增量（实现已声明的卡槽语义 + 校验器新增规则），
+不动卡槽名、不动必填字段、不升 `apiVersion`。
+
+- **呈现形态只有 iframe**：谁占 `stage.view` 都必须 `sandbox: true`（校验器拦），没有
+  "宿主内组件"形态——要宿主组件请走 `stage.console`（官方专属）。
+- **数据桥（读）**：宿主把与任务台/全景台同一份 Desk 模型按帧推给 iframe
+  （`stage-snapshot`，150ms 合并），内核事件原样转发（`stage-event`），主题令牌整表下发
+  （`stage-init`）；iframe 拿不到 `window.lynn` 与通用 RPC。
+- **功能通道（stage-action，申报制）**：整屏视图要对接功能，走 `stage-action` 动作申报——
+  manifest `contributes.actions` 逐项申报（安装时展示给用户，与 L1 permissions 同一哲学），
+  宿主只放行「**已申报 ∧ 在注册表里**」的动作，参数经宿主整形（trim/截断/枚举校验）才进
+  真实 RPC。已开放：`send` → `feed.send`、`decision.resolve`、`task.decide`、
+  `task.cancel`、`abort` → `session.abort`（注册表在 `src/shared/stage-bridge.ts`，
+  冻结在测试里）。插件 → 宿主还有 `stage-ready`（宿主补发一次 init + 快照）。
+  **注册表之外不存在写通道**——这是刻意的：申报制 + 白名单，不是"任意 RPC 透传"。
+- **模式入口（必须 + 兜底）**：整屏视图**必须**自带「任务台」入口（`stage-exit`）——
+  切换器随 Desk 卸载，没有它用户会被困在整屏里（2026-11-21 实测踩到后补进协议）；
+  同时宿主在右下角**常驻**一枚宿主渲染的兜底切换器（插件关不掉）——插件不合规也困不住人，
+  这就是"必须"能兜住的原理。插件布局给右下角留空（约 220×32）。
+- **协议定义**：`src/shared/stage-bridge.ts`（消息形状 + 白名单守卫 + 动作注册表，
+  node 测试直接覆盖）；模板：`plugins/_templates/view-u/`（模板即规范）。
+- **禁用回落**：插件被禁用 → 切换器里这一档消失 → 本地记的旧视图 id 自动回落任务台。
 
 ## manifest 必填字段（v1）
 

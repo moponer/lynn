@@ -22,7 +22,7 @@
 | 你要做什么 | 读这个 |
 |---|---|
 | **了解插件包格式** | 读 `plugins/_templates/` 里任意一个模板的 `plugin.json` + README（模板即规范） |
-| **复制一个能跑的起点** | `plugins/_templates/`（6 个模板，覆盖 L0 主题 / L0 语言包 / L1 工具 / U 界面 / L1 组合 / L2 MCP） |
+| **复制一个能跑的起点** | `plugins/_templates/`（7 个模板，覆盖 L0 主题 / L0 语言包 / L1 工具 / U 界面 / U 整屏舞台视图 / L1 组合 / L2 MCP） |
 | **校验你写的东西** | `node scripts/check-plugin-package.mjs <你的目录>` |
 
 ### 最短路径（三条命令）
