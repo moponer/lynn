@@ -14,11 +14,15 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-test("ensureHost 的 hostStamp 必须含 currentThreadId（否则同模型同根的两个群会复用 PI 会话 → 串群）", () => {
+test("hostStamp 必须含 currentThreadId（ensureHost 与暖宿主池复用同一指纹闸）", () => {
   const src = fs.readFileSync(path.join(here, "..", "src", "main", "kernel.ts"), "utf8");
-  const m = src.match(/const stamp = `[^`]*`/s);
-  assert.ok(m, "找不到 hostStamp 构造");
+  // P1-#12 后指纹构造抽成 hostStampFor；池复用（hostPool.take）必须过同一 stamp+sessionDir 双闸，
+  // 否则暖宿主池会变成串群的新通道——守卫同时钉住构造与两个消费点。
+  const m = src.match(/private hostStampFor\(cfg: StoredModelConfig\): string \{\s*return `[^`]*`/s);
+  assert.ok(m, "找不到 hostStampFor 指纹构造");
   assert.ok(m[0].includes("currentThreadId"), "hostStamp 必须包含 currentThreadId 才能按群隔离 PI 会话");
+  assert.match(src, /const stamp = this\.hostStampFor\(cfg\)/, "ensureHost 必须用统一指纹构造");
+  assert.match(src, /hostPool\.take\(this\.currentThreadId, stamp, wantSessionDir\)/, "池复用必须过同一 stamp + sessionDir 双闸");
 });
 
 test("PiRpcHost 按线程独立 sessionDir（每群一个 PI 会话目录）", () => {

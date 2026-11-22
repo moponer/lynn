@@ -71,7 +71,23 @@ test("切群时有在跑轮次：不杀 agent 进程（只清 hostStamp 待重�
   assert.equal(k.hostStamp, "", "hostStamp 清空，下一轮会重建");
 });
 
-test("无在跑轮次时切群：保持原行为（立即 reset host）", async () => {
+// P1-#12（2026-11-22）：原「空闲切群立即 reset」语义升级为暖宿主池——停泊不杀，切回精确复用。
+test("无在跑轮次时切群：空闲暖进程停泊不杀（池化升级，原立即 reset）", async () => {
+  const k = mk();
+  let stopped = false;
+  const idA = k.currentThreadId;
+  k.host = { stop: async () => { stopped = true; }, isRunning: () => false, sessionDir: undefined };
+  k.hostStamp = "y";
+  k.hostThreadId = idA;
+  const idB = k.threads.create("B群").id;
+  k.switchThread(idB);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(stopped, false, "池化后空闲切群停泊暖进程，不再立即杀");
+  assert.equal(k.host, null, "当前槽空出给新群");
+  assert.equal(k.hostPool.has(idA), true, "暖进程在池里等切回复用");
+});
+
+test("无 activeTurn 但 host 仍在跑：切群也不杀（不打断回合）", async () => {
   const k = mk();
   let stopped = false;
   k.host = { stop: async () => { stopped = true; }, isRunning: () => true };
@@ -79,7 +95,8 @@ test("无在跑轮次时切群：保持原行为（立即 reset host）", async 
   const idB = k.threads.create("B群").id;
   k.switchThread(idB);
   await new Promise((r) => setTimeout(r, 10));
-  assert.equal(stopped, true, "纯界面切换应立即重建 host");
+  assert.equal(stopped, false, "在跑宿主任何情况下都不被切群杀掉");
+  assert.equal(k.hostStamp, "", "指纹失效兜底，下一轮重建");
 });
 
 test("收轮后当前视图不串：activeTurn 快照独立于 this.feed", () => {

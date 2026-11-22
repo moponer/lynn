@@ -194,6 +194,7 @@ import { InspectionThrottle, INSPECTION_WINDOWS } from "./inspection";
 import { parseMemberReportState, isMemberReportStateStuck, MEMBER_REPORT_MARKERS } from "../shared/member-report";
 import { L1Host, l1ToolFullName } from "./plugin-l1";
 import { PiRpcHost, type AgentStats, type RpcToolSpec } from "./pi-rpc-host";
+import { HostPool } from "./runtime-pool";
 import { unpackedPath } from "./unpack-path";
 import { execFile, execSync } from "node:child_process";
 
@@ -1409,6 +1410,12 @@ export class Kernel {
   /** 子进程宿主；懒启动，配置/工具面变化时重建 */
   private host: RuntimeHost | null = null;
   private hostStamp = "";
+  /** 暖宿主池（P1-#12）：空闲切群停泊、切回精确复用，不再每次切回冷启动断前缀缓存 */
+  private hostPool = new HostPool<RuntimeHost>(3, 10 * 60_000);
+  /** 当前 host 归属的群（停泊/复用归属判定） */
+  private hostThreadId = "";
+  /** 自上次 host 建成/复用后发生过切群：真重建才记 thread_switch 断因，池命中不断（P1-#12） */
+  private threadSwitchedSinceHost = false;
   /** 流式中的她：runChat 里增量 patch */
   private liveCard: FeedCard | null = null;
   /**
@@ -3469,8 +3476,9 @@ export class Kernel {
     if (id === this.currentThreadId) return;
     // 老卡没有群标记：趁当前群还在，先把它们认领到这里，别跟到新群去
     this.stampDecisionScope();
-    // 切群要换 Pi 会话目录（--continue 指向新目录），前缀必然作废，记下来供命中率回查
-    this.cacheBreakReason = "thread_switch";
+    // P1-#12：切群不再无条件记断因——池命中（暖进程复用）时前缀 intact，
+    // 只有真重建才在 ensureHost 里记 thread_switch。这里只立标志。
+    this.threadSwitchedSinceHost = true;
     const meta = this.threads.get(id);
     if (!meta) throw new Error(`会话不存在：${id}`);
     this.persistThread();
@@ -3555,7 +3563,8 @@ export class Kernel {
     if (this.activeTurn) {
       this.hostStamp = "";
     } else {
-      void this.resetAgentHost();
+      // P1-#12：空闲切群停泊暖进程（原来直接 reset 杀掉——切回冷启动 + 前缀全废）
+      this.parkCurrentHost();
     }
     this.checkpoints.discard();
     /**
@@ -8574,7 +8583,7 @@ export class Kernel {
      * 把它加进指纹：切群 → stamp 变 → 重建 host（Pi 按新 sessionDir 起新会话），
      * 这才是 PI 基座"每会话一个 SessionManager"原则在 Lynn 里的正确落地。
      */
-    const stamp = `pi@${this.activeModelId() ?? this.settings.getDefaultModelId() ?? "single"}@${cfg.baseUrl}@${cfg.model}@${cfg.updatedAt}@${this.l1.fingerprint()}@${this.mcp.fingerprint()}@root:${this.projectRoot}@thread:${this.currentThreadId}`;
+    const stamp = this.hostStampFor(cfg);
     /**
      * 复用判据（2026-11-22 照 tether 加固）：指纹相等 **且** 会话目录精确相等才复用。
      *
@@ -8589,7 +8598,32 @@ export class Kernel {
     const hostSessionDir = this.host?.sessionDir ? path.resolve(this.host.sessionDir) : undefined;
     const sameSessionDir = !!hostSessionDir && hostSessionDir === wantSessionDir;
     if (this.host && this.hostStamp === stamp && sameSessionDir) return this.host;
-    await this.resetAgentHost();
+    // P1-#12：池里精确命中（stamp + sessionDir 双闸）→ 复用暖进程，不重建、不断前缀
+    const pooled = this.hostPool.take(this.currentThreadId, stamp, wantSessionDir);
+    if (pooled) {
+      this.host = pooled;
+      this.hostStamp = stamp;
+      this.hostThreadId = this.currentThreadId;
+      this.threadSwitchedSinceHost = false;
+      return pooled;
+    }
+    // 重建前处置旧 host：别群空闲 → 停泊（切回可复用）；同群配置变化或在跑 → stop。
+    // 池里其它暖宿主不动：显式 reset（换模型/工具面）已经 resetAgentHost 清池。
+    const old = this.host;
+    const oldThread = this.hostThreadId;
+    const oldStamp = this.hostStamp;
+    this.host = null;
+    this.hostStamp = "";
+    this.hostThreadId = "";
+    if (old && oldThread !== this.currentThreadId && !old.isRunning()) {
+      const dir = old.sessionDir ? path.resolve(old.sessionDir) : undefined;
+      const evicted = this.hostPool.park(oldThread, old, oldStamp, dir);
+      for (const e of evicted) void e.stop().catch(() => undefined);
+    } else if (old) {
+      await old.stop().catch(() => undefined);
+    }
+    if (this.threadSwitchedSinceHost) this.cacheBreakReason = "thread_switch";
+    this.threadSwitchedSinceHost = false;
     const tools: RpcToolSpec[] = this.allTools().map((t) => ({
       name: t.function.name,
       description: t.function.description,
@@ -8666,7 +8700,35 @@ export class Kernel {
     this.createFreshSession = false;
     this.host = host;
     this.hostStamp = stamp;
+    this.hostThreadId = this.currentThreadId;
+    this.threadSwitchedSinceHost = false;
     return host;
+  }
+
+  /** host 指纹（P1-#12 抽出便于单测构造匹配 stamp）：模型/工具面/根/群，缺一不可 */
+  private hostStampFor(cfg: StoredModelConfig): string {
+    return `pi@${this.activeModelId() ?? this.settings.getDefaultModelId() ?? "single"}@${cfg.baseUrl}@${cfg.model}@${cfg.updatedAt}@${this.l1.fingerprint()}@${this.mcp.fingerprint()}@root:${this.projectRoot}@thread:${this.currentThreadId}`;
+  }
+
+  /**
+   * 停泊当前 host（P1-#12）：空闲切群不杀暖进程。在跑的不入池——
+   * 保持当前 host 让轮次自然跑完，hostStamp 失效兜底（与 activeTurn 分支同纪律）。
+   */
+  private parkCurrentHost(): void {
+    const h = this.host;
+    if (!h) return;
+    if (h.isRunning()) {
+      this.hostStamp = "";
+      return;
+    }
+    const thread = this.hostThreadId;
+    const stamp = this.hostStamp;
+    const dir = h.sessionDir ? path.resolve(h.sessionDir) : undefined;
+    this.host = null;
+    this.hostStamp = "";
+    this.hostThreadId = "";
+    const evicted = this.hostPool.park(thread, h, stamp, dir);
+    for (const e of evicted) void e.stop().catch(() => undefined);
   }
 
   /** 退出收尾：停 worker、停 MCP，别把子进程留在后台 */
@@ -8718,6 +8780,13 @@ export class Kernel {
     this.persistThread();
     await this.resetAgentHost().catch(() => undefined);
     await this.mcp.stopAll().catch(() => undefined);
+    // F12 接线（plugin-polish）：正常退出写 clean 标记——安全模式只数「上次 running 未 clean」
+    // 的连续崩溃，正常重启永不触发。壳层 before-quit 经此路径，测试 dispose 同口径。
+    try {
+      this.pluginSet.noteCleanExit();
+    } catch {
+      /* 标记写失败不挡退出：最坏下次启动多计一次崩溃，连续 3 次才进安全模式 */
+    }
     this.log("dispose");
   }
 
@@ -8725,10 +8794,14 @@ export class Kernel {
     const host = this.host;
     this.host = null;
     this.hostStamp = "";
-    if (host) {
+    this.hostThreadId = "";
+    // P1-#12：显式 reset（换模型/工具面/用户点重建）= 配置变了，暖进程全部无意义，清池
+    const pooled = this.hostPool.clear();
+    if (host || pooled.length) {
       this.cacheBreakReason = "host_restart";
-      await host.stop().catch(() => undefined);
     }
+    if (host) await host.stop().catch(() => undefined);
+    for (const p of pooled) await p.stop().catch(() => undefined);
   }
 
   /**
