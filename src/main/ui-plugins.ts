@@ -188,10 +188,22 @@ export function uiPluginDirOf(dataRoot: string, id: string): string | null {
 }
 
 /**
+ * 私有目录黑名单（P1-#25，2026-11-22）：state/ 是插件运行态，可能躺着凭据碎片
+ * （L2 recipe 的明文 env 会经 plugins.file 被渲染层读到——此前只挡了目录外，没挡目录内的私有区）。
+ * 与 plugin-files.ts 的 SKIP_DIRS 同口径；隐藏目录一律不 served。
+ */
+const PRIVATE_DIRS = new Set(["state", "node_modules", ".git", ".versions", "__pycache__"]);
+
+function hasPrivateSegment(rel: string): boolean {
+  return rel.split(/[\\/]/).some((s) => s !== "" && (s.startsWith(".") || PRIVATE_DIRS.has(s)));
+}
+
+/**
  * 协议层用：把 URL 里的相对路径解析成插件目录内的真实文件。
  *
  * 跳出插件目录的一律 null——`../`、绝对路径、指向目录外的符号链接都算。
- * 自定义协议绝不能变成"读任意本地文件"的通道。
+ * 目录内的私有区（state/ 等）也一律 null：请求路径与 realpath 后的路径**都查**，
+ * 符号链接拐进 state/ 同样拒。自定义协议绝不能变成"读任意本地文件"的通道。
  */
 export function resolvePluginFile(rootDir: string, relative: string): string | null {
   let root: string;
@@ -200,6 +212,7 @@ export function resolvePluginFile(rootDir: string, relative: string): string | n
   } catch {
     return null;
   }
+  if (hasPrivateSegment(relative)) return null;
   const target = path.resolve(root, relative);
   if (target !== root && !target.startsWith(root + path.sep)) return null;
   let abs: string;
@@ -209,6 +222,7 @@ export function resolvePluginFile(rootDir: string, relative: string): string | n
     return null;
   }
   if (!abs.startsWith(root + path.sep)) return null;
+  if (hasPrivateSegment(path.relative(root, abs))) return null;
   try {
     return fs.statSync(abs).isFile() ? abs : null;
   } catch {

@@ -2,7 +2,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { net, protocol } from "electron";
-import { PLUGIN_SCHEME, withPluginCsp } from "../shared/plugin-url";
+import { PLUGIN_DOC_CSP, PLUGIN_SCHEME, withPluginCsp } from "../shared/plugin-url";
+import { PluginSetStore } from "./plugin-set";
 import { resolvePluginFile, uiPluginDirOf } from "./ui-plugins";
 
 /**
@@ -30,6 +31,8 @@ const CONTENT_TYPES: Record<string, string> = {
   ".mjs": "text/javascript; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
+  ".xhtml": "application/xhtml+xml; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -69,16 +72,49 @@ export function installPluginProtocol(dataRoot: string): void {
 
     const dir = uiPluginDirOf(dataRoot, id);
     if (!dir) return notFound();
+    /**
+     * 启用态检查（P1-#25，2026-11-22）：此前协议不查启用态——停用插件的文档仍可被加载，
+     * 残留 iframe 还能继续拿宿主推来的快照。现在与运行时同口径（PluginSetStore.enabledOf）：
+     * 停用即 404。manifest 读不到也 404（fail-closed）。official 判定与信任钩子一致：
+     * 只有 L0 读落盘值（L0 豁免，见 plugin-manifest.normalizePluginSource），其余恒第三方。
+     */
+    let tier = "U";
+    let official = false;
+    try {
+      const m = JSON.parse(fs.readFileSync(path.join(dir, "plugin.json"), "utf-8")) as { tier?: string; source?: string };
+      tier = typeof m.tier === "string" ? m.tier : "U";
+      official = tier === "L0" && m.source === "official";
+    } catch {
+      return notFound();
+    }
+    if (!new PluginSetStore(dataRoot).enabledOf(id, tier, official)) return notFound();
     const file = resolvePluginFile(dir, relative);
     if (!file) return notFound();
 
     const ext = path.extname(file).toLowerCase();
     if (ext === ".html" || ext === ".htm") {
-      // 注入 CSP 而不是交给插件自己写：插件只该管界面，安全口径由宿主定
+      // 注入 CSP 而不是交给插件自己写：插件只该管界面，安全口径由宿主定。
+      // meta + 响应头双份（P1-#13）：meta 只在文档开头生效，响应头兜住一切加载路径。
       const html = withPluginCsp(fs.readFileSync(file, "utf-8"));
       return new Response(html, {
         headers: {
           "content-type": CONTENT_TYPES[ext] ?? "text/html; charset=utf-8",
+          "content-security-policy": PLUGIN_DOC_CSP,
+          "cache-control": "no-store",
+        },
+      });
+    }
+    /**
+     * 可执行文档类型同 CSP（P1-#13，2026-11-22）：此前只给 HTML 注入 CSP，
+     * SVG/XHTML/XML 裸送——iframe 自导航到同 scheme 的 SVG 后，那份文档没有
+     * connect-src 'none'，可继续收宿主快照并 fetch 外泄。SVG 不支持 meta CSP，
+     * 这里用**响应头**下发同一份策略，堵住文档类型差异。
+     */
+    if (ext === ".svg" || ext === ".xhtml" || ext === ".xml") {
+      return new Response(fs.readFileSync(file), {
+        headers: {
+          "content-type": CONTENT_TYPES[ext] ?? "application/octet-stream",
+          "content-security-policy": PLUGIN_DOC_CSP,
           "cache-control": "no-store",
         },
       });
