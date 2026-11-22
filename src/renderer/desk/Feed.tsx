@@ -1,3 +1,15 @@
+/**
+ * 对话流（群聊式渲染）。
+ *
+ * P1-#17② 渲染热修（2026-11-22）关键决策：
+ *  1. 进度卡终态判定从"每张卡扫尾"改"每帧建一次表"（buildFinalIndexMap，./feed-window.ts）；
+ *  2. 卡片行 JSX 抽成 memo(FeedRow)：props = card 引用 + 父层算好的原始布尔，
+ *     delta 帧只重渲染变化的卡（upsertCard 不可变替换，未变卡引用稳定）；
+ *  3. 调用方回调（尤其 Desk 的行内 onRefMenu）经 latest-ref 稳定化，不击穿行级 memo；
+ *  4. 屏外卡由 CSS content-visibility 跳过布局/绘制（dispatch.css 的 .feed-item），零依赖。
+ * 已知剩余耦合（如实记录）：Sheet.tsx 的 jobCards 行内派生仍每帧击穿 FeedView 级 memo
+ * （不在本次授权范围）；QuietGroup 的 cards 数组每帧重建，memo 命不中，留原样。
+ */
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../i18n";
 import type { FeedCard, FeedMention, TurnState } from "../../shared/contract";
@@ -7,7 +19,7 @@ import { Icon, type IconName } from "../components/Icon";
 import { RichText } from "../components/RichText";
 import { MemberAvatar } from "./MemberAvatar";
 import { LYNN_LOGO_DATA_URI } from "./lynn-logo.generated";
-import { FEED_MAX_VISIBLE, FEED_PAGE_SIZE, feedWindow, feedAwaitingLynn, nextVisibleCount, mergeSystemCards } from "./feed-window";
+import { FEED_MAX_VISIBLE, FEED_PAGE_SIZE, feedWindow, feedAwaitingLynn, nextVisibleCount, mergeSystemCards, buildFinalIndexMap } from "./feed-window";
 import type { I18nKey } from "../../shared/i18n-strings";
 import { MEMBER_REPORT_MARKERS, parseMemberReportState, type MemberReportState } from "../../shared/member-report";
 import { voiceBadge } from "../../shared/member-voice";
@@ -547,7 +559,7 @@ function isQuietCard(c: FeedCard): boolean {
   return false;
 }
 
-type FeedRow =
+type FeedRowSpec =
   | { t: "card"; card: FeedCard; i: number }
   | { t: "quiet"; cards: FeedCard[]; i: number }
   | { t: "time"; label: string; i: number };
@@ -565,8 +577,8 @@ function gapMinutes(prev: string, cur: string): number {
   return (b - a + 1440) % 1440;
 }
 
-function buildRows(cards: readonly FeedCard[]): FeedRow[] {
-  const rows: FeedRow[] = [];
+function buildRows(cards: readonly FeedCard[]): FeedRowSpec[] {
+  const rows: FeedRowSpec[] = [];
   let run: FeedCard[] = [];
   let runStart = -1;
   let lastAt = "";
@@ -695,6 +707,243 @@ function TypingRow() {
   );
 }
 
+/**
+ * 单卡行（P1-#17② 渲染热修，2026-11-22）：从 FeedViewInner 的 rows.map 内联 JSX 抽出。
+ *
+ * 为什么抽：流式期每 80ms 全量 reconcile，此前每张卡的 JSX 每帧都重跑一遍
+ * （最贵的是 RichText 的 Markdown 重解析）。抽出后 memo + props 收敛：
+ *  · card 是引用——upsertCard 只把变化的卡换成新对象，其余卡引用不变；
+ *  · grp/cont/pending/live/sameJob 全是父层算好的原始布尔/枚举，
+ *    不传 mergedVisible/runningIds/finalIndexMap 这类每帧新引用的东西；
+ *  · 三个回调是稳定化包装（见 FeedViewInner 里的 latest-ref 注）。
+ * 于是 delta 帧只重渲染流式卡本身与邻接关系变化的行。
+ *
+ * 时间分隔线与过程折叠段不走这里：前者是单个 div（廉价到不值得 memo），
+ * 后者的 cards 数组每帧被 buildRows 重建、memo 命不中——如实留原样，不假装优化了。
+ */
+const FeedRow = memo(function FeedRow({
+  card: c,
+  grp,
+  cont,
+  pending,
+  live,
+  sameJob,
+  onAction,
+  onPreview,
+  onRefMenu,
+}: {
+  card: FeedCard;
+  /** 组内位置（父层按邻接卡算好） */
+  grp: Grp;
+  /** 同一说话人的延续：不画一行头/头像 */
+  cont: boolean;
+  /** 这条 @ 还没人接（user 卡） */
+  pending: boolean;
+  /** 进度卡仍在跑（外部 running ∧ 后面没有终态卡） */
+  live: boolean;
+  /** 与上一张同工单工具卡视觉成组 */
+  sameJob: boolean;
+  onAction: (card: FeedCard) => void;
+  onPreview: (taskId: string, ref: string) => void;
+  onRefMenu: (taskId: string, ref: string, label: string, x: number, y: number) => void;
+}) {
+  const t = useT();
+    if (c.kind === "user") {
+      return (
+        <div className={`feed-item msg me ${GRP_CLASS[grp]}${cont ? " cont" : ""}`}>
+          <MsgActions text={c.text} />
+          <div className="msg-av">
+            <Face kind="user" />
+          </div>
+          <div className="msg-body">
+            {/* 外部渠道来的消息要标出来（P20-1）：否则手机问的和本地敲的分不清。 */}
+            {!cont && (
+              <Who
+                name={t("feed.you")}
+                tone="user"
+                channel={c.author?.source ?? "desktop"}
+                meta={c.meta || c.createdAt}
+              />
+            )}
+            <Mentions mentions={c.mentions} pending={pending} text={c.text} />
+            <div className={`chat-bubble me feed-text ${GRP_CLASS[grp]}`}>
+              <RichText text={c.text ?? ""} />
+              {c.meta && <span className="feed-meta mono">{c.meta}</span>}
+            </div>
+          </div>
+        </div>
+      );
+    }
+    if (c.kind === "lynn") {
+      return (
+        <div className={`feed-item msg lynn ${GRP_CLASS[grp]}${cont ? " cont" : ""}`}>
+          <MsgActions text={c.text} />
+          <div className="msg-av">
+            <Face kind="lynn" />
+          </div>
+          <div className="msg-body">
+            {!cont && (
+              <Who name={c.author?.name ?? t("feed.toLynn")} tone="lynn" meta={c.createdAt} />
+            )}
+            <Mentions mentions={c.mentions} text={c.text} />
+            {c.thinking && <ThinkingBlock text={c.thinking} live={Boolean(c.streaming) && !(c.text ?? "").trim()} />}
+            <div className={`chat-bubble feed-text ${GRP_CLASS[grp]}`}>
+              <RichText text={c.text ?? ""} streaming={c.streaming} />
+              {c.streaming && <span className="caret" />}
+            </div>
+          </div>
+        </div>
+      );
+    }
+    if (c.kind === "system") {
+      /**
+       * 系统消息 → 居中的"系统提示行"（2026-11-22，对齐飞书/微信群）：
+       * 不再占一张带头像/名字/时间的卡，而是像微信群那句"某某拍了拍你"——
+       * 居中的浅底小胶囊：图标 + 类别 + 正文。工整、克制，不跟人话抢位置。
+       * 授权 / 错误用朱砂色，提示用户这里要动手；其余用中性灰。
+       */
+      const tone = c.systemTone ?? (c.code ? "error" : "notice");
+      const meta = SYSTEM_META[tone];
+      const label = c.title ?? t(meta.key);
+      const body = (c.text ?? "").trim();
+      return (
+        <div className={`feed-item system tone-${tone}${c.code ? " bad" : ""}`}>
+          <div className="feed-sys-line" title={`${label} · ${c.createdAt}`}>
+            <span className="feed-sys-pill">
+              <Icon name={meta.icon} size="sm" />
+              <span className="feed-sys-k">{label}</span>
+              {body && body !== label && (
+                <span className="feed-sys-text md-wrap">
+                  <RichText text={body} />
+                </span>
+              )}
+            </span>
+            {c.action && c.action !== "none" && (
+              <button type="button" className="feed-action" onClick={() => onAction(c)}>
+                {t(ACTION_KEY[c.action as Exclude<NonNullable<FeedCard["action"]>, "none">])}
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+    // tool：进度 / 回报 / 拦截 / 派单…都用同一张卡，但记号与正文形态不同
+    const badge = c.badge ?? "工具";
+    const progress = badge === "进度";
+    // 群里有作者的动作卡 = 群里的一次发言（成员的交付、风铃的调度）：一条聊天消息 + 头像
+    if (c.author) {
+      const a = c.author;
+      const speaker = a.name ?? (a.kind === "member" ? "成员" : a.kind === "lynn" ? "风铃" : "系统");
+      /**
+       * 标题里常把「谁 + 动作」又写一遍（"代码审计员 回报 · task-x"），
+       * 而这两件事一行头已经说了 → 剥掉前缀，只留真正的新信息（任务号/多久）。
+       */
+      let what = (c.title ?? "").trim();
+      if (what.startsWith(speaker)) what = what.slice(speaker.length).trim();
+      if (badge && what.startsWith(badge)) what = what.slice(badge.length).trim();
+      what = what.replace(/^[·\-—:：\s]+/, "");
+      // 2026-11-22：剥完前缀若只剩内部任务号（task-xxxx-N），不摆给用户看——那是技术噪音。
+      if (/^task-[a-z0-9]+-\d+$/i.test(what)) what = "";
+      const headTag = `${badge}${c.count && c.count > 1 ? ` ×${c.count}` : ""}`;
+      // 任务号 / 轮次 / 耗时是尾注，不进一行头：群聊头部只回答"谁、什么时候"。
+      // 任务号只在一组的第一条上出现，连续发言不重复同一张工单的编号。
+      const foot = [!cont ? c.jobId : undefined, c.meta].filter(Boolean).join(" · ");
+      const hint = [speaker, what, c.jobId, c.meta].filter(Boolean).join(" · ");
+      // 对谁说话一律用 @角色：成员的回报 @风铃；风铃派单/定向 @被点名的成员
+      const mentionNames = (c.mentions ?? []).map((m) => (m.kind === "lynn" ? t("feed.toLynn") : m.name));
+      const to =
+        a.kind === "member" && (badge === "回报" || badge === "汇报")
+          ? t("feed.toLynn")
+          : mentionNames.length
+            ? mentionNames.join("、")
+            : undefined;
+      return (
+        <div
+          className={`feed-item msg talk author-${a.kind} ${GRP_CLASS[grp]}${cont ? " cont" : ""}`}
+          data-badge={badge}
+        >
+          <MsgActions text={c.body ?? c.title} />
+          <div className="msg-av">
+            <Face
+              kind={a.kind === "member" ? "member" : "lynn"}
+              name={speaker}
+              avatarId={a.avatarId}
+            />
+          </div>
+          <div className="msg-body">
+            {!cont && (
+              <Who
+                name={speaker}
+                tone={a.kind === "member" ? "member" : a.kind === "lynn" ? "lynn" : "system"}
+                meta={c.createdAt}
+                role={a.role}
+                voice={a.voice}
+                hint={hint}
+              />
+            )}
+            <div className={`chat-bubble talk feed-text ${GRP_CLASS[grp]}`}>
+              <span className="msg-stamp">{headTag}</span>
+              <Quote to={to} />
+              {c.progress ? (
+                <ProgressBlock progress={c.progress} />
+              ) : c.report ? (
+                <ReportBlock card={c} onPreview={onPreview} onRefMenu={onRefMenu} />
+              ) : a.kind === "member" && badge === "回报" && c.body ? (
+                <MemberReportBrief card={c} onPreview={onPreview} onRefMenu={onRefMenu} />
+              ) : c.artifacts?.length ? (
+                <>
+                  <ReportBlock card={c} onPreview={onPreview} onRefMenu={onRefMenu} />
+                  {c.body ? <FoldBody text={c.body} /> : null}
+                </>
+              ) : c.body ? (
+                <FoldBody text={c.body} />
+              ) : null}
+              {foot && <span className="msg-foot mono">{foot}</span>}
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <details
+        className={`feed-item tool${progress ? " progress" : ""}${live ? " live" : ""}${sameJob ? " same-job" : ""}`}
+       
+        open
+      >
+        <summary>
+          <span className="feed-badge">
+            {live && <span className="live-dot" aria-hidden />}
+            <Icon name={BADGE_ICON[badge] ?? "term"} size="sm" />
+            {badge}
+            {c.count && c.count > 1 ? ` ×${c.count}` : ""}
+          </span>
+          {/* 2026-11-22：标题里的内部任务号（"林工 · task-xxx-1"）不摆给用户，只留成员名 */}
+          <span className="feed-title">{String(c.title ?? "").replace(/\s*[·-]\s*task-[a-z0-9]+-\d+\s*$/i, "").trim()}</span>
+          {c.sandbox && <SandboxBadge sandbox={c.sandbox} />}
+          {c.meta && <span className="feed-meta mono">{c.meta}</span>}
+          {live && <span className="feed-live-text">{t("feed.live")}</span>}
+        </summary>
+        {c.members && c.members.length > 0 && (
+          <div className="feed-members">
+            {c.members.map((m) => (
+              <span className="feed-member" key={m.name} title={`${m.name} · ${m.role}`}>
+                <MemberAvatar name={m.name} avatarId={m.avatarId} size={24} />
+                <span>{m.name}</span>
+              </span>
+            ))}
+          </div>
+        )}
+        {c.report ? (
+          <ReportBlock card={c} onPreview={onPreview} onRefMenu={onRefMenu} />
+        ) : progress ? (
+          <TrackLines text={c.body ?? ""} />
+        ) : (
+          c.body && <FoldBody text={c.body} />
+        )}
+      </details>
+    );
+});
+
 function FeedViewInner({
   cards,
   empty,
@@ -723,6 +972,25 @@ function FeedViewInner({
   const [visibleCount, setVisibleCount] = useState(FEED_PAGE_SIZE);
   const t = useT();
   /**
+   * 回调稳定化（P1-#17②）：调用方的 onRefMenu 是行内箭头函数（Desk.tsx），每帧新引用——
+   * 直接传给 memo(FeedRow) 会让行级缓存每帧失效。用 latest-ref 持最新回调，
+   * 对外暴露引用永久稳定的包装：调到的永远是最新回调（行为不变），引用不再随帧变（memo 能命中）。
+   * onAction/onPreview 在调用方已是 useCallback，一并稳定化是不怕调用方将来退化。
+   * 渲染期写 ref 存的是 prop 回调：即使某次渲染被丢弃，下一次提交也会再覆盖，无副作用。
+   */
+  const actionRef = useRef(onAction);
+  const previewRef = useRef(onPreview);
+  const refMenuRef = useRef(onRefMenu);
+  actionRef.current = onAction;
+  previewRef.current = onPreview;
+  refMenuRef.current = onRefMenu;
+  const handleAction = useCallback((card: FeedCard) => actionRef.current?.(card), []);
+  const handlePreview = useCallback((taskId: string, ref: string) => previewRef.current?.(taskId, ref), []);
+  const handleRefMenu = useCallback(
+    (taskId: string, ref: string, label: string, x: number, y: number) => refMenuRef.current?.(taskId, ref, label, x, y),
+    [],
+  );
+  /**
    * 窗口计算全部交给纯函数 `feedWindow`（P6-2）。
    *
    * 组件只留一行 useMemo：依赖是 (cards, collapseHistory, showHistory, visibleCount)，
@@ -741,6 +1009,12 @@ function FeedViewInner({
   const mergedVisible = useMemo(() => mergeSystemCards(win.visible), [win.visible]);
   /** 把"过程卡"连续段折成一条可展开行，其余卡片逐条渲染（2026-11-22 群聊化）。 */
   const rows = useMemo(() => buildRows(mergedVisible), [mergedVisible]);
+  /**
+   * F1 终态索引表（P1-#17②）：jobId → 该 job 最后一张非"进度"卡的下标。
+   * 此前每张进度卡 mergedVisible.slice(i+1).some(...)——每帧每卡扫尾，O(n²)；
+   * 现在每帧建一次表 O(n)，行内查表 O(1)。语义与原扫描逐条等价（见 feed-window.ts 头注）。
+   */
+  const finalIndex = useMemo(() => buildFinalIndexMap(mergedVisible), [mergedVisible]);
   const { historyCount, base, capped, moreAvailable } = win;
   /**
    * "这条 @ 还没人接"必须基于**全量 cards**判定（2026-11-19 修 F4）。
@@ -821,219 +1095,36 @@ function FeedViewInner({
         /**
          * 群聊分组：同一个人连着说的几条，只在第一条上画头像/名字/时间，
          * 气泡按"组内位置"收圆角（top/middle/bottom/single）——读起来是一段话。
+         * P1-#17②：邻接派生留在父层，结果以原始值传给 memo(FeedRow)。
          */
         const prevCard = mergedVisible[i - 1];
         const nextCard = mergedVisible[i + 1];
         const grp = groupOf(prevCard, c, nextCard);
         const cont = grp === "middle" || grp === "bottom";
-        if (c.kind === "user") {
-          return (
-            <div className={`feed-item msg me ${GRP_CLASS[grp]}${cont ? " cont" : ""}`} key={c.id}>
-              <MsgActions text={c.text} />
-              <div className="msg-av">
-                <Face kind="user" />
-              </div>
-              <div className="msg-body">
-                {/* 外部渠道来的消息要标出来（P20-1）：否则手机问的和本地敲的分不清。 */}
-                {!cont && (
-                  <Who
-                    name={t("feed.you")}
-                    tone="user"
-                    channel={c.author?.source ?? "desktop"}
-                    meta={c.meta || c.createdAt}
-                  />
-                )}
-                <Mentions mentions={c.mentions} pending={awaitingLynn.has(c.id)} text={c.text} />
-                <div className={`chat-bubble me feed-text ${GRP_CLASS[grp]}`}>
-                  <RichText text={c.text ?? ""} />
-                  {c.meta && <span className="feed-meta mono">{c.meta}</span>}
-                </div>
-              </div>
-            </div>
-          );
-        }
-        if (c.kind === "lynn") {
-          return (
-            <div className={`feed-item msg lynn ${GRP_CLASS[grp]}${cont ? " cont" : ""}`} key={c.id}>
-              <MsgActions text={c.text} />
-              <div className="msg-av">
-                <Face kind="lynn" />
-              </div>
-              <div className="msg-body">
-                {!cont && (
-                  <Who name={c.author?.name ?? t("feed.toLynn")} tone="lynn" meta={c.createdAt} />
-                )}
-                <Mentions mentions={c.mentions} text={c.text} />
-                {c.thinking && <ThinkingBlock text={c.thinking} live={Boolean(c.streaming) && !(c.text ?? "").trim()} />}
-                <div className={`chat-bubble feed-text ${GRP_CLASS[grp]}`}>
-                  <RichText text={c.text ?? ""} streaming={c.streaming} />
-                  {c.streaming && <span className="caret" />}
-                </div>
-              </div>
-            </div>
-          );
-        }
-        if (c.kind === "system") {
-          /**
-           * 系统消息 → 居中的"系统提示行"（2026-11-22，对齐飞书/微信群）：
-           * 不再占一张带头像/名字/时间的卡，而是像微信群那句"某某拍了拍你"——
-           * 居中的浅底小胶囊：图标 + 类别 + 正文。工整、克制，不跟人话抢位置。
-           * 授权 / 错误用朱砂色，提示用户这里要动手；其余用中性灰。
-           */
-          const tone = c.systemTone ?? (c.code ? "error" : "notice");
-          const meta = SYSTEM_META[tone];
-          const label = c.title ?? t(meta.key);
-          const body = (c.text ?? "").trim();
-          return (
-            <div className={`feed-item system tone-${tone}${c.code ? " bad" : ""}`} key={c.id}>
-              <div className="feed-sys-line" title={`${label} · ${c.createdAt}`}>
-                <span className="feed-sys-pill">
-                  <Icon name={meta.icon} size="sm" />
-                  <span className="feed-sys-k">{label}</span>
-                  {body && body !== label && (
-                    <span className="feed-sys-text md-wrap">
-                      <RichText text={body} />
-                    </span>
-                  )}
-                </span>
-                {c.action && c.action !== "none" && (
-                  <button type="button" className="feed-action" onClick={() => onAction?.(c)}>
-                    {t(ACTION_KEY[c.action as Exclude<NonNullable<FeedCard["action"]>, "none">])}
-                  </button>
-                )}
-              </div>
-            </div>
-          );
-        }
-        // tool：进度 / 回报 / 拦截 / 派单…都用同一张卡，但记号与正文形态不同
+        /**
+         * F1 终态判定（2026-11-19；P1-#17② 改查表）：进度卡的"执行中"不能只看外部 desk.running——
+         * 任务结束时 running 移除有滞后。两者取与：外部 running 里有它 且 本卡之后还没出现该 job 的终态卡。
+         * 原实现每张卡 slice(i+1).some 扫尾（O(n²)）；现在查 finalIndex（每帧建一次 O(n)），O(1)。
+         */
         const badge = c.badge ?? "工具";
         const progress = badge === "进度";
-        /**
-         * F1（2026-11-19）：进度卡的"执行中"不能只看外部 desk.running——
-         * 任务结束时 running 移除有滞后，进度卡会一直脉冲"执行中"，用户以为还在跑。
-         * 这里加一道**基于卡片流的终态判定**：同一 job 在**本卡之后**已出现非"进度"卡
-         * （回报/审查/拦截等），说明这单已经有后续结论 → 本进度卡不再是"进行中"。
-         * 两者取与：外部 running 里有它 且 后面还没有该 job 的终态卡。
-         */
-        const hasLaterFinal = progress && c.jobId != null
-          ? mergedVisible.slice(i + 1).some((x) => x.jobId === c.jobId && (x.badge ?? "工具") !== "进度")
-          : false;
+        const hasLaterFinal = progress && c.jobId != null ? (finalIndex.get(c.jobId) ?? -1) > i : false;
         const live = progress && c.jobId != null && runningIds?.includes(c.jobId) === true && !hasLaterFinal;
         // 同一工单的连续工具卡视觉成组：读起来是一条工单时间线，不是一堆散卡
-        const prev = mergedVisible[i - 1];
-        const sameJob = Boolean(c.jobId && prev?.kind === "tool" && prev.jobId === c.jobId);
-        // 群里有作者的动作卡 = 群里的一次发言（成员的交付、风铃的调度）：一条聊天消息 + 头像
-        if (c.author) {
-          const a = c.author;
-          const speaker = a.name ?? (a.kind === "member" ? "成员" : a.kind === "lynn" ? "风铃" : "系统");
-          /**
-           * 标题里常把「谁 + 动作」又写一遍（"代码审计员 回报 · task-x"），
-           * 而这两件事一行头已经说了 → 剥掉前缀，只留真正的新信息（任务号/多久）。
-           */
-          let what = (c.title ?? "").trim();
-          if (what.startsWith(speaker)) what = what.slice(speaker.length).trim();
-          if (badge && what.startsWith(badge)) what = what.slice(badge.length).trim();
-          what = what.replace(/^[·\-—:：\s]+/, "");
-          // 2026-11-22：剥完前缀若只剩内部任务号（task-xxxx-N），不摆给用户看——那是技术噪音。
-          if (/^task-[a-z0-9]+-\d+$/i.test(what)) what = "";
-          const headTag = `${badge}${c.count && c.count > 1 ? ` ×${c.count}` : ""}`;
-          // 任务号 / 轮次 / 耗时是尾注，不进一行头：群聊头部只回答"谁、什么时候"。
-          // 任务号只在一组的第一条上出现，连续发言不重复同一张工单的编号。
-          const foot = [!cont ? c.jobId : undefined, c.meta].filter(Boolean).join(" · ");
-          const hint = [speaker, what, c.jobId, c.meta].filter(Boolean).join(" · ");
-          // 对谁说话一律用 @角色：成员的回报 @风铃；风铃派单/定向 @被点名的成员
-          const mentionNames = (c.mentions ?? []).map((m) => (m.kind === "lynn" ? t("feed.toLynn") : m.name));
-          const to =
-            a.kind === "member" && (badge === "回报" || badge === "汇报")
-              ? t("feed.toLynn")
-              : mentionNames.length
-                ? mentionNames.join("、")
-                : undefined;
-          return (
-            <div
-              className={`feed-item msg talk author-${a.kind} ${GRP_CLASS[grp]}${cont ? " cont" : ""}`}
-              data-badge={badge}
-              key={c.id}
-            >
-              <MsgActions text={c.body ?? c.title} />
-              <div className="msg-av">
-                <Face
-                  kind={a.kind === "member" ? "member" : "lynn"}
-                  name={speaker}
-                  avatarId={a.avatarId}
-                />
-              </div>
-              <div className="msg-body">
-                {!cont && (
-                  <Who
-                    name={speaker}
-                    tone={a.kind === "member" ? "member" : a.kind === "lynn" ? "lynn" : "system"}
-                    meta={c.createdAt}
-                    role={a.role}
-                    voice={a.voice}
-                    hint={hint}
-                  />
-                )}
-                <div className={`chat-bubble talk feed-text ${GRP_CLASS[grp]}`}>
-                  <span className="msg-stamp">{headTag}</span>
-                  <Quote to={to} />
-                  {c.progress ? (
-                    <ProgressBlock progress={c.progress} />
-                  ) : c.report ? (
-                    <ReportBlock card={c} onPreview={onPreview} onRefMenu={onRefMenu} />
-                  ) : a.kind === "member" && badge === "回报" && c.body ? (
-                    <MemberReportBrief card={c} onPreview={onPreview} onRefMenu={onRefMenu} />
-                  ) : c.artifacts?.length ? (
-                    <>
-                      <ReportBlock card={c} onPreview={onPreview} onRefMenu={onRefMenu} />
-                      {c.body ? <FoldBody text={c.body} /> : null}
-                    </>
-                  ) : c.body ? (
-                    <FoldBody text={c.body} />
-                  ) : null}
-                  {foot && <span className="msg-foot mono">{foot}</span>}
-                </div>
-              </div>
-            </div>
-          );
-        }
+        const sameJob = Boolean(c.jobId && prevCard?.kind === "tool" && prevCard.jobId === c.jobId);
         return (
-          <details
-            className={`feed-item tool${progress ? " progress" : ""}${live ? " live" : ""}${sameJob ? " same-job" : ""}`}
+          <FeedRow
             key={c.id}
-            open
-          >
-            <summary>
-              <span className="feed-badge">
-                {live && <span className="live-dot" aria-hidden />}
-                <Icon name={BADGE_ICON[badge] ?? "term"} size="sm" />
-                {badge}
-                {c.count && c.count > 1 ? ` ×${c.count}` : ""}
-              </span>
-              {/* 2026-11-22：标题里的内部任务号（"林工 · task-xxx-1"）不摆给用户，只留成员名 */}
-              <span className="feed-title">{String(c.title ?? "").replace(/\s*[·-]\s*task-[a-z0-9]+-\d+\s*$/i, "").trim()}</span>
-              {c.sandbox && <SandboxBadge sandbox={c.sandbox} />}
-              {c.meta && <span className="feed-meta mono">{c.meta}</span>}
-              {live && <span className="feed-live-text">{t("feed.live")}</span>}
-            </summary>
-            {c.members && c.members.length > 0 && (
-              <div className="feed-members">
-                {c.members.map((m) => (
-                  <span className="feed-member" key={m.name} title={`${m.name} · ${m.role}`}>
-                    <MemberAvatar name={m.name} avatarId={m.avatarId} size={24} />
-                    <span>{m.name}</span>
-                  </span>
-                ))}
-              </div>
-            )}
-            {c.report ? (
-              <ReportBlock card={c} onPreview={onPreview} onRefMenu={onRefMenu} />
-            ) : progress ? (
-              <TrackLines text={c.body ?? ""} />
-            ) : (
-              c.body && <FoldBody text={c.body} />
-            )}
-          </details>
+            card={c}
+            grp={grp}
+            cont={cont}
+            pending={awaitingLynn.has(c.id)}
+            live={live}
+            sameJob={sameJob}
+            onAction={handleAction}
+            onPreview={handlePreview}
+            onRefMenu={handleRefMenu}
+          />
         );
       })}
       {typing && <TypingRow />}
@@ -1047,6 +1138,11 @@ function FeedViewInner({
  * 效果取决于调用方：`Sheet` 里的 `channel` 是 `useMemo([feed])`（稳定，命中 memo），
  * 而 `jobCards` 是行内派生（每帧新数组，memo 会被击穿）。这一点**如实记在 PROGRESS 里**，
  * 不假装一处 memo 就把所有入口都优化了。
+ *
+ * P1-#17②（2026-11-22）补记：jobCards 的行内派生在 Sheet.tsx（feed.filter 后直接传），
+ * 不在本次热修的授权文件范围内，未提为 useMemo——剩余耦合点，留待 Sheet 侧跟进。
+ * 但行级 memo(FeedRow) + 回调稳定化之后，即使 FeedView 每帧被击穿重渲，
+ * 真正重渲染的也只有变化的卡：放大链在行级被截断。
  */
 export const FeedView = memo(FeedViewInner);
 

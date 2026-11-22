@@ -16,7 +16,7 @@ import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
 const w = await jiti.import("../src/renderer/desk/feed-window.ts", { default: true });
-const { feedWindow, feedSplitIndex, feedAwaitingLynn, nextVisibleCount, FEED_PAGE_SIZE, FEED_MAX_VISIBLE, FEED_MAX_PINNED } = w;
+const { feedWindow, feedSplitIndex, feedAwaitingLynn, nextVisibleCount, FEED_PAGE_SIZE, FEED_MAX_VISIBLE, FEED_MAX_PINNED, buildFinalIndexMap } = w;
 
 const card = (over) => ({ id: `c${Math.random().toString(36).slice(2, 8)}`, kind: "lynn", text: "hi", ...over });
 const errCard = (id, code) => ({ id, kind: "system", code, action: "retry", title: `${code} 出错了` });
@@ -131,4 +131,43 @@ test("F4：窗口外已回应过的 @ 不该被误判待答（必须基于全量
   const partial = [all[0], all[2]];
   const byPartial = feedAwaitingLynn(partial);
   assert.ok(byPartial.has("u1"), "复现：窗口丢了回应卡时 u1 会被误判待答（这就是 F4 的 bug）");
+});
+
+// P1-#17②（2026-11-22）：终态索引表——进度卡"执行中"判定从每卡扫尾 O(n²) 改每帧建表 O(n)。
+// 这组用例钉住它与原扫描**逐条等价**，优化不许改语义。
+test("buildFinalIndexMap：与「本卡之后是否有同 job 终态卡」的原扫描逐条等价", () => {
+  const cards = [
+    card({ id: "p1", jobId: "j1", badge: "进度" }),
+    card({ id: "t1", jobId: "j1" }), // badge 缺省按「工具」= 终态
+    card({ id: "p2", jobId: "j1", badge: "进度" }),
+    card({ id: "p3", jobId: "j2", badge: "进度" }),
+    card({ id: "r2", jobId: "j2", badge: "回报" }),
+    card({ id: "p4", jobId: "j2", badge: "进度" }),
+    card({ id: "n1" }), // 无 jobId：不入表
+    card({ id: "p5", jobId: "j3", badge: "进度" }), // j3 没有终态卡
+  ];
+  const map = buildFinalIndexMap(cards);
+  const oldScan = (i) => cards.slice(i + 1).some((x) => x.jobId === cards[i].jobId && (x.badge ?? "工具") !== "进度");
+  cards.forEach((c, i) => {
+    if (c.badge !== "进度") return;
+    const viaMap = (map.get(c.jobId) ?? -1) > i;
+    assert.equal(viaMap, oldScan(i), `卡 ${c.id} 的终态判定必须与原扫描等价`);
+  });
+  assert.equal(map.get("j1"), 1, "j1 的最后终态卡是 t1（下标 1）");
+  assert.equal(map.get("j2"), 4, "j2 的最后终态卡是 r2（下标 4）");
+  assert.equal(map.has("j3"), false, "没有终态卡的 job 不入表");
+  assert.equal(map.has(undefined), false, "无 jobId 的卡不入表");
+});
+
+test("buildFinalIndexMap：进度卡自身不算终态；后写覆盖留最后一条", () => {
+  const cards = [
+    card({ id: "a", jobId: "j", badge: "进度" }),
+    card({ id: "b", jobId: "j", badge: "进度" }),
+    card({ id: "c", jobId: "j", badge: "审查" }),
+    card({ id: "d", jobId: "j", badge: "拦截" }),
+  ];
+  const map = buildFinalIndexMap(cards);
+  assert.equal(map.get("j"), 3, "同 job 多张终态卡留下标最大的");
+  assert.equal((map.get("j") ?? -1) > 0, true, "a 之后有终态 → 不算执行中");
+  assert.equal((map.get("j") ?? -1) > 3, false, "最后一张终态卡之后没有更晚终态");
 });

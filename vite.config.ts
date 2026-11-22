@@ -32,20 +32,23 @@ export default defineConfig({
     outDir: "dist/renderer",
     emptyOutDir: true,
     /**
-     * 体积告警门槛（2026-11-16）：500 kB 的默认值对桌面端过严。
-     * 当前超过它的只剩三个**按需加载**的第三方库整包，拆不开也拆不动（拆单个库没收益）：
-     *   index-*.js（@js-preview/excel，xlsx 预览时才 import）约 1.65 MB
-     *   pptx-preview.es（pptx 预览时才 import）约 1.22 MB
-     *   avatars（12 款 DiceBear 插画数据）约 1.22 MB
-     * 入口 chunk 已拆到 367 kB（React 单独成块），门槛设在 1700 kB 是为让**新增**的大块仍然报出来。
+     * 体积告警门槛（2026-11-16；P1-#18 修订 2026-11-22）：500 kB 的默认值对桌面端过严。
+     * 当前超过它的是两个**按需加载**的第三方库整包，拆不开也拆不动（拆单个库没收益）：
+     *   index-*.js（@js-preview/excel，xlsx 预览时才 import）约 1.69 MB——它与入口 chunk
+     *     同名前缀但不是一个块；CI 的入口体积闸按 index.html 的 module script 定位真入口
+     *   pptx-preview.es（pptx 预览时才 import）约 1.25 MB
+     * 头像数据不在其列：运行时走构建期生成的 avatars.generated.ts（约 102 KB，随 MemberAvatar
+     * 进 bundle），@dicebear 只在 scripts/gen-avatars.mjs 里用，渲染层零 import。
+     * 入口 chunk 瘦身前 729 KB；SettingsModal / ConsoleDesk / CaptureOverlay 改 React.lazy
+     * 后实测 519.73 KB（2026-11-22），由 CI 的 550 KB 闸看住。门槛设 1700 kB 是为让**新增**的大块仍然报出来。
      */
     chunkSizeWarningLimit: 1700,
     rollupOptions: {
       output: {
-        // DiceBear 的插画数据是几百 KB 的静态路径表，单独成块：
-        // 主 bundle 不跟着膨胀，浏览器也能长期缓存这一块不常变的美术资源。
+        // 曾有 @dicebear → "avatars" 分支（P1-#18 删除）：头像改为构建期生成
+        // （scripts/gen-avatars.mjs → desk/avatars.generated.ts），渲染层不再 import
+        // @dicebear，那条分支永远匹配不到，纯属死代码。
         manualChunks(id) {
-          if (id.includes("node_modules/@dicebear/")) return "avatars";
           // Markdown / 语法高亮是一条独立的重活：单独成块，主聊天 bundle 不背它。
           if (/node_modules\/(react-markdown|remark-|rehype-|micromark|mdast|hast|unist|vfile|unified|highlight\.js|property-information|space-separated-tokens|comma-separated-tokens|zwitch|longest-streak|ccount|trim-lines|bail|is-plain-obj|trough|character-entities|decode-named-character-reference)/.test(id)) {
             return "rich-text";

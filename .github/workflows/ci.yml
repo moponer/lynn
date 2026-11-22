@@ -38,3 +38,26 @@ jobs:
           }
       # 干净仓库再覆盖渲染层构建，防止素材或静态资源缺失回潮
       - run: npm run build:renderer
+      # 入口体积闸（P1-#18，2026-11-22）：
+      # 阈值依据：瘦身前入口 chunk 729 KB；SettingsModal / ConsoleDesk / CaptureOverlay 改
+      # React.lazy 拆出后**实测 519.73 KB**（vite build，2026-11-22）。550 KB = 实测水位 + 约 30 KB
+      # 生长余量：再超就是有人把大组件静态 import 回入口（或新增重依赖），当场拦下。
+      # 下一批候选（Wizard/Standby 懒加载）落地后应把闸收紧回 500。
+      # 注意：assets 里有两个 index-*.js（@js-preview/excel 的按需块也叫 index-，约 1.69 MB），
+      # 不能按文件名通配挑——必须从 index.html 的 module script 定位真入口。
+      - name: renderer entry size gate
+        shell: pwsh
+        run: |
+          $html = Get-Content dist/renderer/index.html -Raw
+          $m = [regex]::Match($html, '<script[^>]+src="\./assets/(index-[^"]+\.js)"')
+          if (-not $m.Success) {
+            Write-Host "::error::dist/renderer/index.html 里找不到入口 module script"
+            exit 1
+          }
+          $entry = Get-Item (Join-Path dist/renderer/assets $m.Groups[1].Value)
+          $kb = [math]::Round($entry.Length / 1KB)
+          if ($entry.Length -gt 550KB) {
+            Write-Host "::error::入口 chunk $($entry.Name) 为 ${kb}KB，超过 550KB 体积闸（P1-#18）：检查是否把大组件静态 import 回了入口"
+            exit 1
+          }
+          Write-Host "入口 chunk $($entry.Name)：${kb}KB（闸 550KB）"

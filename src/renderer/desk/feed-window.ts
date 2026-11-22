@@ -142,6 +142,28 @@ export function nextVisibleCount(current: number): number {
  *  · 带 action 的**不合并**（它可能有"去处理"按钮，合并会让按钮指向不明）；
  *  · 错误（bad）不合并 —— 每条错误都要单独看见。
  */
+/**
+ * 终态索引表（P1-#17② 渲染热修，2026-11-22）：jobId → 该 job 最后一张「非进度」卡的下标。
+ *
+ * 为什么：进度卡的"执行中"判定（F1）要知道"同一 job 在**本卡之后**是否已出现终态卡
+ * （回报/审查/拦截等）。原实现是每张进度卡 mergedVisible.slice(i+1).some(...) ——
+ * 流式期每 80ms 全量 reconcile，每张卡各扫一遍尾部，卡多时是 O(n²)。
+ * 现在每帧建一次表 O(n)，组件查表 O(1)：
+ *   hasLaterFinal = (map.get(jobId) ?? -1) > i
+ *
+ * 语义与原扫描**逐条等价**：任何带相同 jobId 且 badge≠"进度"（badge 缺省按"工具"）的卡
+ * 都算终态；没有 jobId 的卡不入表。正序遍历、后写覆盖，留下的自然是最后一条的下标。
+ * 纯函数：只依赖 cards，可被 useMemo 记忆、可被单测钉住。
+ */
+export function buildFinalIndexMap(cards: readonly FeedCard[]): Map<string, number> {
+  const map = new Map<string, number>();
+  for (let i = 0; i < cards.length; i += 1) {
+    const c = cards[i];
+    if (c.jobId != null && (c.badge ?? "工具") !== "进度") map.set(c.jobId, i);
+  }
+  return map;
+}
+
 export function mergeSystemCards(cards: readonly FeedCard[]): FeedCard[] {
   const out: FeedCard[] = [];
   for (const c of cards) {

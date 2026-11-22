@@ -2101,7 +2101,10 @@ button:disabled,
 /* 对话流条目：默认无底色（2026-11-20 统一真相）。
    底色只给"真卡片"（工具/派单/错误），对话正文一律落在页面背景上。
    早先这里有 background: var(--sheet-2)，被后面三处规则反复覆盖 —— 全部删掉。 */
-.feed-item { border-radius: var(--r-m); padding: var(--sp-5) var(--sp-6); }
+/* 屏外卡跳过布局/绘制（P1-#17②，2026-11-22）：400 张富文本卡常驻 DOM 时，
+   content-visibility:auto 让浏览器只渲染视口附近的卡；contain-intrinsic-size 的 auto
+   记住上次真实高度，滚动条不抖。零依赖拿到虚拟化大头收益（真虚拟化需测量变高卡，联网后再评估）。 */
+.feed-item { border-radius: var(--r-m); padding: var(--sp-5) var(--sp-6); content-visibility: auto; contain-intrinsic-size: auto 96px; }
 /* 对话输出不再挂左侧竖线（用户/风铃都一样）：层级靠留白与标签，不靠边框 */
 .feed-item.user { background: transparent; padding-left: var(--sp-7); }
 .feed-item.lynn { background: transparent; }

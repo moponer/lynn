@@ -1,5 +1,4 @@
-import type { ComponentType } from "react";
-import { ConsoleDesk } from "./ConsoleDesk";
+import { lazy, type ComponentType } from "react";
 import type { ConsoleViewProps } from "./types";
 
 /**
@@ -10,7 +9,14 @@ import type { ConsoleViewProps } from "./types";
  * 组件永远来自这张表——插件换成注册表里不存在的 view id 就渲染空，不回落也不报错。
  *
  * 新增视图 = 在下面加一行（注册表是唯一改点，卡槽与插件格式都不用动）。
+ *
+ * 按需加载（P1-#18，2026-11-22）：ConsoleDesk 约 88 KB 且只有装了官方全景台插件、
+ * 用户切到 console 视图才渲染，改 React.lazy 拆出独立块，不再压进入口 chunk。
+ * **渲染方必须包 <Suspense>**（App.tsx 的 ConsoleHost 处已包，fallback 是全景台骨架）；
+ * 以后往这张表加视图，同样用 lazy + 渲染处 Suspense，别改回静态 import。
  */
+const ConsoleDesk = lazy(() => import("./ConsoleDesk").then((m) => ({ default: m.ConsoleDesk })));
+
 export const CONSOLE_VIEWS: Record<string, ComponentType<ConsoleViewProps>> = {
   console: ConsoleDesk,
 };
@@ -20,4 +26,3 @@ export function consoleViewOf(id: string | undefined): ComponentType<ConsoleView
   if (!id) return null;
   return CONSOLE_VIEWS[id] ?? null;
 }
-

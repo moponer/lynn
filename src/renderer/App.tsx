@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   CaptureShot,
   FeedCard,
@@ -9,7 +9,6 @@ import type {
   SessionSnapshot,
 } from "../shared/contract";
 import { DELTA_FRAME_MIN_GAP_MS } from "../shared/stream";
-import { SettingsModal } from "./components/SettingsModal";
 import { Icon } from "./components/Icon";
 import { DeskView } from "./desk/Desk";
 import { StageFrame, useUiPlugins } from "./desk/ui-host";
@@ -51,6 +50,17 @@ function readStageView(): StageView {
 }
 import { mergeStrings } from "../shared/i18n";
 import { I18nProvider } from "./i18n";
+
+/**
+ * 设置页按需加载（P1-#18，2026-11-22）：SettingsModal 约 130 KB 且只在 settingsOpen 时渲染，
+ * 此前静态打进入口 chunk。改 lazy 后拆成独立块，首次打开设置才加载（本地 file://，毫秒级）。
+ * fallback 用 null：模态自带入场动画，块加载的一瞬不需要再叠一层骨架。
+ * 竞态语义不变：开/关与 initialTab 仍由 App 的 settingsOpen / settingsTab 状态控制，
+ * 加载期间用户点关闭只是把 settingsOpen 置回 false，块到达后也不会再挂出模态。
+ */
+const SettingsModal = lazy(() =>
+  import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal })),
+);
 
 /** 渲染层只认 contract.ts 里的类型化 RPC；不感知内核实现是直连还是 Pi。 */
 async function rpc<M extends RpcMethod>(
@@ -1270,6 +1280,9 @@ export default function App() {
               aria-hidden={activeStage !== "console" || undefined}
             >
               <Freeze frozen={activeStage !== "console"}>
+                {/* ConsoleDesk 是 lazy 块（见 console/registry.ts）：首次挂载加载期间铺全景台骨架，
+                    与 pendingStage 冷启动骨架同款；块加载完成后 keep-alive 切回是同步的，不再 suspend */}
+                <Suspense fallback={<StageSkeleton kind="console" />}>
                 <ConsoleHost
                   desk={desk}
                   permission={snap.permission}
@@ -1332,6 +1345,7 @@ export default function App() {
                       .catch((err) => setNotice(rpcErrorText(err, "清理失败")));
                   }}
                 />
+                </Suspense>
               </Freeze>
             </div>
           )}
@@ -1568,6 +1582,7 @@ export default function App() {
         </div>
       )}
       {settingsOpen && (
+        <Suspense fallback={null}>
         <SettingsModal
           current={snap.model}
           theme={theme.id}
@@ -1617,6 +1632,7 @@ export default function App() {
           onSaved={() => void refresh()}
           initialTab={settingsTab}
         />
+        </Suspense>
       )}
     </I18nProvider>
   );

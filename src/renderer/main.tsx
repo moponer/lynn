@@ -10,7 +10,6 @@ import "@fontsource/ibm-plex-mono/500.css";
 // 而是字体栈把从未随包的 "Noto Sans SC" 写在第一位，让人误以为它在。
 import App from "./App";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { CaptureOverlay } from "./capture/CaptureOverlay";
 // 样式表加载顺序（顺序即优先级，同选择器后者胜）：
 //   tokens.css     值（颜色/字号/间距/圆角/层级/阴影）—— 唯一来源
 //   dispatch.css   任务台布局与专有组件
@@ -22,6 +21,16 @@ import "./styles/tokens.css";
 import "./styles/dispatch.css";
 import "./styles/components.css";
 import "./styles/capture.css";
+
+/**
+ * 截图选区窗按需加载（P1-#18，2026-11-22）：CaptureOverlay 只在 ?capture=1 的独立窗口挂载，
+ * 改 lazy 拆出独立块，指挥台入口不再背它。无竞态风险：冻结帧是组件挂载后自己走
+ * capture.frame RPC 拉的（拉不是推），晚挂载几十毫秒不会错过任何事件；
+ * fallback 用 null——块到达前窗口暂无内容，挂载后组件自己的「正在冻结画面…」提示接管。
+ */
+const CaptureOverlay = React.lazy(() =>
+  import("./capture/CaptureOverlay").then((m) => ({ default: m.CaptureOverlay })),
+);
 
 // 未捕获异常一律落盘：白屏时至少留下现场（写 <数据根>/logs/renderer.log）
 const report = (payload: { kind: "error" | "rejection"; message: string; stack?: string; source?: string }) => {
@@ -44,6 +53,14 @@ const isCapture = new URLSearchParams(location.search).get("capture") === "1";
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <ErrorBoundary>{isCapture ? <CaptureOverlay /> : <App />}</ErrorBoundary>
+    <ErrorBoundary>
+      {isCapture ? (
+        <React.Suspense fallback={null}>
+          <CaptureOverlay />
+        </React.Suspense>
+      ) : (
+        <App />
+      )}
+    </ErrorBoundary>
   </React.StrictMode>,
 );

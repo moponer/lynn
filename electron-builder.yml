@@ -50,6 +50,24 @@ files:
   - node_modules/ws/**/*
   - node_modules/https-proxy-agent/**/*
   - node_modules/agent-base/**/*
+  # pdfjs-dist 裁剪（P1-#18，2026-11-22）：主进程只用 legacy/build/pdf.mjs 做纯文本提取
+  # （src/main/pdf-text.ts 动态 import）+ standard_fonts/ 标准字体数据，其余都是死重：
+  #   build/              现代构建（我们走 legacy，不碰它）
+  #   web/                PDF.js 浏览器查看器页面
+  #   types/              TS 声明（运行时不需要）
+  #   cmaps/ iccs/        只在传了 cMapUrl / iccUrl 时才按需拉取——pdf-text.ts 没传
+  #   wasm/ image_decoders/  只在解码 JPX/ICC 图像时才加载（已核实 pdf.worker.mjs 的
+  #                       WasmImage 是懒加载）；纯文本提取不触发
+  # legacy/ 与 standard_fonts/ 及包根 package.json（require.resolve 定位字体目录要用）保留。
+  # 将来若加 PDF 渲染 / 图像解码 / CJK cmap 支持，先把对应目录从这里放回来。
+  - "!node_modules/pdfjs-dist/build/**"
+  - "!node_modules/pdfjs-dist/web/**"
+  - "!node_modules/pdfjs-dist/types/**"
+  - "!node_modules/pdfjs-dist/cmaps/**"
+  - "!node_modules/pdfjs-dist/iccs/**"
+  - "!node_modules/pdfjs-dist/wasm/**"
+  - "!node_modules/pdfjs-dist/image_decoders/**"
+  - "!node_modules/pdfjs-dist/webpack.mjs"
   - package.json
   - "!**/*.map"
   - "!**/*.ts"
