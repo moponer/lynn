@@ -104,6 +104,8 @@ export function ComposerZone({
   const { toggle: toggleUi } = useUiPlugins();
   const [draft, setDraft] = useState(initialDraft ?? "");
   const [mode, setMode] = useState<"queue" | "steer">("queue");
+  /** 排队卡片折叠（参考：2 条排队消息…可折叠） */
+  const [qCollapsed, setQCollapsed] = useState(false);
   /** 工作区菜单（2026-11-20）：点芯片先出菜单，不直接弹系统目录框 */
   const [wsMenu, setWsMenu] = useState(false);
   const [wsPos, setWsPos] = useState({ top: 0, left: 0 });
@@ -379,75 +381,80 @@ export function ComposerZone({
       {/* 排队面板（2026-11-20）：只要本群有排队就显示（不再只在 busy 时出），
           每条都能「立即发送 / 编辑 / 删除」。别群在跑时也看得见自己的消息排在这里。 */}
       {queue.length > 0 && (
-        <div className="queue-strip" role="list" aria-label={t("composer.queueTitle")}>
-          <span className="lbl">
-            {t("composer.queued", { n: queue.length })}
-            {busyElsewhere ? ` · ${t("composer.queueElsewhere", { name: busyElsewhere.title })}` : ""}
-          </span>
-          {queue.map((q) =>
-            qEdit?.id === q.id ? (
-              <span className="queue-item editing" key={q.id} role="listitem">
-                <input
-                  className="qin"
-                  value={qEdit.text}
-                  autoFocus
-                  aria-label={t("composer.queueEdit")}
-                  onChange={(e) => setQEdit({ id: q.id, text: e.target.value })}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      const text = qEdit.text.trim();
-                      if (text) onQueue("update", q.id, text);
-                      setQEdit(null);
-                    } else if (e.key === "Escape") {
-                      setQEdit(null);
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  className="qact on"
-                  title={t("composer.queueSave")}
-                  onClick={() => {
-                    const text = qEdit.text.trim();
-                    if (text) onQueue("update", q.id, text);
-                    setQEdit(null);
-                  }}
-                >
-                  <Icon name="check" size="xs" />
-                </button>
-                <button type="button" className="qact" title={t("composer.queueCancel")} onClick={() => setQEdit(null)}>
-                  <Icon name="close" size="xs" />
-                </button>
-              </span>
-            ) : (
-              <span className="queue-item" key={q.id} role="listitem" title={q.text}>
-                <span className="qtext">{q.text}</span>
-                <button type="button" className="qact" title={t("composer.queueNow")} onClick={() => onQueue("now", q.id)}>
-                  <Icon name="send" size="xs" />
-                </button>
-                <button
-                  type="button"
-                  className="qact"
-                  title={t("composer.queueEdit")}
-                  onClick={() => setQEdit({ id: q.id, text: q.text })}
-                >
-                  <Icon name="pen" size="xs" />
-                </button>
-                <button
-                  type="button"
-                  className="qact"
-                  title={t("composer.queueRemove")}
-                  onClick={() => onQueue("remove", q.id)}
-                >
-                  <Icon name="close" size="xs" />
-                </button>
-              </span>
-            ),
-          )}
-          <button type="button" className="strip-link" onClick={() => onQueue("clear")}>
-            {t("common.clear")}
+        <div className="queue-card" role="list" aria-label={t("composer.queueTitle")}>
+          <button
+            type="button"
+            className="queue-head"
+            onClick={() => setQCollapsed((c) => !c)}
+            aria-expanded={!qCollapsed}
+          >
+            <span className="queue-head-l">
+              <Icon name="chev-down" size="xs" className={qCollapsed ? "qchev collapsed" : "qchev"} />
+              <span className="lbl">{t("composer.queued", { n: queue.length })}</span>
+              {busyElsewhere ? <span className="lbl-sub">· {t("composer.queueElsewhere", { name: busyElsewhere.title })}</span> : null}
+            </span>
           </button>
+          {!qCollapsed && (
+            <>
+              <div className="queue-list">
+                {queue.map((q) =>
+                  qEdit?.id === q.id ? (
+                    <div className="queue-row editing" key={q.id} role="listitem">
+                      <input
+                        className="qin"
+                        value={qEdit.text}
+                        autoFocus
+                        aria-label={t("composer.queueEdit")}
+                        onChange={(e) => setQEdit({ id: q.id, text: e.target.value })}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            const text = qEdit.text.trim();
+                            if (text) onQueue("update", q.id, text);
+                            setQEdit(null);
+                          } else if (e.key === "Escape") {
+                            setQEdit(null);
+                          }
+                        }}
+                      />
+                      <button type="button" className="qact on" title={t("composer.queueSave")} onClick={() => { const text = qEdit.text.trim(); if (text) onQueue("update", q.id, text); setQEdit(null); }}>
+                        <Icon name="check" size="xs" />
+                      </button>
+                      <button type="button" className="qact" title={t("composer.queueCancel")} onClick={() => setQEdit(null)}>
+                        <Icon name="close" size="xs" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="queue-row" key={q.id} role="listitem" title={q.text}>
+                      <span className="qtext">{q.text}</span>
+                      <span className="qacts">
+                        <button type="button" className="qact" title={t("composer.queueNow")} onClick={() => onQueue("now", q.id)}>
+                          <Icon name="send" size="xs" />
+                        </button>
+                        <button type="button" className="qact" title={t("composer.queueEdit")} onClick={() => setQEdit({ id: q.id, text: q.text })}>
+                          <Icon name="pen" size="xs" />
+                        </button>
+                        <button type="button" className="qact" title={t("composer.queueRemove")} onClick={() => onQueue("remove", q.id)}>
+                          <Icon name="close" size="xs" />
+                        </button>
+                      </span>
+                    </div>
+                  ),
+                )}
+              </div>
+              <div className="queue-foot">
+                <span className="queue-hint">{t("composer.queueSendAllHint")}</span>
+                <span className="queue-foot-actions">
+                  <button type="button" className="strip-link" onClick={() => queue.forEach((q) => onQueue("now", q.id))}>
+                    {t("composer.queueSendAll")}
+                  </button>
+                  <button type="button" className="strip-link" onClick={() => onQueue("clear")}>
+                    {t("common.clear")}
+                  </button>
+                </span>
+              </div>
+            </>
+          )}
         </div>
       )}
 

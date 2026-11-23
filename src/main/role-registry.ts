@@ -31,6 +31,15 @@ export interface RoleSpec {
   weak: string[];
   /** winner 模板的相对路径（相对 prompts/）；自研角色为 null，回落到档案正文 */
   template: string | null;
+  /**
+   * 本角色的**默认执行工具面**（2026-11-23 P0：补"角色 → 工具面"这根缺失的线）。
+   *
+   * 为什么：create_member.tools 一直是风铃临场填的自由数组，没有机制保证"开发一定拿得到 edit_file"。
+   * 实机出现过 implementer 只有 read/write/run_command，改代码只能整篇覆盖或自写 split/join 脚本。
+   * 这里给每个角色一份默认：没显式给 tools（或给了空数组）时按角色兜底；显式给了就只用她给的（仍可收窄）。
+   * 值必须是 MEMBER_EXEC_TOOLS 里的真实名字——由 tests/role-default-tools.test.mjs 校验。
+   */
+  defaultTools: readonly string[];
 }
 
 /**
@@ -46,6 +55,7 @@ export const ROLE_REGISTRY: readonly RoleSpec[] = [
     strong: ["开发", "编程", "写代码", "代码实现", "后端", "前端", "全栈", "数据工程", "插件工程", "工程师"],
     weak: ["代码", "脚本", "程序", "实现", "重构", "修复", "优化", "调优"],
     template: "adapters/implementer.md",
+    defaultTools: ["read_file","edit_file","write_file","glob","grep","repo_map","find_symbol","read_symbol","find_references","run_command"],
   },
   {
     roleId: "reviewer-quality",
@@ -55,6 +65,7 @@ export const ROLE_REGISTRY: readonly RoleSpec[] = [
     strong: ["质量评审", "质检", "代码审查", "代码审计", "审查员", "评审员"],
     weak: ["审查", "评审", "质量", "缺陷", "风险", "核对"],
     template: "adapters/code-reviewer.md",
+    defaultTools: ["read_file","list_dir","glob","grep","repo_map","find_symbol","read_symbol","find_references"],
   },
   {
     roleId: "reviewer-spec",
@@ -64,6 +75,7 @@ export const ROLE_REGISTRY: readonly RoleSpec[] = [
     strong: ["规格评审", "需求评审", "方案评审", "对齐检查", "验收把关"],
     weak: ["规格", "需求", "对齐", "符合度", "验收"],
     template: "vendor/superpowers/roles/reviewer-spec.md",
+    defaultTools: ["read_file","list_dir","glob","grep","repo_map","find_symbol","read_symbol","find_references"],
   },
   {
     roleId: "debugger",
@@ -73,6 +85,7 @@ export const ROLE_REGISTRY: readonly RoleSpec[] = [
     strong: ["排查", "调试", "故障定位", "根因", "只读探针", "勘察"],
     weak: ["定位", "debug", "复现", "探针", "诊断"],
     template: "vendor/superpowers/skills/systematic-debugging/SKILL.md",
+    defaultTools: ["read_file","list_dir","glob","grep","repo_map","find_symbol","read_symbol","find_references","run_command"],
   },
   {
     roleId: "tester",
@@ -82,6 +95,7 @@ export const ROLE_REGISTRY: readonly RoleSpec[] = [
     strong: ["测试工程", "测试用例", "自动化测试", "qa"],
     weak: ["测试", "用例", "验证", "断言", "回归"],
     template: "vendor/superpowers/skills/test-driven-development/SKILL.md",
+    defaultTools: ["read_file","edit_file","write_file","glob","grep","repo_map","find_symbol","read_symbol","find_references","run_command"],
   },
   {
     roleId: "functional-tester",
@@ -91,6 +105,7 @@ export const ROLE_REGISTRY: readonly RoleSpec[] = [
     strong: ["功能测试", "功能验收", "验收员", "黑盒", "端到端验收", "GUI验收", "界面验收", "验收测试"],
     weak: ["验收", "黑盒", "端到端", "界面", "实测"],
     template: "local/functional-acceptance.md",
+    defaultTools: ["read_file","list_dir","glob","grep","run_command","gui_windows","gui_screenshot","gui_click","gui_type","gui_keys","gui_wait","gui_uia","gui_ocr"],
   },
   {
     roleId: "researcher",
@@ -100,6 +115,7 @@ export const ROLE_REGISTRY: readonly RoleSpec[] = [
     strong: ["调研", "选型", "研究", "技术选型", "可行性", "竞品"],
     weak: ["分析", "对比", "阅读", "梳理", "探索", "结论"],
     template: "vendor/superpowers/skills/brainstorming/SKILL.md",
+    defaultTools: ["read_file","list_dir","glob","grep","browser_navigate","browser_snapshot","browser_extract","browser_close"],
   },
   {
     roleId: "writer",
@@ -109,6 +125,7 @@ export const ROLE_REGISTRY: readonly RoleSpec[] = [
     strong: ["文档撰写", "文稿", "写作", "写稿", "写报告", "文案", "报告撰写", "技术写作", "编辑"],
     weak: ["文档", "撰写", "报告", "正文", "排版", "润色", "校对", "手册", "编写"],
     template: null,
+    defaultTools: ["read_file","write_file","list_dir","glob","grep"],
   },
   {
     roleId: "analyst",
@@ -118,6 +135,7 @@ export const ROLE_REGISTRY: readonly RoleSpec[] = [
     strong: ["数据整理", "数据清洗", "数据分析", "对账", "电子表格", "excel", "盘点", "清点", "图表校对"],
     weak: ["表格", "数据", "整理", "清单", "统计", "汇总", "校对", "提取"],
     template: null,
+    defaultTools: ["read_file","write_file","list_dir","glob","grep","office_read_table","office_write_table"],
   },
   {
     roleId: "presenter",
@@ -127,6 +145,7 @@ export const ROLE_REGISTRY: readonly RoleSpec[] = [
     strong: ["演示", "幻灯片", "ppt", "汇报材料", "路演"],
     weak: ["演示稿", "版式", "封面", "汇报"],
     template: null,
+    defaultTools: ["read_file","write_file","list_dir","glob","grep"],
   },
   {
     roleId: "visual-judge",
@@ -136,6 +155,7 @@ export const ROLE_REGISTRY: readonly RoleSpec[] = [
     strong: ["视觉验收", "视觉评审", "页面验收", "排版验收"],
     weak: ["视觉", "版面", "截图评审"],
     template: "adapters/visual-judge.md",
+    defaultTools: ["read_file","list_dir","glob","grep"],
   },
   {
     roleId: "ops",
@@ -145,6 +165,7 @@ export const ROLE_REGISTRY: readonly RoleSpec[] = [
     strong: ["运维", "部署", "服务器", "环境配置", "巡检", "排查"],
     weak: ["命令", "执行", "清理", "迁移", "浏览器", "操作手", "抓取", "爬取"],
     template: "adapters/ops.md",
+    defaultTools: ["read_file","write_file","list_dir","glob","grep","run_command","app_api","ssh_run"],
   },
 ];
 
@@ -169,6 +190,15 @@ export function roleSpec(roleId: string): RoleSpec | undefined {
 /** 角色中文名（找不到就原样返回，界面不至于显示空白） */
 export function roleName(roleId: string): string {
   return roleSpec(roleId)?.name ?? roleId;
+}
+
+/**
+ * 本角色的默认执行工具面（找不到角色返回空数组）。
+ * create_member 用：风铃没显式给 tools 时按角色兜底，保证"开发一定拿得到 edit_file"。
+ */
+export function defaultToolsFor(roleId: string | null | undefined): readonly string[] {
+  if (!roleId) return [];
+  return roleSpec(roleId)?.defaultTools ?? [];
 }
 
 /**

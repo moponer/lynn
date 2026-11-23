@@ -26,6 +26,8 @@ import { scrubProfanity, voicePromptBlock } from "../shared/member-voice";
 export const MEMBER_EXEC_TOOLS = [
   "read_file",
   "write_file",
+  // 2026-11-23 P0：edit_file 此前从未进过执行面——成员改代码只有 write_file 整篇覆盖或自写 split/join 脚本。
+  "edit_file",
   "list_dir",
   // 2026-11-16：提示词一直教成员「按模式找文件用 glob」，但这两个工具从来没进过执行面
   // （memberToolSchemas 只发白名单 ∩ TOOLKIT_SCHEMAS，而白名单只能填 MEMBER_EXEC_TOOLS 里的名字）
@@ -39,6 +41,8 @@ export const MEMBER_EXEC_TOOLS = [
   "read_symbol",
   "find_references",
   "run_command",
+  // 2026-11-23 P0：验收做成一等工具（见 toolkit.verify 头注）。
+  "verify",
   "office_read_table",
   "office_write_table",
   "office_write_docx",
@@ -354,7 +358,7 @@ const SUBMIT_REPORT_SCHEMA: ToolSchema = {
   function: {
     name: "submit_report",
     description:
-      `把这一单的结果交回给风铃：text 开头标状态（${MEMBER_REPORT_MARKER_SLASH}），写结论、交付了什么与未完成项；deliverables 列用户要带走的产物（会永久保留）；evidence 只做内部核对，可不填。中途进展用 post_message，不要拿它当回报。`,
+      `把这一单的结果交回给风铃：text 开头标状态（${MEMBER_REPORT_MARKER_SLASH}），写结论、交付了什么与未完成项；deliverables 列用户要带走的产物（会永久保留）；evidence 只做内部核对，可不填。中途进展用 post_message，不要拿它当回报。**交付物含代码时必须先跑 verify 拿到 PASS，否则会被拒收**。`,
     parameters: {
       type: "object",
       properties: {
@@ -837,6 +841,12 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
    *  - 收尾时把"已写出的文件"如实交回，别让已经产出的东西随轮次一起归零。
    */
   const writtenFiles: string[] = [];
+  /**
+   * 验收闸状态（2026-11-23 P0）：本单是否跑过 verify、最近一次是否 PASS。
+   * submit_report 对"代码交付物"做前置强制，避免改完代码没验证就报完成。
+   */
+  let verifyPassed = false;
+  let verifyRanAt = -1;
   let nudgedWrite = false;
   let nudgedHalfTime = false;
   let nudgedLateTime = false;
@@ -1001,6 +1011,22 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
         return `以下交付物不存在，不能提交：${missingDeliverables.join("、")}。先落盘再回报。`;
       }
       /**
+       * 验收前置闸（2026-11-23 P0）：交付物含代码（.ts/.tsx/.js/.jsx/.mjs/.cjs/.css/.vue/.py/.rs/.go）时，
+       * 必须先跑过 verify 且最近一次 PASS，否则拒收回报。
+       * 这是本次事故的直接防线——前端任务脚本崩在备份步骤、一个文件都没改，却仍以 status:error + 空 checks 交回。
+       * 非代码交付物（报告/表格/图片）不受此限。
+       */
+      const CODE_FILE = /\.(tsx?|jsx?|mjs|cjs|css|vue|svelte|py|rs|go|java|c|cc|cpp|h|hpp)$/i;
+      const codeDeliverables = deliverables.filter((d) => CODE_FILE.test(d));
+      if (codeDeliverables.length > 0 && !verifyPassed) {
+        const why = verifyRanAt < 0 ? "你这一单还没跑过 verify。" : "你最近一次 verify 没通过。";
+        return (
+          `拒收回报：交付物含代码文件（${codeDeliverables.join("、")}），但${why}\n` +
+          "改完代码必须先跑 verify（typecheck / lint / test 等），拿到 VERIFY PASS 再交给风铃。\n" +
+          "命令：调用工具 verify（check=all 跑全套，或先 check=typecheck / check=test 排错）。确实跑不过就标【受阻】，写清哪一步失败，别报完成。"
+        );
+      }
+      /**
        * 骨架稿拦截（2026-11-14）：实机出现过"四行标题 + TODO"的稿子被当成交付。
        * 只在**没有交付物**时判——文档里正常讨论 TODO（写技术文档）不算；
        * 交不出东西又要说"完成"，才该被挡回去补。
@@ -1095,6 +1121,11 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
         // 写全命令（截 500）：只给 120 字时界面上全是"执行：powershell -NoProfile -Command "try {…"，
         // 用户根本看不出它在干什么
         input.onEvent?.({ kind: "tool", text: "执行：" + String(args.command).slice(0, 500) });
+      } else if (name === "verify") {
+        const raw = String(out ?? "");
+        verifyRanAt = Date.now();
+        verifyPassed = /VERIFY PASS/.test(raw);
+        input.onEvent?.({ kind: "tool", text: verifyPassed ? "验收：PASS" : "验收：FAIL" });
       } else {
         input.onEvent?.({ kind: "tool", text: `${name}${head ? "：" + head.slice(0, 200) : ""}` });
       }

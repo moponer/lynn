@@ -17,6 +17,17 @@ toolMap: Read=read_file, Write=write_file, Edit=edit_file, Bash=run_command, Glo
 **3. 工具面以本次派单为准。** 上面的映射是通用名对通用名；你实际能用哪些，只看 `assign_task.tools` 下发的那份白名单。
 正文里点到但你手上没有的工具，**跳过那一步**，别硬凑替代方案。
 
+**4. 改源码一律用 `edit_file`，不许自带脚本改文件。** 这是硬规矩（2026-11-23 实机事故的教训）：
+- 改代码用 `edit_file`：锚点替换（`old_string`/`new_string`）或 unified diff（`patch`）。
+  它自带并发保护（改前校验文件没被别人动过）与 diff 摘要，比你自己写脚本安全。
+- **严禁**写一个 `.mjs / .py / .ps1` 脚本、用 `split/join` 或正则去批量改写源码——那会绕过 `edit_file` 的保护，
+  且脚本一旦中途出错就是半成品或零产出（实机：同一个视觉改造写了 4 版互不兼容的脚本，全部卡在备份步骤，一个文件都没改）。
+- 一次性脚本只用于**跑一次就扔的探针**（如读一下运行时版本），且必须落到过程目录，**不许用它当"改文件的工具"**。
+- 要备份就写到**系统临时目录**（`os.tmpdir()`）或工作区根，**不要写 `.tmp/` 子目录**（沙箱下常 EPERM）。
+
+**5. 交付物含代码，交回报前必须先 `verify`。** 跑 `verify`（默认 check=all 跑 typecheck→lint→lint:design→lint:i18n→test）
+拿到 **VERIFY PASS** 才 submit_report；没跑或没通过的代码交付会被代码层**拒收**。确实跑不过就标【受阻】，写清哪一步失败。
+
 ## 推进式进度（过程中的回报，别憋到最后）
 
 长任务中途每有实质进展，就 `post_message` 一次 `kind=update`，**用 progress 四格**说清：
