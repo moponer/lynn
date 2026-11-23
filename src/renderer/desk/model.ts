@@ -351,63 +351,48 @@ function toDecision(d: Decision): DeskDecision {
   };
 }
 
-export function deskFromSnapshot(snap: SessionSnapshot): Desk {
-  const board = snap.board;
-  /**
-   * 串群兜底（2026-11-22 二修）：feed 只保留"当前群"的卡。
-   * 卡自带 threadId（新数据都有）；老卡没有 threadId 的一律保留（向后兼容）。
-   * 这样即使快照/增量把别群的卡带进来，展示层也不会把它们画到本群。
-   */
+/**
+ * 回报签名（D 分域，2026-11-23）：只取回报卡的稳定特征。流式正文 delta 不改回报卡 →
+ * 签名不变 → board 域 memo 跳过 jobs/members 重建（每个 delta 不再 O(单×成员) 重算）。
+ */
+export function feedReportSignature(feed: readonly FeedCard[]): string {
+  let sig = "";
+  for (const c of feed) {
+    if (c.jobId && c.report) sig += c.jobId + ":" + (c.report.conclusion ?? "") + ":" + (c.report.decision ?? "") + ":" + (c.report.evidence ?? "") + ":" + (c.report.unfinished ?? "") + ";";
+  }
+  return sig;
+}
+
+/** feed 域（D 分域）：当前群过滤 + 归一化 + 回报索引。依赖 snap.feed / snap.thread.id。 */
+export function deskFeedOf(snap: SessionSnapshot): { feed: FeedCard[]; reportIndex: Map<string, NonNullable<DeskJob["report"]>> } {
   const curThread = snap.thread?.id ?? "";
-  const feed = curThread
-    ? snap.feed.filter((c) => !c.threadId || c.threadId === curThread)
-    : snap.feed;
-  /**
-   * 渲染前最后一道防线（2026-11-22）：即使快照里还带着重复 id / 撞车 seq（老盘或
-   * 增量事件污染），也在这里归一化。React 的 key 必须唯一，否则同一张卡会被渲染成
-   * 两条、顺序会被重复的 seq 打乱 —— 这正是"群内消息两条两条"的界面侧表现。
-   */
+  const feed = curThread ? snap.feed.filter((c) => !c.threadId || c.threadId === curThread) : snap.feed;
   const feedSafe = normalizeFeedCards(feed);
+  return { feed: feedSafe, reportIndex: feedReportIndex(feedSafe) };
+}
+
+/** board 域（D 分域）：jobs/members/decisions。依赖 snap.board / turn / threads + 回报索引。 */
+export function deskBoardOf(
+  snap: SessionSnapshot,
+  reportIndex: Map<string, NonNullable<DeskJob["report"]>>,
+): Pick<Desk, "jobs" | "archived" | "members" | "teamCount" | "decisions" | "tokensUsed"> {
+  const board = snap.board;
   const teamNames = new Map(board.teams.map((t) => [t.id, t.name]));
-  /**
-   * 成员表一次建好（P6-1，与 reportIndex 同一个病因）。
-   * 原来是 `memberOf` 每张单都遍历「所有团队 × 所有成员」：O(单数 × 成员)。
-   * 团队成员通常不多，但这是**纯线性可消除**的开销——顺手做掉，不占预算。
-   */
   const memberByName = new Map<string, Member>();
   for (const t of board.teams) {
     for (const m of t.members) {
-      // 同名成员跨团队时保留先遇到的（与原 memberOf 的遍历顺序一致：teams 顺序靠前者优先）
       if (!memberByName.has(m.name)) memberByName.set(m.name, m);
     }
   }
   const memberOf = (name?: string): Member | undefined => (name ? memberByName.get(name) : undefined);
-
-  /**
-   * 已终止的群（2026-11-15）：用户按「终止任务」之后，本群一切"等你拍板"都该闭嘴——
-   * 印章整块消失、台账里那些单归「已终止」组、待办计数归零。
-   * 只改显示不改数据：发一条消息恢复后，单原样回到原来的组（终止是停住，不是销毁）。
-   */
   const haltedThreads = new Set<string>();
   for (const th of [...(snap.threads ?? []), ...(snap.thread ? [snap.thread] : [])]) {
     if (th.halted && th.id) haltedThreads.add(th.id);
   }
   const isHalted = (tid?: string) => (tid ? haltedThreads.has(tid) : haltedThreads.has(snap.thread?.id ?? ""));
-
-  /**
-   * 回报索引一次建好（P6-1）：把「每单扫一遍 feed」换成「扫一遍 feed」。
-   * 必须建在 jobs 之前——jobs 里每张单都要查它。
-   */
-  const reportIndex = feedReportIndex(feedSafe);
   const jobs = board.track.map((t) =>
     toJob(t, teamNames.get(t.teamId), memberOf(t.member), reportIndex.get(t.id), snap.turn, isHalted(t.threadId)),
   );
-
-  /**
-   * 「每个成员有哪几张在办单」一次分好（P6-1）：原来是成员卡里 `jobs.filter(...)`，
-   * O(成员 × 单数)。分组只花 O(单数)，而且**保持 jobs 的原始顺序**——
-   * 下面按 `action !== none → running → 第一张` 的优先级挑选依赖这个顺序。
-   */
   const jobsByMember = new Map<string, DeskJob[]>();
   for (const j of jobs) {
     if (j.group === "archived" || !j.member) continue;
@@ -415,12 +400,10 @@ export function deskFromSnapshot(snap: SessionSnapshot): Desk {
     if (list) list.push(j);
     else jobsByMember.set(j.member, [j]);
   }
-
   const members: DeskMember[] = board.teams
     .filter((t) => t.status !== "dissolved")
     .flatMap((t) =>
       t.members.map((m) => {
-        // 一张成员卡优先挂"需要你的/在跑的"那张单，其次才是最近归档前的那张
         const mine = jobsByMember.get(m.name) ?? [];
         const job = mine.find((j) => j.action !== "none") ?? mine.find((j) => j.group === "running") ?? mine[0];
         return {
@@ -447,8 +430,6 @@ export function deskFromSnapshot(snap: SessionSnapshot): Desk {
           lastStep: m.lastStep,
           progress:
             snap.turn.member === m.name && typeof snap.turn.progress === "number" ? snap.turn.progress : m.progress,
-          // 没用过预算就说"上限"，别用 0/300K 冒充"已经花了 0"。
-          // 2026-11-20：两处都改成完整 token 数（不折 K），与右栏读数同一口径。
           foot:
             m.budgetTotal > 0
               ? m.budgetUsed > 0
@@ -463,10 +444,32 @@ export function deskFromSnapshot(snap: SessionSnapshot): Desk {
         };
       }),
     );
+  return {
+    jobs,
+    archived: jobs
+      .filter((j) => j.status === "done" || j.status === "canceled")
+      .map((j) => ({ id: j.id, title: j.title, status: j.status, threadId: j.threadId, at: j.at })),
+    members,
+    teamCount: board.teams.filter((t) => t.status !== "dissolved").length,
+    decisions: board.decisions.filter((d) => {
+      const cur = snap.thread?.id;
+      if (cur && d.threadId && d.threadId !== cur) return false;
+      if (isHalted(d.threadId)) return false;
+      const teamId = board.track.find((t) => t.id === d.jobId)?.teamId;
+      const team = board.teams.find((t) => t.id === teamId);
+      return !team || team.status !== "dissolved";
+    }).map(toDecision),
+    tokensUsed: board.tokensUsed,
+  };
+}
 
-  // D3：软预算只在后端真的配了上限（>0）时才存在——0 表示"未设预算"，不画一个假的 0%
+/** 组装 Desk（D 分域）：meta 字段直取 + 两域合并。消费方接口不变。 */
+export function assembleDesk(
+  snap: SessionSnapshot,
+  fd: { feed: FeedCard[] },
+  bd: Pick<Desk, "jobs" | "archived" | "members" | "teamCount" | "decisions" | "tokensUsed">,
+): Desk {
   const soft = snap.prefs.softBudgetTokens ?? 0;
-
   return {
     project: snap.workspace.project,
     subdir: snap.workspace.subdir,
@@ -477,45 +480,25 @@ export function deskFromSnapshot(snap: SessionSnapshot): Desk {
     projectGated: snap.project?.gated,
     workspaceExtras: snap.workspace.extras ?? [],
     defaultWorkspace: snap.prefs.defaultWorkspace,
-    jobs,
-    archived: jobs
-      .filter((j) => j.status === "done" || j.status === "canceled")
-      .map((j) => ({ id: j.id, title: j.title, status: j.status, threadId: j.threadId, at: j.at })),
-    members,
-    teamCount: board.teams.filter((t) => t.status !== "dissolved").length,
-    // 解散的团队不再出现在任何"等你拍板"里：印章只对在职的队伍生效。
-    // 群隔离（2026-11-15）：带群标记的裁决只画本群的——新建群不该冒出别群的问题/契约/审批。
-    // 没有标记的是老数据/预览假桥，照旧显示（真内核从现在起每张卡都带标记）。
-    decisions: board.decisions.filter((d) => {
-      const cur = snap.thread?.id;
-      if (cur && d.threadId && d.threadId !== cur) return false;
-      // 群已终止：契约/审批/提问一律不再顶在"等你拍板"上（恢复后原样回来）
-      if (isHalted(d.threadId)) return false;
-      const teamId = board.track.find((t) => t.id === d.jobId)?.teamId;
-      const team = board.teams.find((t) => t.id === teamId);
-      return !team || team.status !== "dissolved";
-    }).map(toDecision),
-    tokensUsed: board.tokensUsed,
+    ...bd,
     running: snap.running ?? [],
     orphans: snap.orphans ?? 0,
     budget: soft > 0 ? { spent: snap.usage.sessionIn + snap.usage.sessionOut, soft } : undefined,
-    feed: feedSafe,
+    feed: fd.feed,
     turn: snap.turn,
     busyElsewhere: snap.busyElsewhere,
     usage: snap.usage,
     capacity: snap.capacity,
     queue: snap.queue,
     autoStart: snap.prefs.autoStart,
-    /**
-     * 老快照/预览数据可能没有 thread 字段：兜底成**空标题**，不让整页崩在白屏。
-     *
-     * 这里不写 "新群" 这样的中文兜底：`model.ts` 是纯数据层（没有 React context，调不了 t()），
-     * 写了就等于把文案硬编码在数据里。渲染处本来就有 `|| t("...")` 兜底，空串会正确落到那里。
-     * 2026-11-17 P6-8 改：原来是 "新群"，被 i18n lint 抓出来的正是这种"数据层写文案"。
-     */
     thread: snap.thread ?? { id: "", title: "" },
     threads: snap.threads ?? [],
   };
+}
+
+export function deskFromSnapshot(snap: SessionSnapshot): Desk {
+  const fd = deskFeedOf(snap);
+  return assembleDesk(snap, fd, deskBoardOf(snap, fd.reportIndex));
 }
 
 /**

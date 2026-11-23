@@ -13,7 +13,7 @@ import { Icon } from "./components/Icon";
 import { StageFrame, useUiPlugins } from "./desk/ui-host";
 import { pluginsForSlot } from "../shared/ui-plugin";
 import { consoleViewOf } from "./console/registry";
-import { deskFromSnapshot, type Desk } from "./desk/model";
+import { deskFeedOf, deskBoardOf, assembleDesk, feedReportSignature, type Desk } from "./desk/model";
 import { startPerfMonitor } from "./desk/perf-monitor";
 import { applyPluginStyle, applyPluginTokens, applyTheme, loadTheme, normalizeThemeId, type ThemeId, type ThemeMode } from "./desk/theme";
 import type { LynnPack } from "./desk/lynnpack";
@@ -659,7 +659,21 @@ export default function App() {
     return () => window.removeEventListener("focus", pull);
   }, [acceptShot]);
 
-  const desk: Desk | null = useMemo(() => (snap ? deskFromSnapshot(snap) : null), [snap]);
+  /**
+   * D 分域 memo（2026-11-23）：流式 delta 只改 snap.feed（{...s, feed} 保持 board/turn/threads 同 ref）。
+   * feed 域随 feed 变；board 域（jobs/members/decisions，O(单×成员)）按 board/turn/threads + 回报签名 memo——
+   * 正文 delta 不改回报卡 → 签名不变 → board 域跳过重建。每个 delta 不再整桌重算。
+   */
+  const feedDomain = useMemo(() => (snap ? deskFeedOf(snap) : null), [snap?.feed, snap?.thread?.id]);
+  const reportSig = feedDomain ? feedReportSignature(feedDomain.feed) : "";
+  const boardDomain = useMemo(
+    () => (snap && feedDomain ? deskBoardOf(snap, feedDomain.reportIndex) : null),
+    [snap?.board, snap?.turn, snap?.threads, snap?.thread?.id, reportSig],
+  );
+  const desk: Desk | null = useMemo(
+    () => (snap && feedDomain && boardDomain ? assembleDesk(snap, feedDomain, boardDomain) : null),
+    [snap, feedDomain, boardDomain],
+  );
 
   // 当前会话 id 同步给截图事件回调用（acceptShot 不随快照重建）
   useEffect(() => {
