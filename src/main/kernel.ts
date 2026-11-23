@@ -1264,7 +1264,27 @@ export class Kernel {
    * 这与 OpenClaw/AstrBot/LangBot/LangGraph 的"共享宿主、隔离会话状态"
    * 是同一思路，只是我们没拆进程，而是在单例里做状态隔离。
    */
-  private activeTurn: TurnContext | null = null;
+  /**
+   * 在跑轮次按群存放（并行回合·阶段 1，2026-11-23）：存储从单快照改为 Map<threadId, TurnContext>。
+   * **阶段 1 不变量：busy 闸保证至多 1 个 entry**——activeTurn getter/setter 兼容旧单字段语义，
+   * 直接引用点零改动、行为逐字不变（全量测试作闸）。阶段 2 开跨群并发时访问器改按 ctx 解析、
+   * 去掉 busy 全局闸（设计见 docs/notes/parallel-turns-design.md）。
+   */
+  private activeTurns = new Map<string, TurnContext>();
+
+  /** 兼容旧单字段语义：取「那一个」在跑轮次（阶段 1 至多 1 个） */
+  private get activeTurn(): TurnContext | null {
+    return this.activeTurns.size ? (this.activeTurns.values().next().value as TurnContext) : null;
+  }
+  private set activeTurn(ctx: TurnContext | null) {
+    if (ctx) this.activeTurns.set(ctx.sessionId, ctx);
+    else this.activeTurns.clear();
+  }
+
+  /** 按群取在跑轮次（阶段 2 并发解析的基础；阶段 1 用于切群定位） */
+  private turnCtxFor(threadId: string): TurnContext | null {
+    return this.activeTurns.get(threadId) ?? null;
+  }
   /** L1 进程内扩展运行时（§4.2.1；构造时接 PluginHost） */
   readonly l1: L1Host;
   /** 进行中的成员执行（taskId → 完成时自动回报审查台；M0-09） */
@@ -3531,7 +3551,7 @@ export class Kernel {
      * 这一轮还没到最后落盘，磁盘上只有旧副本；用副本会把她刚写的卡与正文"变没"。
      * 切走再切回时把视图重新指回快照即可，轮次内部仍写同一份引用。
      */
-    const liveTurn = this.activeTurn && this.activeTurn.sessionId === id ? this.activeTurn : null;
+    const liveTurn = this.turnCtxFor(id);
     if (liveTurn) {
       this.feed = liveTurn.feed;
       this.history = liveTurn.history;
