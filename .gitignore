@@ -56,6 +56,8 @@ Local State
 
 # 大 E 沙箱账户凭据（DPAPI 加密密码 + SID，机器特定，绝不入库）
 .sbx/
+# 沙箱探针缓存（运行时生成）
+sandbox-verdict.json
 
 # Rust 构建产物（npm run build:native 生成；二进制随 dist/ 走）
 /native/*/target/
