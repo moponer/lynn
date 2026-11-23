@@ -60,7 +60,7 @@
 ## 依赖清单（自动生成）
 
 <!-- AUTO-DEPS START（由 scripts/gen-notices.mjs 生成，勿手改） -->
-共 664 个顶层包（含直接与传递依赖）：
+共 666 个顶层包（含直接与传递依赖）：
 
 ```
 @anthropic-ai/sdk@0.129.0
@@ -686,6 +686,7 @@ tiny-typed-emitter@2.1.0
 tinyglobby@0.2.17
 tmp-promise@3.0.3
 tmp@0.2.7
+tree-sitter-wasms@0.1.13
 trim-lines@3.0.1
 trough@2.2.0
 truncate-utf8-bytes@1.0.2
@@ -712,6 +713,7 @@ vfile-message@4.0.4
 vfile@6.0.3
 vite@5.4.21
 web-streams-polyfill@3.3.3
+web-tree-sitter@0.20.8
 webcrypto-core@1.9.2
 which-module@2.0.1
 which@2.0.2
