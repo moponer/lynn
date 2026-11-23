@@ -1295,6 +1295,18 @@ export class Kernel {
   private turnCtxFor(threadId: string): TurnContext | null {
     return this.activeTurns.get(threadId) ?? null;
   }
+
+  /**
+   * 在指定群的轮次上下文里执行 fn（并行回合·阶段 2b 铺垫，2026-11-23）。
+   * host 的 onEvent/onToolCall/onError 由子进程 I/O 触发，不在 runChat 的 ALS 链内——
+   * 用 turnAls.run(该群当前轮次 ctx) 重新建立上下文，回调里的访问器/标记才能解析到正确轮次。
+   * 单轮时 turnCtxFor(hostThread)===activeTurn，行为不变；并发时各 host 解析各自群的轮次。
+   * 无在跑轮次（host 空闲回调）→ 直接执行（回落当前视图）。
+   */
+  private runInTurnCtx<T>(threadId: string, fn: () => T): T {
+    const ctx = this.turnCtxFor(threadId) ?? this.activeTurn;
+    return ctx ? this.turnAls.run(ctx, fn) : fn();
+  }
   /** L1 进程内扩展运行时（§4.2.1；构造时接 PluginHost） */
   readonly l1: L1Host;
   /** 进行中的成员执行（taskId → 完成时自动回报审查台；M0-09） */
@@ -5539,6 +5551,9 @@ export class Kernel {
       // 默认不给网；这张单在派单时拿了 network 授权才允许 curl/wget/http。
       // 为什么不再看全局权限档：一张单要抓数据不代表下一张也要，按单授权才有分寸。
       outboundAllowed: () => this.taskStore.get(taskId)?.network?.granted === true,
+      // 小 E（2026-11-23）：本单未授权 network → 沙箱出站限速缓解（非断网）。派单时定；
+      // 中途补授权下一单生效（出站授权闸 outboundAllowed 仍是 live，限速是额外缓解层）。
+      throttleNetwork: !(this.taskStore.get(taskId)?.network?.granted === true),
       /**
        * 命令沙箱（2026-11-19 第一阶段）：成员命令走 sandbox-exec（Job Object）。
        * 档位优先读缓存（启动预热已探过则 0 开销）；这里允许探测（真要跑命令了）。
@@ -5558,6 +5573,8 @@ export class Kernel {
             dataRoot: this.dataRoot,
             // 「停」信号（2026-11-19 C3）：异步执行才能真杀沙箱子进程
             signal: o.signal,
+            // 小 E：出站限速缓解透传（非断网）
+            throttleNetwork: o.throttleNetwork,
           }),
       },
       onSandboxDegraded: (reason) => this.log("sandbox_degraded", { taskId, reason }),
@@ -5709,6 +5726,7 @@ export class Kernel {
         writableRoots: writableNow(),
         outboundAllowed: this.taskStore.get(taskId)?.network?.granted === true,
         sandboxVerdict: { mode: v.mode, helperPath: v.helperPath },
+        throttleNetwork: !(this.taskStore.get(taskId)?.network?.granted === true),
         bridges: { office: true, browser: true, kb: true, apps: true },
       };
       const handlers: MemberWorkerHandlers = {
@@ -8807,6 +8825,8 @@ export class Kernel {
       description: t.function.description,
       parameters: t.function.parameters,
     }));
+    // host 归属群（回调按此群解析当前轮次 ctx；host 按群复用，归属稳定）
+    const hostThread = this.currentThreadId;
     const common = {
       model: {
         baseUrl: cfg.baseUrl,
@@ -8820,7 +8840,9 @@ export class Kernel {
       },
       tools,
       systemPrompt: this.systemPrompt(),
-      onToolCall: async (name: string, args: Record<string, unknown>) => {
+      onToolCall: async (name: string, args: Record<string, unknown>) =>
+        // 阶段 2b 铺垫：工具执行在本群轮次 ctx 里（技能/汇报标记并发时各轮独立）
+        this.runInTurnCtx(hostThread, async () => {
         try {
           // 三类来源同一道门禁（§4.7）：先过权限，再执行
           const denial = await this.gateTool(name, args);
@@ -8835,7 +8857,7 @@ export class Kernel {
         } catch (err) {
           return `工具执行失败：${err instanceof Error ? err.message : String(err)}`;
         }
-      },
+        }),
       markerDir: path.join(this.dataRoot, "runtime", "workers"),
       resume:
         !this.createFreshSession &&
@@ -8844,9 +8866,10 @@ export class Kernel {
       sessionDir: this.currentThreadId ? this.threads.piDir(this.currentThreadId) : path.join(this.dataRoot, "session", "pi"),
       // 无主根的会话：不传 cwd（Pi 用 entry 所在目录），成员命令仍各自钉在工作区
       projectRoot: this.projectRoot || undefined,
-      onEvent: (ev: { type: string; [k: string]: unknown }) => this.onAgentEvent(ev),
+      // 阶段 2b 铺垫：事件/错误回调在本群轮次 ctx 里（delta/落卡并发时写对群）
+      onEvent: (ev: { type: string; [k: string]: unknown }) => this.runInTurnCtx(hostThread, () => this.onAgentEvent(ev)),
       // 运行时错误必须进对话流：只发事件的话界面会一片空白（用户只看到自己那半句）
-      onError: (message: string) => this.reportRuntimeError(message),
+      onError: (message: string) => this.runInTurnCtx(hostThread, () => this.reportRuntimeError(message)),
     };
     const makeHost = (): RuntimeHost =>
       new PiRpcHost({
