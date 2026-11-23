@@ -7,16 +7,18 @@
  *
  * 这里给三个能力：文件里的顶层符号清单、按名字全局搜符号、只读某一段符号的正文。
  *
- * **不用 tree-sitter 是有意的**：它要原生依赖，与本项目「完全本地、离线可用、随包分发」
- * 的约束冲突（打包体积 + 编译链 + 平台二进制）。这里用**词法扫描**：按语言的顶层声明
- * 形状匹配，再用括号/缩进配对算范围。它不是真语法树——异形写法（宏生成的函数、
- * 一行多个声明、跨行的花哨签名）会漏，所以：
- *  - 每个结果都如实标注 `精确度: 词法扫描（不是语法树）`；
- *  - 找不到符号时提示可以用 grep 兜底，而不是让成员以为"文件里没有"。
+ * **双层符号器（2026-11-23 B 升级）**：
+ *  - 首选 **WASM tree-sitter**（symbols-tree-sitter.ts）：真语法树，范围精确、异形写法不漏。
+ *    旧头注「不用 tree-sitter 因原生依赖」说的是 node-tree-sitter；web-tree-sitter 是 WASM，
+ *    runtime + grammar 全部 vendored（src/main/im/vendor/tree-sitter/），完全离线、无平台二进制，
+ *    与硬约束不冲突。kernel lateInit 预热加载。
+ *  - 回落 **词法扫描**（本文件）：tree-sitter 未就绪/不支持/解析失败时按顶层声明形状匹配 +
+ *    括号/缩进配对算范围。异形写法会漏，所以找不到符号时提示 grep 兜底，不让成员以为"文件里没有"。
  * 宁可能力弱一点但如实，也不要一个假装精确的符号器。
  */
 
 import * as path from "node:path";
+import { scanSymbolsTreeSitter } from "./symbols-tree-sitter";
 
 export type Lang = "ts" | "js" | "py" | "rs" | "go" | "unknown";
 
@@ -155,6 +157,9 @@ const PATTERNS: Record<Exclude<Lang, "unknown">, Pattern[]> = {
  */
 export function scanSymbols(text: string, lang: Lang, nested = false): CodeSymbol[] {
   if (lang === "unknown") return [];
+  // B（2026-11-23）：语法树优先（精确范围、异形写法不漏）；未就绪/不支持回落词法扫描。
+  const precise = scanSymbolsTreeSitter(text, lang, nested);
+  if (precise) return precise;
   const lines = text.split(/\r?\n/);
   const patterns = PATTERNS[lang];
   const out: CodeSymbol[] = [];

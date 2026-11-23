@@ -170,6 +170,7 @@ import { isValidOpenId } from "./im-openid";
 import { probeFeishuIdentities } from "./im-feishu-probe";
 import type { ImHostDeps } from "./im-dsh-shapes";
 import { sandboxVerdict, sandboxVerdictCached, warmSandboxProbe, runInSandbox } from "./sandbox";
+import { initSymbolParser } from "./symbols-tree-sitter";
 import { listVersions, rollbackToVersion, KEEP_VERSIONS } from "./plugin-versions";
 import { PluginHost } from "./plugin-host";
 import { PluginSetStore } from "./plugin-set";
@@ -4201,6 +4202,13 @@ export class Kernel {
       this.officeHealth = await probeSoffice();
     } catch {
       this.officeHealth = { found: false, kind: "none", detail: "引擎探测失败（不影响 CSV）" };
+    }
+    // B（2026-11-23）：WASM tree-sitter 符号层预热（vendored，离线）。失败回落词法扫描，不阻断。
+    try {
+      const ok = await initSymbolParser(path.join(__dirname, "im", "vendor", "tree-sitter"));
+      this.log("symbol_parser", { treeSitter: ok });
+    } catch {
+      /* 加载失败 → 词法兜底 */
     }
     // 过程文件清理（P2-1）：只碰 scratch/检查点/旧日志
     try {

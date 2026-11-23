@@ -76,7 +76,8 @@
     "node-edge-tts": "1.2.12",
     "node-screenshots": "^0.2.8",
     "pdfjs-dist": "^6.5.438",
-    "playwright-core": "^1.64.1"
+    "playwright-core": "^1.64.1",
+    "web-tree-sitter": "^0.20.8"
   },
   "devDependencies": {
     "@dicebear/collection": "^9.4.3",
@@ -100,6 +101,7 @@
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "simple-icons": "^16.38.0",
+    "tree-sitter-wasms": "^0.1.13",
     "typescript": "^5.5.4",
     "vite": "^5.4.3"
   },
