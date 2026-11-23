@@ -54,3 +54,14 @@ function sandboxPwd() {
   const r = await runInSandbox(cmd, { throttleNetwork: false, dataRoot: repo, timeoutMs: 30000 });
   assert.match(r.stdout, /NET_OK/, "授权网络应能联网: " + r.stdout + " | " + r.stderr);
 });
+(provisioned ? test : test.skip)("大 E 仅工作区写：工作区可写、系统盘拒（Codex WRITE_RESTRICTED）", async () => {
+  const ws = path.join(repo, ".sbx", "wstest");
+  fs.mkdirSync(ws, { recursive: true });
+  const node = process.execPath;
+  const cmd = '"' + node + '" "C:\\Users\\LynnSandbox\\writetest.cjs" "' + ws + '"';
+  const r = await runInSandbox(cmd, { throttleNetwork: true, dataRoot: repo, cwd: ws, timeoutMs: 30000 });
+  assert.equal(r.started, true, "命令真跑: " + r.reason);
+  assert.match(r.stdout, /WS_WRITE_OK/, "工作区应可写: " + r.stdout);
+  assert.match(r.stdout, /WIN_WRITE_DENIED/, "系统盘应拒写: " + r.stdout);
+  try { fs.rmSync(ws, { recursive: true, force: true }); } catch {}
+});

@@ -489,7 +489,7 @@ export async function runInSandbox(
   const sub = isolated ? "--isolated-shell" : v.mode === "restricted" ? "--restricted-shell" : "--shell";
   const args = [
     sub,
-    ...(isolated ? ["--data-root", opts.dataRoot!] : []),
+    ...(isolated ? ["--data-root", opts.dataRoot!, ...(opts.cwd ? ["--workspace", opts.cwd] : [])] : []),
     "--memory-mb",
     String(opts.memoryMb ?? (isolated ? 2048 : v.limits.memoryMb)),
     "--processes",

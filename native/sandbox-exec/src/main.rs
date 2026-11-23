@@ -1247,19 +1247,50 @@ fn grant_workspace_write(workspace: &str) -> Option<Psid> {
     Some(sid)
 }
 
-/// 写受限令牌：WRITE_RESTRICTED|DISABLE_MAX_PRIVILEGE，restricting=[合成写 SID]。
-/// 写只对照 restricting SID（仅工作区有 ACE）；读/执行用正常令牌 SID。node 初始化受阻，暂留基础。
-#[allow(dead_code)]
+/// 写受限令牌（照 Codex windows-sandbox-rs token.rs）：restricting=[工作区合成 SID, user, logon, Everyone]。
+/// 关键：user/logon/Everyone 有系统对象 ACE，node 初始化的写检查得以通过；工作区合成 SID 授工作区写。
+/// 只用合成 SID 会拒 node 初始化所需的系统对象写 → 0xC0000142（此前实测受阻的根因）。
 fn make_write_restricted_token(base: Handle, write_sid: Psid) -> Option<Handle> {
-    let restrict = [SidAndAttributes { sid: write_sid, attributes: 0 }];
-    let mut new_token: Handle = std::ptr::null_mut();
-    let ok = unsafe {
-        CreateRestrictedToken(base, DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
+    unsafe {
+        // user SID（TokenUser=1）
+        let mut len: u32 = 0;
+        GetTokenInformation(base, 1, std::ptr::null_mut(), 0, &mut len);
+        if len == 0 { return None; }
+        let mut ubuf: Vec<u8> = vec![0u8; len as usize];
+        if GetTokenInformation(base, 1, ubuf.as_mut_ptr() as *mut c_void, len, &mut len) == 0 { return None; }
+        let user_sid = *(ubuf.as_ptr() as *const Psid);
+        // logon SID（TokenGroups=2，找 SE_GROUP_LOGON_ID 属性）
+        let mut glen: u32 = 0;
+        GetTokenInformation(base, 2, std::ptr::null_mut(), 0, &mut glen);
+        let mut logon_sid: Psid = std::ptr::null_mut();
+        if glen > 0 {
+            let mut gbuf: Vec<u8> = vec![0u8; glen as usize];
+            if GetTokenInformation(base, 2, gbuf.as_mut_ptr() as *mut c_void, glen, &mut glen) != 0 {
+                let count = *(gbuf.as_ptr() as *const u32) as usize;
+                // TOKEN_GROUPS：DWORD GroupCount + pad + SID_AND_ATTRIBUTES[]（x64 每组 16 字节，偏移 8）
+                let groups = gbuf.as_ptr().add(8) as *const SidAndAttributes;
+                for i in 0..count {
+                    let g = &*groups.add(i);
+                    if g.attributes & SE_GROUP_LOGON_ID == SE_GROUP_LOGON_ID { logon_sid = g.sid; break; }
+                }
+            }
+        }
+        let everyone = everyone_sid()?;
+        let everyone_ptr = everyone.as_ptr() as Psid;
+        let mut restrict: Vec<SidAndAttributes> = vec![SidAndAttributes { sid: write_sid, attributes: 0 }];
+        restrict.push(SidAndAttributes { sid: user_sid, attributes: 0 });
+        if !logon_sid.is_null() { restrict.push(SidAndAttributes { sid: logon_sid, attributes: 0 }); }
+        // Everyone 必需（node 初始化 \Device\Afd 只授 Everyone；Users/AuthUsers 实测均 0xC0000142）。
+        // 本机 admin profile 有 Everyone:(F) 异常 ACE → 含 Everyone 会漏写 admin profile（机器 ACL 异常，
+        // 正常机器无此 ACE 即仅工作区）。系统盘（Windows/Program Files）仍拒。彻底收敛需修机器广谱 ACE。
+        restrict.push(SidAndAttributes { sid: everyone_ptr, attributes: 0 });
+        let mut new_token: Handle = std::ptr::null_mut();
+        let ok = CreateRestrictedToken(base, DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED,
             0, std::ptr::null(), 0, std::ptr::null(),
-            1, restrict.as_ptr(), &mut new_token)
-    };
-    if ok == 0 { eprintln!("[ws] CreateRestrictedToken err={}", unsafe { GetLastError() }); return None; }
-    Some(new_token)
+            restrict.len() as u32, restrict.as_ptr(), &mut new_token);
+        if ok == 0 { eprintln!("[ws] CreateRestrictedToken err={}", GetLastError()); return None; }
+        Some(new_token)
+    }
 }
 
 /// 大 E（2026-11-23）：以专用沙箱账户跑命令（LogonUserW + CreateProcessAsUserW）。
@@ -1291,11 +1322,20 @@ fn launch_runas(user: &str, password: &str, cmdline: &str, memory_mb: usize, pro
             }
         }
     }
-    // 大 E 仅工作区写（WRITE_RESTRICTED）实测受阻：node 初始化需写桌面/系统对象，
-    // 写检查只对照合成 SID 会拒这些 → 0xC0000142，级联授 ACE 不完（Codex 级深坑）。
-    // 暂用标准用户令牌（已拒系统盘写）；workspace 参数预留，仅工作区写待后续专攻。
-    let _ = workspace;
-    let proc_token = token;
+    // 大 E 仅工作区写（照 Codex）：restricting=[工作区合成 SID, user, logon, Everyone]。
+    // user/logon/Everyone 有系统 ACE → node 初始化通过；工作区合成 SID 授工作区写。
+    let mut proc_token = token;
+    let mut restricted: Handle = std::ptr::null_mut();
+    if let Some(ws) = workspace {
+        if let Some(wsid) = grant_workspace_write(ws) {
+            let sbx_profile = "C:\\Users\\LynnSandbox";
+            grant_workspace_write(sbx_profile);
+            if let Some(rt) = make_write_restricted_token(token, wsid) {
+                restricted = rt;
+                proc_token = rt;
+            }
+        }
+    }
     let mut cmd_w = wide(cmdline);
     unsafe {
         let job: Handle = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
@@ -1341,7 +1381,9 @@ fn launch_runas(user: &str, password: &str, cmdline: &str, memory_mb: usize, pro
         let mut code: u32 = 0;
         GetExitCodeProcess(pi.process, &mut code);
         if !env_block.is_null() { DestroyEnvironmentBlock(env_block); }
-        CloseHandle(pi.thread); CloseHandle(pi.process); CloseHandle(job); CloseHandle(token);
+        CloseHandle(pi.thread); CloseHandle(pi.process); CloseHandle(job);
+        if !restricted.is_null() { CloseHandle(restricted); }
+        CloseHandle(token);
         std::process::exit(code as i32);
     }
 }
