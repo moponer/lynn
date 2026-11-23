@@ -66,7 +66,7 @@ const feedTexts = (k, tid) => {
 
 (piAvailable ? test : test.skip)("真 Pi 跨群并发：两群各起 Pi 宿主，内容不串", { timeout: 120000 }, async () => {
   const root = tmp();
-  const srv = await mockModel(6000);
+  const srv = await mockModel(15000);
   seed(root, srv.baseUrl);
   const k = new Kernel(root);
   let maxConcurrent = 0;
@@ -78,19 +78,21 @@ const feedTexts = (k, tid) => {
     // A 群慢轮
     k.handle("thread.switch", { id: a });
     k.handle("feed.send", { text: "SLOW_A 慢慢想" });
-    // 等 A 的 Pi 宿主起来 + 请求在途
-    await delay(2500);
-    // B 群快轮（应另起 Pi 宿主，不等 A）
+    // 等 A 轮真活跃（Pi 宿主起来 + 请求在途），再发 B——保证重叠窗口确定
+    let t0 = Date.now();
+    while (!k.activeTurns.has(a) && Date.now() - t0 < 30000) await delay(100);
+    assert.ok(k.activeTurns.has(a), "A 轮应已活跃");
+    // B 群快轮（应另起 Pi 宿主，不等 A；SLOW_A 15s 保证 A 仍在跑）
     k.handle("thread.switch", { id: b });
     k.handle("feed.send", { text: "FAST_B 快答" });
     // 捕获并发峰值 + 等两群都完成
-    const t0 = Date.now();
+    t0 = Date.now();
     while (Date.now() - t0 < 60000) {
       maxConcurrent = Math.max(maxConcurrent, k.activeTurns.size);
       const aDone = feedTexts(k, a).includes("SLOW_A");
       const bDone = feedTexts(k, b).includes("FAST_B");
       if (aDone && bDone && k.activeTurns.size === 0) break;
-      await delay(300);
+      await delay(100);
     }
     const aFeed = feedTexts(k, a);
     const bFeed = feedTexts(k, b);
