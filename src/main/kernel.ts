@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type {
   BoardData,
   ContextCapacity,
@@ -1272,6 +1273,15 @@ export class Kernel {
    */
   private activeTurns = new Map<string, TurnContext>();
 
+  /**
+   * 轮次上下文异步局部存储（并行回合·阶段 2a，2026-11-23）：runChat 在 turnAls.run(ctx, …)
+   * 里执行，访问器经 turnCtx() 解析「本异步执行链的 ctx」——ALS 跨 await 自动传播，
+   * 两个并发轮各自解析各自的 feed/history/liveCard，**免去给 30 个方法签名 threading ctx**。
+   * 阶段 2a 不变量：仍单轮（busy 闸），ALS store === activeTurn，行为逐字不变（全量测试作闸）。
+   * 阶段 2b 开并发：去 busy 全局闸 + 轮态标记进 ctx + host 事件显式绑 ctx（I/O 回调不在 ALS 链内）。
+   */
+  private turnAls = new AsyncLocalStorage<TurnContext>();
+
   /** 兼容旧单字段语义：取「那一个」在跑轮次（阶段 1 至多 1 个） */
   private get activeTurn(): TurnContext | null {
     return this.activeTurns.size ? (this.activeTurns.values().next().value as TurnContext) : null;
@@ -2210,17 +2220,25 @@ export class Kernel {
    * 所有轮次内部的 feed/history/liveCard/cardSeq 读写都必须走这里，
    * 这样桌面切群不会把在跑的飞书轮次写串。
    */
+  /**
+   * 解析本轮上下文（阶段 2a）：优先 ALS store（本异步链的轮次），回落 activeTurn（单轮兼容），
+   * 再回落 null（无在跑轮次 → 访问器用当前视图 this.*）。并发时各异步链拿到各自的 ctx。
+   */
+  private turnCtx(): TurnContext | null {
+    return this.turnAls.getStore() ?? this.activeTurn;
+  }
   private curFeed(): FeedCard[] {
-    return this.activeTurn ? this.activeTurn.feed : this.feed;
+    return this.turnCtx()?.feed ?? this.feed;
   }
   private curHistory(): ChatMessage[] {
-    return this.activeTurn ? this.activeTurn.history : this.history;
+    return this.turnCtx()?.history ?? this.history;
   }
   private curLive(): FeedCard | null {
-    return this.activeTurn ? this.activeTurn.liveCard : this.liveCard;
+    return this.turnCtx()?.liveCard ?? this.liveCard;
   }
   private setCurLive(card: FeedCard | null): void {
-    if (this.activeTurn) this.activeTurn.liveCard = card;
+    const ctx = this.turnCtx();
+    if (ctx) ctx.liveCard = card;
     else this.liveCard = card;
   }
   /**
@@ -2236,24 +2254,26 @@ export class Kernel {
     const next = maxCardNum(feed) + 1;
     // 计数器只是缓存/兼容：跟上 feed 的真实最大号即可（永不回退）。
     if (feed === this.feed) this.cardSeq = Math.max(this.cardSeq, next);
-    if (this.activeTurn && feed === this.activeTurn.feed) {
-      this.activeTurn.cardSeq = Math.max(this.activeTurn.cardSeq, next);
+    const ctx = this.turnCtx();
+    if (ctx && feed === ctx.feed) {
+      ctx.cardSeq = Math.max(ctx.cardSeq, next);
     }
     return next;
   }
   private curEphemeralFrom(): number {
-    return this.activeTurn ? this.activeTurn.ephemeralFrom : this.ephemeralFrom;
+    return this.turnCtx()?.ephemeralFrom ?? this.ephemeralFrom;
   }
   private setCurEphemeralFrom(n: number): void {
-    if (this.activeTurn) this.activeTurn.ephemeralFrom = n;
+    const ctx = this.turnCtx();
+    if (ctx) ctx.ephemeralFrom = n;
     else this.ephemeralFrom = n;
   }
 
   // ---------- 群维度（2026-11-20 串群修复） ----------
 
-  /** 正在跑的轮次属于哪个群（没有在跑的轮次 = 空串） */
+  /** 正在跑的轮次属于哪个群（没有在跑的轮次 = 空串）；ALS 链内解析本轮归属 */
   private activeTurnThreadId(): string {
-    return this.activeTurn?.sessionId ?? "";
+    return this.turnCtx()?.sessionId ?? "";
   }
 
   /** 某群的巡检用量累计（L12①：按群隔离，新群从 0 起，切群不再互相污染） */
@@ -10101,7 +10121,10 @@ export class Kernel {
     if (!opts?.internal) this.threads.autoTitle(this.currentThreadId, text);
     this.checkpoints.begin(`turn-${Date.now()}`);
     this.setTurn({ phase: "accepted", busy: true, startedAt: new Date().toISOString(), canUndo: false, changedFiles: [] });
-    void this.runChat(finalText, opts).finally(() => {
+    // 阶段 2a：本轮在 ALS 上下文里执行——访问器经 turnCtx() 解析本链 ctx（跨 await 传播）。
+    // 单轮时 store === activeTurn，行为不变；这是阶段 2b 开跨群并发的使能机制。
+    const turnCtx = this.activeTurn!;
+    void this.turnAls.run(turnCtx, () => this.runChat(finalText, opts)).finally(() => {
       // 巡检轮收尾：把这轮消息（含工具往返）从 history 摘掉，上下文回到巡检前
       const effFrom = this.curEphemeralFrom();
       if (effFrom >= 0) {
