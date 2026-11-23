@@ -1160,6 +1160,9 @@ interface TurnContext {
   abortRequested: boolean;
   chatAbort: AbortController | null;
   lastModelError: string | null;
+  /** 视图态（收口）：回合状态与用量按轮独立，viewTurn 按当前群解析 */
+  turn: TurnState;
+  usage: UsageView;
 }
 
 /**
@@ -1266,7 +1269,37 @@ export class Kernel {
   private decisions: Decision[] = [];
   private tokensUsed = 0;
   private cardSeq = 0;
-  private busy = false;
+  /**
+   * 跨群并行回合（收口，2026-11-23）：busy 不再是全局单闸，而是「是否有任一轮在跑」（activeTurns 非空）。
+   * 同群串行由 threadBusy(当前群) 判（submitTurnIfIdle/drainQueue）；跨群可并发。
+   * 心跳/巡检的「别打断正在跑的活」仍用 this.busy（anyBusy）。
+   */
+  private get busy(): boolean { return this.activeTurns.size > 0; }
+  /**
+   * busy 真相是 activeTurns（getter 派生）。setter 维护不变量：置 true → 当前群塞合成轮次，
+   * 置 false → 移除当前群轮次。生产路径不直接置 busy（submitTurn 建快照 / 收尾删快照）；
+   * 此 setter 兼容直接构造 busy 态的测试与诊断。
+   */
+  private set busy(v: boolean) {
+    const tid = this.currentThreadId;
+    if (v) {
+      if (!this.activeTurns.has(tid)) {
+        this.activeTurns.set(tid, {
+          sessionId: tid, feed: this.feed, history: this.history, liveCard: this.liveCard,
+          cardSeq: this.cardSeq, ephemeralFrom: this.ephemeralFrom,
+          pendingSkillText: "", pendingMemoryNote: "", lastPrefixFp: "", cacheBreakReason: null,
+          lastDeltaEmit: 0, reportedThisTurn: false, pendingFinalReport: null, turnErrorReported: false,
+          repetitionAborted: false, lastRepetitionScan: 0, progressPolls: new Map(), activeSkills: [],
+          abortRequested: false, chatAbort: null, lastModelError: null, turn: { ...this._turn }, usage: { ...this._usage },
+        });
+      }
+    } else {
+      this.activeTurns.delete(tid);
+    }
+  }
+  private threadBusy(threadId: string): boolean { return this.activeTurns.has(threadId); }
+  /** 并发上限闸：防模型端点限流 + 内存（N 个 Pi 进程 + N 份快照） */
+  private static MAX_CONCURRENT_TURNS = 4;
   /**
    * 在跑轮次的工作区快照（2026-11-19 坚实重构：切群不打断在跑轮次）。
    *
@@ -1483,15 +1516,29 @@ export class Kernel {
 
   /** Pi RPC worker 可用（M0-03：壳与运行时分进程） */
   private piReady = false;
-  /** 子进程宿主；懒启动，配置/工具面变化时重建 */
-  private host: RuntimeHost | null = null;
-  private hostStamp = "";
+  /**
+   * 子进程宿主**按群**（并发收口，2026-11-23）：跨群并发时各群各有宿主，单槽会互相覆盖。
+   * host/hostStamp/hostThreadId/threadSwitchedSinceHost 经 hostThreadKey()（本轮 ctx 群 ?? 当前群）
+   * 解析，getter/setter 兼容旧字段名。resetAgentHost 遍历全部群宿主（停空闲、在跑的失效指纹自然收尾）。
+   */
+  private hostByThread = new Map<string, RuntimeHost>();
+  private hostStampByThread = new Map<string, string>();
+  private threadSwitchedFlag = new Map<string, boolean>();
   /** 暖宿主池（P1-#12）：空闲切群停泊、切回精确复用，不再每次切回冷启动断前缀缓存 */
   private hostPool = new HostPool<RuntimeHost>(3, 10 * 60_000);
-  /** 当前 host 归属的群（停泊/复用归属判定） */
-  private hostThreadId = "";
+  /** 宿主归属群键：ALS 链内取本轮群（ensureHost/host 回调）；链外取当前视图群（switchThread/abort）。
+   *  不用 turnCtx() 的 activeTurn 兜底——视图级操作不该解析到别群在跑轮次。 */
+  private hostThreadKey(): string { return this.turnAls.getStore()?.sessionId ?? this.currentThreadId; }
+  private get host(): RuntimeHost | null { return this.hostByThread.get(this.hostThreadKey()) ?? null; }
+  private set host(h: RuntimeHost | null) { const k = this.hostThreadKey(); if (h) this.hostByThread.set(k, h); else this.hostByThread.delete(k); }
+  private get hostStamp(): string { return this.hostStampByThread.get(this.hostThreadKey()) ?? ""; }
+  private set hostStamp(v: string) { const k = this.hostThreadKey(); if (v) this.hostStampByThread.set(k, v); else this.hostStampByThread.delete(k); }
+  /** 当前 host 归属的群（停泊/复用归属判定）——派生自宿主键；旧赋值点无操作（键恒为当前群） */
+  private get hostThreadId(): string { return this.hostThreadKey(); }
+  private set hostThreadId(_v: string) { /* 派生字段，赋值无操作 */ }
   /** 自上次 host 建成/复用后发生过切群：真重建才记 thread_switch 断因，池命中不断（P1-#12） */
-  private threadSwitchedSinceHost = false;
+  private get threadSwitchedSinceHost(): boolean { return this.threadSwitchedFlag.get(this.hostThreadKey()) ?? false; }
+  private set threadSwitchedSinceHost(v: boolean) { const k = this.hostThreadKey(); if (v) this.threadSwitchedFlag.set(k, v); else this.threadSwitchedFlag.delete(k); }
   /** 流式中的她：runChat 里增量 patch */
   private liveCard: FeedCard | null = null;
   /**
@@ -1548,9 +1595,11 @@ export class Kernel {
   }
 
   /** 回合状态（唯一真相源，渲染层只读） */
-  private turn: TurnState = { phase: "idle", busy: false, pending: 0 };
-  /** 用量读数（RPC 路径由 Pi 的 getSessionStats 提供） */
-  private usage: UsageView = {
+  private _turn: TurnState = { phase: "idle", busy: false, pending: 0 };
+  private get turn(): TurnState { return this.turnCtx()?.turn ?? this._turn; }
+  private set turn(v: TurnState) { const c = this.turnCtx(); if (c) c.turn = v; else this._turn = v; }
+  /** 用量读数（RPC 路径由 Pi 的 getSessionStats 提供）；按轮独立（收口），viewTurn/快照按当前群解析 */
+  private _usage: UsageView = {
     turnIn: 0,
     turnOut: 0,
     sessionIn: 0,
@@ -1562,6 +1611,8 @@ export class Kernel {
     contextWindow: 128_000,
     contextPercent: null,
   };
+  private get usage(): UsageView { return this.turnCtx()?.usage ?? this._usage; }
+  private set usage(v: UsageView) { const c = this.turnCtx(); if (c) c.usage = v; else this._usage = v; }
   /** 排队输入（生成中打字） */
   private queue: QueuedInput[] = [];
   private queueSeq = 0;
@@ -1629,8 +1680,10 @@ export class Kernel {
   private _activeSkills: SkillEntry[] = [];
   private get activeSkills(): SkillEntry[] { return this.turnCtx()?.activeSkills ?? this._activeSkills; }
   private set activeSkills(v: SkillEntry[]) { const c = this.turnCtx(); if (c) c.activeSkills = v; else this._activeSkills = v; }
-  /** 下一次起 worker 时开新会话（session.new 置位；起过一次即清） */
-  private createFreshSession = false;
+  /** 下一次起 worker 时开新会话（session.new 置位；起过一次即清）；按群（并发收口） */
+  private freshSessionFlag = new Map<string, boolean>();
+  private get createFreshSession(): boolean { return this.freshSessionFlag.get(this.hostThreadKey()) ?? false; }
+  private set createFreshSession(v: boolean) { const k = this.hostThreadKey(); if (v) this.freshSessionFlag.set(k, v); else this.freshSessionFlag.delete(k); }
   /** 用户点了停止：本轮结束时不追加"已完成"类文案 */
   private _abortRequested = false;
   private get abortRequested(): boolean { return this.turnCtx()?.abortRequested ?? this._abortRequested; }
@@ -3595,6 +3648,7 @@ export class Kernel {
   /** 切线程：先存当前，再装载目标；Pi 会话目录按线程隔离 */
   private switchThread(id: string, opts?: { patrol?: boolean }): void {
     if (id === this.currentThreadId) return;
+    const fromThread = this.currentThreadId; // 停泊/失效旧群宿主要用（currentThreadId 即将改）
     // 老卡没有群标记：趁当前群还在，先把它们认领到这里，别跟到新群去
     this.stampDecisionScope();
     // P1-#12：切群不再无条件记断因——池命中（暖进程复用）时前缀 intact，
@@ -3681,11 +3735,13 @@ export class Kernel {
      * hostStamp 兜底；不 stop 旧 host，让在跑轮次自然用完，收尾后再弃。
      * 没有 activeTurn 时保持原行为（立即 reset），不影响纯界面切换的性能。
      */
-    if (this.activeTurn) {
-      this.hostStamp = "";
-    } else {
-      // P1-#12：空闲切群停泊暖进程（原来直接 reset 杀掉——切回冷启动 + 前缀全废）
-      this.parkCurrentHost();
+    // 并发收口：按**旧群**处置宿主（currentThreadId 已切到目标群）。旧群宿主在跑 → 失效指纹
+    // 让它自然收尾（不 stop，别截断别群正文）；空闲 → 停泊暖进程（切回精确复用）。
+    const fromHost = this.hostByThread.get(fromThread);
+    if (fromHost?.isRunning()) {
+      this.hostStampByThread.delete(fromThread);
+    } else if (fromHost) {
+      this.parkCurrentHost(fromThread);
     }
     this.checkpoints.discard();
     /**
@@ -5105,7 +5161,8 @@ export class Kernel {
 
   /** 没在跑就立刻提交，在跑就进队列（用户确认计划/回答问题时用） */
   private submitTurnIfIdle(text: string, opts?: { internal?: boolean; ephemeral?: boolean }): void {
-    if (this.busy) {
+    // 同群串行（本群有轮在跑）或达并发上限 → 排队；跨群且未达上限 → 立即起轮（收口）
+    if (this.threadBusy(this.currentThreadId) || this.activeTurns.size >= Kernel.MAX_CONCURRENT_TURNS) {
       /**
        * 忙时排队，**并把 opts 一起带上**。
        *
@@ -8966,20 +9023,18 @@ export class Kernel {
    * 停泊当前 host（P1-#12）：空闲切群不杀暖进程。在跑的不入池——
    * 保持当前 host 让轮次自然跑完，hostStamp 失效兜底（与 activeTurn 分支同纪律）。
    */
-  private parkCurrentHost(): void {
-    const h = this.host;
+  private parkCurrentHost(threadId: string = this.hostThreadKey()): void {
+    const h = this.hostByThread.get(threadId);
     if (!h) return;
     if (h.isRunning()) {
-      this.hostStamp = "";
+      this.hostStampByThread.delete(threadId);
       return;
     }
-    const thread = this.hostThreadId;
-    const stamp = this.hostStamp;
+    const stamp = this.hostStampByThread.get(threadId) ?? "";
     const dir = h.sessionDir ? path.resolve(h.sessionDir) : undefined;
-    this.host = null;
-    this.hostStamp = "";
-    this.hostThreadId = "";
-    const evicted = this.hostPool.park(thread, h, stamp, dir);
+    this.hostByThread.delete(threadId);
+    this.hostStampByThread.delete(threadId);
+    const evicted = this.hostPool.park(threadId, h, stamp, dir);
     for (const e of evicted) void e.stop().catch(() => undefined);
   }
 
@@ -9034,6 +9089,9 @@ export class Kernel {
     for (const [, w] of this.memberWorkers) w.kill();
     this.memberWorkers.clear();
     await this.resetAgentHost().catch(() => undefined);
+    // 退出收尾：resetAgentHost 对在跑宿主只失效指纹不 stop；dispose 必须全部停掉，不留后台 Pi 进程
+    for (const [, h] of [...this.hostByThread]) await h.stop().catch(() => undefined);
+    this.hostByThread.clear();
     await this.mcp.stopAll().catch(() => undefined);
     // F12 接线（plugin-polish）：正常退出写 clean 标记——安全模式只数「上次 running 未 clean」
     // 的连续崩溃，正常重启永不触发。壳层 before-quit 经此路径，测试 dispose 同口径。
@@ -9046,16 +9104,23 @@ export class Kernel {
   }
 
   private async resetAgentHost(): Promise<void> {
-    const host = this.host;
-    this.host = null;
-    this.hostStamp = "";
-    this.hostThreadId = "";
-    // P1-#12：显式 reset（换模型/工具面/用户点重建）= 配置变了，暖进程全部无意义，清池
+    // 并发收口：遍历**所有群**的宿主。在跑的（并发轮次）不 stop——只失效指纹让它收尾后重建，
+    // 避免拦腰截断别群正在生成的正文；空闲的立即 stop。清池（配置变了暖进程无意义）。
+    const active: RuntimeHost[] = [];
+    for (const [tid, h] of [...this.hostByThread]) {
+      if (h.isRunning()) {
+        this.hostStampByThread.delete(tid); // 失效指纹：收尾后下一轮重建
+      } else {
+        this.hostByThread.delete(tid);
+        this.hostStampByThread.delete(tid);
+        active.push(h);
+      }
+    }
     const pooled = this.hostPool.clear();
-    if (host || pooled.length) {
+    if (active.length || pooled.length) {
       this.cacheBreakReason = "host_restart";
     }
-    if (host) await host.stop().catch(() => undefined);
+    for (const h of active) await h.stop().catch(() => undefined);
     for (const p of pooled) await p.stop().catch(() => undefined);
   }
 
@@ -10109,7 +10174,8 @@ export class Kernel {
      * 前提：一轮内 busy=true 挡住并发，不会出现"上一轮没完就建新 activeTurn"。
      * 若真出现（异常路径），保守保留旧的，避免覆盖正在写的快照。
      */
-    if (!this.activeTurn) {
+    // 收口：按当前群建快照——跨群可并发（别群在跑不影响本群起轮），同群由 submitTurnIfIdle 串行
+    if (!this.turnCtxFor(this.currentThreadId)) {
       this.activeTurn = {
         sessionId: this.currentThreadId,
         feed: this.feed,
@@ -10134,6 +10200,8 @@ export class Kernel {
         abortRequested: false,
         chatAbort: null,
         lastModelError: null,
+        turn: { ...this._turn },
+        usage: { ...this._usage },
       };
       // 轮前记忆笔记已携入 ctx，清 fallback 免得下一轮重复继承
       this._pendingMemoryNote = "";
@@ -10209,7 +10277,7 @@ export class Kernel {
     if (opts?.ephemeral) this.setCurEphemeralFrom(this.curHistory().length);
     this.curHistory().push({ role: "user", content: finalText });
     if (!opts?.ephemeral) this.persist("user", finalText);
-    this.busy = true;
+    // busy 由 activeTurns 派生（收口）：快照入群即 busy，不再手动置位
     this.l1.setBusy(true);
     this.abortRequested = false;
     this.log("turn_start", { chars: text.length, model: this.activeModelConfig()?.model ?? "", modelId: this.activeModelId() ?? "default", threadId: this.currentThreadId, internal: !!opts?.internal });
@@ -10218,25 +10286,19 @@ export class Kernel {
     this.setTurn({ phase: "accepted", busy: true, startedAt: new Date().toISOString(), canUndo: false, changedFiles: [] });
     // 阶段 2a：本轮在 ALS 上下文里执行——访问器经 turnCtx() 解析本链 ctx（跨 await 传播）。
     // 单轮时 store === activeTurn，行为不变；这是阶段 2b 开跨群并发的使能机制。
-    const turnCtx = this.activeTurn!;
+    // 收口：捕获**本轮** ctx（按当前群取，不是 activeTurn 首条目——并发时首条目可能是别群）
+    const turnCtx = this.turnCtxFor(this.currentThreadId)!;
     void this.turnAls.run(turnCtx, () => this.runChat(finalText, opts)).finally(() => {
-      // 巡检轮收尾：把这轮消息（含工具往返）从 history 摘掉，上下文回到巡检前
-      const effFrom = this.curEphemeralFrom();
-      if (effFrom >= 0) {
-        this.curHistory().splice(effFrom);
-        this.setCurEphemeralFrom(-1);
-      }
-      this.busy = false;
-      this.l1.setBusy(false);
-      /**
-       * 收轮：把本轮快照写回它所属的会话，然后清掉 activeTurn。
-       * 若用户中途切了群（currentThreadId ≠ 快照 sessionId），本轮结果
-       * 必须落回原会话的 thread，而不是写进用户当前看的群。
-       */
-      const turnCtx = this.activeTurn;
-      if (turnCtx) {
+      // 收尾的 history/标记读写在本轮 ALS 里（切群后仍解析本轮，不串到当前视图）
+      this.turnAls.run(turnCtx, () => {
+        // 巡检轮收尾：把这轮消息（含工具往返）从 history 摘掉，上下文回到巡检前
+        const effFrom = this.curEphemeralFrom();
+        if (effFrom >= 0) {
+          this.curHistory().splice(effFrom);
+          this.setCurEphemeralFrom(-1);
+        }
+        // 切群了：把这一轮的 feed/history 写回原会话（不碰当前视图）
         if (turnCtx.sessionId && turnCtx.sessionId !== this.currentThreadId) {
-          // 切群了：把这一轮的 feed/history 写回原会话（不碰当前视图）
           try {
             this.threads.saveState(turnCtx.sessionId, {
               feed: this.trimFeedForPersist(turnCtx.feed),
@@ -10250,16 +10312,18 @@ export class Kernel {
             /* 落盘失败不影响本轮结束 */
           }
         }
-        // 清空：下一轮（drainQueue 起的）会基于当时的 this.* 重新建快照
-        this.activeTurn = null;
-        // 序列号写回（2026-11-22 修「同群消息重复」）：轮次内部走的是 activeTurn.cardSeq，
-        // 收尾必须跟上 this.cardSeq；否则下一轮从旧值重新起算，同一个 feed 里 id 会重复。
-        if (turnCtx.sessionId === this.currentThreadId) {
-          this.cardSeq = Math.max(this.cardSeq, turnCtx.cardSeq);
-        }
+        const phase: TurnPhase = this.turn.phase === "failed" ? "failed" : "idle";
+        this.setTurn({ phase, busy: false, startedAt: undefined });
+      });
+      // 出 ALS：从群 Map 删除本轮（busy 由 activeTurns 派生，随之更新）；L1 reload 闸按 anyBusy
+      this.activeTurns.delete(turnCtx.sessionId);
+      this.l1.setBusy(this.busy);
+      // 视图 fallback 归 idle：无轮在跑时视图读 _turn（viewTurn 对有别群在跑的情况另行覆盖）
+      this._turn = { ...this._turn, phase: turnCtx.turn.phase === "failed" ? "failed" : "idle", busy: false, startedAt: undefined };
+      // 序列号写回（2026-11-22 修「同群消息重复」）：收尾跟上 this.cardSeq，下一轮不重起算
+      if (turnCtx.sessionId === this.currentThreadId) {
+        this.cardSeq = Math.max(this.cardSeq, turnCtx.cardSeq);
       }
-      const phase: TurnPhase = this.turn.phase === "failed" ? "failed" : "idle";
-      this.setTurn({ phase, busy: false, startedAt: undefined });
       this.drainQueue();
       // 成员回报后要验收的：这轮收尾了就叫醒风铃（不等心跳闸）
       this.drainReviewPending();
@@ -10275,7 +10339,7 @@ export class Kernel {
   }
 
   private drainQueue(): void {
-    if (this.busy) return;
+    if (this.threadBusy(this.currentThreadId)) return;
     /**
      * 只发**本群**排在最前的那条（2026-11-20）。
      *
@@ -11802,7 +11866,9 @@ export class Kernel {
           this.persistPending();
           this.setTurn({});
         }
-        if (this.busy) {
+        // 收口：按**当前群**判 busy——A 群在跑时 B 群开口走 idle 分支立即起轮（跨群并发），
+        // 同群再开口才排队/插话。this.busy（anyBusy）只用于心跳/巡检的「别打断」闸。
+        if (this.threadBusy(this.currentThreadId)) {
           /**
            * 插话只能插**本群正在跑的那一轮**（2026-11-20）。
            * A 群在跑、用户在看 B：B 的"插话"没有对象，按排队处理并如实回执 deferred，

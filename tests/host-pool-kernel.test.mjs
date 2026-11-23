@@ -77,8 +77,10 @@ test("在跑宿主不入停泊：保持当前 host 让轮次跑完", async () =>
     const fake = fakeHost(path.resolve(k.threads.piDir(a)), stopped, true);
     k.host = fake; k.hostStamp = "stampA"; k.hostThreadId = a;
     k.handle("thread.switch", { id: b });
-    assert.equal(k.host, fake, "在跑宿主不动");
-    assert.equal(k.hostStamp, "", "指纹失效兜底");
+    // 并发收口：在跑宿主保留在**原群**（hostByThread[a]），当前群（B）槽空；不 stop 不截断
+    assert.equal(k.hostByThread.get(a), fake, "在跑宿主保留在原群");
+    assert.equal(k.host, null, "当前群（B）槽空");
+    assert.equal(k.hostStampByThread.has(a), false, "原群指纹失效兜底");
     assert.equal(k.hostPool.has(a), false);
     assert.deepEqual(stopped, []);
   } finally {

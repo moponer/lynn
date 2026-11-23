@@ -83,7 +83,7 @@ test("新群默认不设工作区；显式选目录后才绑定", async () => {
   }
 });
 
-test("A 群在跑时 B 群的排队留在 B 群，收轮后只发 B 群那条", async () => {
+test("跨群并发：A 群在跑时 B 群立即起轮；A 群自己的排队留在 A 群（收口）", async () => {
   const { kernel } = await setup();
   try {
     const a = kernel.handle("session.snapshot").thread.id;
@@ -92,34 +92,34 @@ test("A 群在跑时 B 群的排队留在 B 群，收轮后只发 B 群那条", 
     kernel.handle("thread.switch", { id: a });
     beginTurn(kernel, a);
 
+    // 同群再开口 → 排队（同群串行）
     const qa = kernel.handle("feed.send", { text: "A 的排队", mode: "queue", threadId: a });
     assert.equal(qa.queued, true);
     assert.equal(kernel.queue.at(-1).threadId, a, "排队必须记住它属于 A");
 
-    // 用户在 A 执行时切到 B：B 的视图应当是空闲，且能看出 A 正在跑
+    // 切到 B：B 视图空闲，且能看出 A 正在跑
     kernel.handle("thread.switch", { id: b });
     const snapB = kernel.handle("session.snapshot");
     assert.equal(snapB.turn.busy, false, "B 群不能借用 A 群的 busy");
     assert.equal(snapB.busyElsewhere?.id, a, "要如实告诉界面是 A 群在跑");
     assert.deepEqual(snapB.queue, [], "B 群看不到 A 群的排队");
 
-    const qb = kernel.handle("feed.send", { text: "B 的排队", mode: "queue", threadId: b });
-    assert.equal(qb.queued, true);
-    assert.equal(qb.deferred, true, "别群在跑时要说明这条排在 B 群");
-    const snapB2 = kernel.handle("session.snapshot");
-    assert.equal(snapB2.queue.length, 1);
-    assert.equal(snapB2.queue[0].text, "B 的排队");
-
-    // 换成记录器：只验证"轮到 B 时发的是 B 的排队"
+    // 跨群并发：B 群开口立即起轮，不排队等 A（收口新语义）
     const submitted = [];
     kernel.submitTurn = (text) => submitted.push(String(text));
-    endTurn(kernel);
-    kernel.currentThreadId = b;
-    kernel.drainQueue();
-    assert.deepEqual(submitted, ["B 的排队"]);
-    assert.equal(kernel.queue.length, 1, "A 群的排队不能被 B 群的收轮吃掉");
-    assert.equal(kernel.queue[0].text, "A 的排队");
+    const qb = kernel.handle("feed.send", { text: "B 的消息", threadId: b });
+    assert.equal(qb.queued, false, "跨群并发：B 不等 A");
+    assert.deepEqual(submitted, ["B 的消息"], "B 立即起轮");
+    assert.equal(kernel.queue.length, 1, "A 的排队不受 B 起轮影响");
     assert.equal(kernel.queue[0].threadId, a);
+
+    // A 收轮 → 只 drain A 自己的排队（群归属不变）
+    submitted.length = 0;
+    endTurn(kernel);
+    kernel.currentThreadId = a;
+    kernel.drainQueue();
+    assert.deepEqual(submitted, ["A 的排队"], "A 收轮发 A 的排队");
+    assert.equal(kernel.queue.length, 0);
   } finally {
     await kernel.dispose();
   }
