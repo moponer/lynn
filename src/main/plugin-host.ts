@@ -241,7 +241,9 @@ export class PluginHost {
         tier: m.tier,
         // 第三方 L1 与内核同权限 → 默认关闭，用户显式启用才载（§4.2.1 信任模型）
         enabled: safeMode ? official : (state[m.id] ?? !(m.tier === "L1" && !official)),
-        loadable: m.tier === "L0" || m.tier === "L1",
+        // #25（2026-11-23）：四档都有加载器（L0 声明式 / L1 隔离进程 / L2 MCP / U iframe），
+        // 旧值只认 L0/L1 让 list_plugins 对 L2/U 误报「该档加载器还没接」。
+        loadable: m.tier === "L0" || m.tier === "L1" || m.tier === "L2" || m.tier === "U",
         description: typeof (raw as { description?: string }).description === "string" ? (raw as { description?: string }).description : undefined,
         slots: m.contributes?.slots,
         view: m.contributes?.view,

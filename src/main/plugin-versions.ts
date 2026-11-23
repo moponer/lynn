@@ -279,6 +279,13 @@ export function updatePluginFromDir(
     official?: boolean;
     /** 生效目录（P1-#16）：目录名≠id 时传 PluginHost.dirOf(id)；不传 = plugins/<id> */
     liveDir?: string;
+    /**
+     * 换文件前后钩子（F8，2026-11-23）：更新已启用插件时先停运行时（L1 worker / L2 MCP）
+     * 再换文件——否则 Windows 文件锁导致换失败、且旧代码还在内存跑。换完成功后按档位恢复。
+     * 由内核注入 stopPluginRuntime/restartPluginRuntime；纯函数本身不持有运行时。
+     */
+    beforeSwap?: (pluginId: string) => void;
+    afterSwap?: (pluginId: string) => void;
   } = {},
 ): UpdateResult {
   const pluginsRoot = path.join(dataRoot, "plugins");
@@ -326,10 +333,12 @@ export function updatePluginFromDir(
 
   // 3) 换上去（有界重试：旧 worker 被杀的路上可能短暂持锁，P1-#16）
   try {
+    opts.beforeSwap?.(pluginId); // F8：先停运行时再换文件
     retrySwap(() => {
       fs.rmSync(live, { recursive: true, force: true });
       fs.renameSync(staging, live);
     });
+    opts.afterSwap?.(pluginId); // F8：换完成功按档位恢复运行时
     return { ok: true, version: versionOf(live), archived, issues: [] };
   } catch (e) {
     // 换失败：尽力把旧版放回去（从刚归档的那份）

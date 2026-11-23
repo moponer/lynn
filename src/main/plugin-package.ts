@@ -224,6 +224,9 @@ export function importPluginPackage(
      * 当前没有随应用分发的 official 插件，repo 内任何调用方都不应传 true。
      */
     official?: boolean;
+    /** 更新换文件前后停/启运行时（F8）：透传给 updatePluginFromDir，内核注入 */
+    beforeSwap?: (pluginId: string) => void;
+    afterSwap?: (pluginId: string) => void;
   } = {},
 ): ImportResult {
   const issues: ImportIssue[] = [];
@@ -283,7 +286,11 @@ export function importPluginPackage(
         };
       }
       // override 更新同样要归一信任根：official 逃生口透传给更新落盘 choke point
-      const updated = updatePluginFromDir(dataRoot, id, pkg.dir, { official: opts.official === true });
+      const updated = updatePluginFromDir(dataRoot, id, pkg.dir, {
+        official: opts.official === true,
+        beforeSwap: opts.beforeSwap,
+        afterSwap: opts.afterSwap,
+      });
       if (!updated.ok) {
         return { ok: false, issues: [...issues, ...updated.issues] };
       }

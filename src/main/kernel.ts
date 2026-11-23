@@ -8661,7 +8661,12 @@ export class Kernel {
       case "install_plugin": {
         const pkgPath = String(args.path ?? "").trim();
         if (!pkgPath) return "要给出插件包路径（.zip 文件或含 plugin.json 的目录）。";
-        const res = importPluginPackage(pkgPath, this.dataRoot, { override: args.override === true });
+        const res = importPluginPackage(pkgPath, this.dataRoot, {
+          override: args.override === true,
+          // F8：更新已启用插件先停运行时再换文件，换完恢复（新装默认关则恢复为 no-op）
+          beforeSwap: (id) => this.stopPluginRuntime(id),
+          afterSwap: (id) => this.restartPluginRuntime(id),
+        });
         if (!res.ok) {
           /**
            * 失败时**逐条**列原因：`stage` 说明卡在哪一步（解包/布局/清单/入口/体积/冲突），
@@ -12690,7 +12695,11 @@ export class Kernel {
        */
       case "plugins.import": {
         const p = params as { path: string; override?: boolean };
-        const result = importPluginPackage(String(p.path), this.dataRoot, { override: p.override === true });
+        const result = importPluginPackage(String(p.path), this.dataRoot, {
+          override: p.override === true,
+          beforeSwap: (id) => this.stopPluginRuntime(id),
+          afterSwap: (id) => this.restartPluginRuntime(id),
+        });
         if (result.ok) {
           this.pluginSet.snapshot("import");
           this.log("plugin_imported", { id: result.id });
