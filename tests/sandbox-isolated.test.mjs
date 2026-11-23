@@ -26,6 +26,16 @@ function sandboxPwd() {
   return out;
 }
 
+// 自包含：测试脚本写进沙箱 profile（沙箱账户可读），不依赖外部预置文件。
+const SBX_HOME = "C:\\Users\\LynnSandbox";
+function ensureSbxScripts() {
+  fs.mkdirSync(SBX_HOME, { recursive: true });
+  fs.writeFileSync(path.join(SBX_HOME, "netprint.cjs"),
+    'const c=new AbortController();const t=setTimeout(()=>c.abort(),8000);fetch("https://example.com",{signal:c.signal}).then(r=>{clearTimeout(t);console.log("NET_OK "+r.status)}).catch(e=>{clearTimeout(t);console.log("NET_BLOCKED "+String(e.message||e))});');
+  fs.writeFileSync(path.join(SBX_HOME, "writetest.cjs"),
+    'const fs=require("fs");const ws=process.argv[2];const out=[];try{fs.writeFileSync(ws+"\\probe.txt","x");out.push("WS_WRITE_OK")}catch(e){out.push("WS_WRITE_DENIED "+e.code)};try{fs.writeFileSync("C:\\Windows\\lynn-sbx-probe.txt","x");out.push("WIN_WRITE_OK")}catch(e){out.push("WIN_WRITE_DENIED "+e.code)};console.log(out.join(" | "));');
+}
+
 (provisioned ? test : test.skip)("大 E：沙箱账户命令能跑但网络被真断", () => {
   const pwd = sandboxPwd();
   const home = "C:\\Users\\LynnSandbox";
@@ -41,6 +51,7 @@ function sandboxPwd() {
 });
 (provisioned ? test : test.skip)("大 E production：runInSandbox 未授权网络走 isolated 真断网", async () => {
   assert.equal(isIsolatedProvisioned(repo), true, "provisioning 就绪");
+  ensureSbxScripts();
   const node = process.execPath;
   const cmd = '"' + node + '" "C:\\Users\\LynnSandbox\\netprint.cjs"';
   const r = await runInSandbox(cmd, { throttleNetwork: true, dataRoot: repo, timeoutMs: 30000 });
@@ -49,12 +60,14 @@ function sandboxPwd() {
 });
 
 (provisioned ? test : test.skip)("大 E production：授权网络（throttleNetwork=false）不走 isolated", async () => {
+  ensureSbxScripts();
   const node = process.execPath;
   const cmd = '"' + node + '" "C:\\Users\\LynnSandbox\\netprint.cjs"';
   const r = await runInSandbox(cmd, { throttleNetwork: false, dataRoot: repo, timeoutMs: 30000 });
   assert.match(r.stdout, /NET_OK/, "授权网络应能联网: " + r.stdout + " | " + r.stderr);
 });
 (provisioned ? test : test.skip)("大 E 仅工作区写：工作区可写、系统盘拒（Codex WRITE_RESTRICTED）", async () => {
+  ensureSbxScripts();
   const ws = path.join(repo, ".sbx", "wstest");
   fs.mkdirSync(ws, { recursive: true });
   const node = process.execPath;
