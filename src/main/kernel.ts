@@ -426,7 +426,7 @@ const TOOL_JSON: ToolSchema[] = [
         `招募团队成员（书面岗位）。${MEMBER_PROFILE_RULES}\n一个人做得完就只招 1 人（每人都在烧预算与时限）；一条任务线一支团队——不把人招进上一条任务的团队，沿用旧班底要显式传 teamId；**第 3 人起**须在 justification 写明各人分工（6 人封顶）。团队不存在会自动新建。`,
       parameters: {
         type: "object",
-        required: ["name", "role", "goal", "tools"],
+        required: ["name", "role", "goal"],
         properties: {
           teamId: { type: "string", description: TEAM_HINT },
           teamName: { type: "string", description: "需要自动建队时用的团队名（可选）" },
@@ -451,7 +451,8 @@ const TOOL_JSON: ToolSchema[] = [
               // 2026-11-16：这份清单以前是手写的，与 MEMBER_EXEC_TOOLS 漂移——glob/grep 实际可用却没写进来，
               // 她因此从不分配，成员只能扫盘。改成从同一处生成，名字不会再对不上。
               // 2026-11-17 P2-1b：前缀压到最短（名字一个不能少——写错名字成员就带着空工具集开工）。
-              `只能填这些真实名字：${MEMBER_EXEC_TOOLS.join(" / ")}`,
+              `只能填这些真实名字：${MEMBER_EXEC_TOOLS.join(" / ")}` +
+              "。可省略：不填按 roleId 默认给（开发默认含 edit_file）。",
           },
           deliverable: { type: "string" },
           acceptance: { type: "array", items: { type: "string" } },

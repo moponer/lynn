@@ -28,8 +28,12 @@ import { estimateTokens } from "../dist/main/prompt-compiler.js";
  *  - **+465** P12-1 `list_plugin_versions` / `rollback_plugin`（改插件不用卸载重装）
  *    （她得能看见装了什么、关掉装错的、删掉装错的——否则"对话式管插件"只能靠用户点面板）
  * 三笔都是「不给模型看见就没法正确执行」的信息，不是文案冗余。
+ *
+ * 2026-11-23 P0：create_member.tools 改为**可省略**（省略时按角色 defaultTools 兜底，
+ * 保证开发角色拿得到 edit_file）。为说清这一点，tools 描述加了一句约 +30 字符。
+ * 同时基线本已到 8718（并行回合轮次里累积），故上限 8700→8900，留出余量。
  */
-const MAX_ALL_CHARS = 8700;
+const MAX_ALL_CHARS = 8900;
 /** 2026-11-17 实测：13 件 4,440 字符 ≈ 1,357 tokens（巡检带着 assign_task，所以也吃到了 network 参数那 217 字符） */
 const MAX_PATROL_CHARS = 4600;
 

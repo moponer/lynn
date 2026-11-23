@@ -537,6 +537,7 @@ export class Toolkit {
     reg("glob", (a) => this.glob(a));
     reg("grep", (a) => this.grep(a));
     reg("run_command", (a) => this.runCommand(a));
+    reg("verify", (a) => this.verify(a));
     reg("office_read_table", (a) => this.officeTool("office_read_table", a));
     reg("office_write_table", (a) => this.officeTool("office_write_table", a));
     reg("office_write_docx", (a) => this.officeDocx(a));
@@ -1239,6 +1240,40 @@ export class Toolkit {
     } catch (err) {
       return `命令执行失败：${err instanceof Error ? err.message : String(err)}`;
     }
+  }
+
+  /**
+   * verify（2026-11-23 P0）：把"验收"做成工具面里的一等公民。
+   * 只接受白名单 check 名（不允许任意命令注入），委派 runCommand 跑仓库既有 npm 脚本
+   * （沙箱/审计/超时口径一致），再整理成"过/不过 + 哪一步 + 失败尾部"，供 submit_report 强制前置与成员自检。
+   * 只认 package.json 里真实存在的脚本，不存在如实跳过，不臆造命令。
+   */
+  async verify(args: Record<string, unknown>): Promise<string> {
+    const raw = String(args.check ?? "all").trim();
+    const MAP: Record<string, string> = { typecheck: "typecheck", lint: "lint", design: "lint:design", i18n: "lint:i18n", test: "test" };
+    let checks: string[];
+    if (raw === "all" || raw === "") checks = ["typecheck", "lint", "design", "i18n", "test"];
+    else if (MAP[raw]) checks = [raw];
+    else return `未知 check：${raw}。可选：typecheck / lint / design / i18n / test / all（默认 all）。`;
+    let pkg: { scripts?: Record<string, string> } = {};
+    try { pkg = JSON.parse(fs.readFileSync(path.join(this.root, "package.json"), "utf8")); }
+    catch { return "verify 失败：读取 package.json 失败（工作区根不是项目？）。"; }
+    const scripts = pkg.scripts ?? {};
+    const lines: string[] = [];
+    let failedStep: string | null = null;
+    for (const c of checks) {
+      const script = MAP[c];
+      if (!scripts[script]) { lines.push(`- [跳过] ${c}：package.json 无 ${script} 脚本`); continue; }
+      const out = await this.runCommand({ command: `npm run ${script}` });
+      const m = /exit code:\s*(-?\d+)/.exec(out);
+      const code = m ? Number(m[1]) : NaN;
+      const pass = code === 0;
+      if (!pass && !failedStep) failedStep = c;
+      lines.push(`- [${pass ? "过" : "未过"}] ${c}（npm run ${script}）${pass ? "" : ` exit=${Number.isNaN(code) ? "?" : code}`}`);
+      if (!pass) { lines.push("  └ " + out.split("\n").slice(-20).join("\n  ")); break; }
+    }
+    const head = failedStep ? `VERIFY FAIL：${failedStep} 未通过（${checks.length} 步）` : `VERIFY PASS：${checks.join(" / ")} 全过`;
+    return head + "\n" + lines.join("\n");
   }
 
   /** 统一入口：名字与 schema 一一对应 */
@@ -2055,6 +2090,22 @@ export const TOOLKIT_SCHEMAS = [
           cwd: { type: "string", description: "可选：命令在哪个目录跑（必须在工作区或已授权的可写根里）" },
         },
         required: ["command"],
+      },
+    },
+  },
+  {
+    type: "function" as const,
+    function: {
+      name: "verify",
+      description:
+        "跑仓库既有的验收脚本并给结论（VERIFY PASS/FAIL）。check 可选 typecheck / lint / design(lint:design) / i18n(lint:i18n) / test / all（默认 all 跑全套）。" +
+        "**改完代码、提交回报之前必须先跑这个**：只认 package.json 里真实存在的脚本，不存在会如实跳过，不臆造命令。失败会附尾部输出；一步失败即停。",
+      parameters: {
+        type: "object",
+        properties: {
+          check: { type: "string", enum: ["typecheck", "lint", "design", "i18n", "test", "all"], description: "跑哪一项；默认 all（依次 typecheck→lint→lint:design→lint:i18n→test，失败即停）" },
+        },
+        required: [],
       },
     },
   },

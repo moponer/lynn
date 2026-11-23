@@ -812,6 +812,8 @@ export const ZH_STRINGS = {
   "composer.withdraw": "撤回",
   // 排队消息的操作（2026-11-20）：立即发送 / 编辑 / 删除
   "composer.queueTitle": "排队消息",
+  "composer.queueSendAll": "全部立即发送",
+  "composer.queueSendAllHint": "Cmd/Ctrl+Enter 插话发送全部排队消息",
   "composer.queueNow": "立即发送",
   "composer.queueEdit": "编辑这条排队",
   "composer.queueSave": "保存",
@@ -2165,6 +2167,8 @@ export const EN_STRINGS: Record<string, string> = {
   "composer.inProgress": "In progress",
   "composer.withdraw": "Withdraw",
   "composer.queueTitle": "Queued messages",
+  "composer.queueSendAll": "Send all now",
+  "composer.queueSendAllHint": "Cmd/Ctrl+Enter to interject and send all queued messages",
   "composer.queueNow": "Send now",
   "composer.queueEdit": "Edit this queued message",
   "composer.queueSave": "Save",

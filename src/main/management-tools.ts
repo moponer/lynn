@@ -4,7 +4,7 @@ import { generateTeamId, type TeamStore, type MemberProfile } from "./team-store
 import { avatarFor, isAvatarId } from "../shared/avatars";
 import { MEMBER_EXEC_TOOLS } from "./member-runner";
 import { validateMemberProfile, memberProfileRejection } from "./member-profile";
-import { resolveRole, mixedRoleRejection, roleSpec } from "./role-registry";
+import { resolveRole, mixedRoleRejection, roleSpec, defaultToolsFor } from "./role-registry";
 import { MemberPool } from "./member-pool";
 
 /**
@@ -174,8 +174,16 @@ export class ManagementTools {
     if (existing >= MEMBER_CAP && !staffingJustification) {
       throw new Error(`编制已达 ${MEMBER_CAP} 人上限；如确需扩编，请在派单记录里写明理由（组织膨胀防线 §4.10.6）`);
     }
-    if (!profile.tools.length) throw new Error("成员岗位必须有至少一个工具白名单项");
-    const managementTools = profile.tools.filter((t) =>
+    /**
+     * P0（2026-11-23）：角色 → 工具面的兜底。
+     * 风铃没显式给 tools（undefined / 空数组）时，按 resolved roleId 的 defaultTools 填，而不是直接报错。
+     * 这样"开发角色一定拿得到 edit_file"由代码保证，不靠她临场记。显式给了就只用给了的（收窄语义不变）。
+     */
+    const profileWithTools: MemberProfile = profile.tools.length
+      ? profile
+      : { ...profile, tools: [...defaultToolsFor(roleGate.roleId)] };
+    if (!profileWithTools.tools.length) throw new Error("成员岗位必须有至少一个工具白名单项");
+    const managementTools = profileWithTools.tools.filter((t) =>
       (MANAGEMENT_ONLY_TOOLS as readonly string[]).includes(t),
     );
     if (managementTools.length > 0) {
@@ -184,7 +192,7 @@ export class ManagementTools {
       );
     }
     // 工具名写错会在派单时被静默过滤掉，成员带着空工具集开工——必须当场拒
-    const unknown = profile.tools.filter((t) => !(MEMBER_EXEC_TOOLS as readonly string[]).includes(t));
+    const unknown = profileWithTools.tools.filter((t) => !(MEMBER_EXEC_TOOLS as readonly string[]).includes(t));
     if (unknown.length > 0) {
       throw new Error(
         `未知工具：${unknown.join("、")}。成员可用执行工具只有：${MEMBER_EXEC_TOOLS.join("、")}（请按这些名字重写白名单）`,
@@ -200,7 +208,7 @@ export class ManagementTools {
       .map((m) => m.avatarId)
       .filter((x): x is string => typeof x === "string");
     const picked: MemberProfile = {
-      ...profile,
+      ...profileWithTools,
       roleId: roleGate.roleId,
       avatarId: profile.avatarId ?? avatarFor(profile.name, used).id,
     };

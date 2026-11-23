@@ -1,0 +1,19 @@
+{
+  "project": "lynn",
+  "task": "桌面消息区：成员气泡底色 / 会话图标纯色底 / 消息按类型分排版",
+  "ranAt": "2026-11-23T01:11:43.066Z",
+  "script": "artifacts/apply-desk-message-visual.mjs",
+  "status": "error",
+  "changed": [],
+  "notes": [
+    "出错，已从备份还原，未留下半成品"
+  ],
+  "checks": {},
+  "backupDir": "F:/spiker/lynn/.tmp/desk-message-visual-backup",
+  "typecheck": {
+    "cmd": "",
+    "exitCode": null,
+    "output": ""
+  },
+  "error": "Error: EPERM: operation not permitted, mkdir 'F:\\spiker\\lynn\\.tmp\\desk-message-visual-backup'\n    at Object.mkdirSync (node:fs:1760:26)\n    at backupAll (file:///F:/spiker/lynn/artifacts/apply-desk-message-visual.mjs:200:6)\n    at file:///F:/spiker/lynn/artifacts/apply-desk-message-visual.mjs:220:3\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5)"
+}
