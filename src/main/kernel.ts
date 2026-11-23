@@ -1140,6 +1140,26 @@ interface TurnContext {
   liveCard: FeedCard | null;
   cardSeq: number;
   ephemeralFrom: number;
+  /**
+   * 轮态标记（并行回合·阶段 2c，2026-11-23）：原本全局单份，并发会互相覆盖。
+   * 迁进 ctx 后经 turnCtx()（ALS 解析）访问，各轮独立。getter/setter 兼容旧字段名，
+   * 访问点零改动。无在跑轮次时回落内核级 fallback 字段（_x）。
+   */
+  pendingSkillText: string;
+  pendingMemoryNote: string;
+  lastPrefixFp: string;
+  cacheBreakReason: string | null;
+  lastDeltaEmit: number;
+  reportedThisTurn: boolean;
+  pendingFinalReport: { taskId: string; member: string } | null;
+  turnErrorReported: boolean;
+  repetitionAborted: boolean;
+  lastRepetitionScan: number;
+  progressPolls: Map<string, { sig: string; count: number }>;
+  activeSkills: SkillEntry[];
+  abortRequested: boolean;
+  chatAbort: AbortController | null;
+  lastModelError: string | null;
 }
 
 /**
@@ -1345,17 +1365,23 @@ export class Kernel {
   /** 指挥者巡检：定时器（不催也管） */
   private supervisorTimer: NodeJS.Timeout | null = null;
   /** 本轮技能注入文本（当轮消息尾部拼接；不进 system prompt —— 保前缀缓存稳定） */
-  private pendingSkillText = "";
+  private _pendingSkillText: string = "";
+  private get pendingSkillText(): string { return this.turnCtx()?.pendingSkillText ?? this._pendingSkillText; }
+  private set pendingSkillText(v: string) { const c = this.turnCtx(); if (c) c.pendingSkillText = v; else this._pendingSkillText = v; }
   /**
    * 本轮记忆变更提示（2026-11-17 缓存修复 B3）：与技能同通道拼进当轮 finalText，
    * 保证「刚记的事实当轮就知道」，同时不动 system 前缀。
    */
-  private pendingMemoryNote = "";
+  private _pendingMemoryNote: string = "";
+  private get pendingMemoryNote(): string { return this.turnCtx()?.pendingMemoryNote ?? this._pendingMemoryNote; }
+  private set pendingMemoryNote(v: string) { const c = this.turnCtx(); if (c) c.pendingMemoryNote = v; else this._pendingMemoryNote = v; }
   /** 会话级记忆快照（见 memorySectionCached）：null = 需要重建 */
   private memorySnapshot: string | null = null;
   private memorySnapshotKey = "";
   /** 上一次请求的前缀指纹（见 prefix-hash.ts）：变了就记一条原因，便于归因命中率 */
-  private lastPrefixFp = "";
+  private _lastPrefixFp: string = "";
+  private get lastPrefixFp(): string { return this.turnCtx()?.lastPrefixFp ?? this._lastPrefixFp; }
+  private set lastPrefixFp(v: string) { const c = this.turnCtx(); if (c) c.lastPrefixFp = v; else this._lastPrefixFp = v; }
   /** 最近一次 system prompt 的分段长度（见 prompt-compiler.ts）：诊断/日志用，不参与业务判断 */
   private lastPromptSegments: { name: string; chars: number }[] = [];
   /** 顾问（2026-11-14）：可注入的假模型（测试用）；null = 直接用 streamChat */
@@ -1440,7 +1466,9 @@ export class Kernel {
   private get backlogGate() { return this.insp.backlogGate; }
   private set backlogGate(v: { at: number; count: number; waitMin: number }) { this.insp.backlogGate = v; }
   /** 本轮前缀可能被打断的原因（2026-11-14）：切群 / 运行时重建 / 冷启动；用完即清 */
-  private cacheBreakReason: string | null = null;
+  private _cacheBreakReason: string | null = null;
+  private get cacheBreakReason(): string | null { return this.turnCtx()?.cacheBreakReason ?? this._cacheBreakReason; }
+  private set cacheBreakReason(v: string | null) { const c = this.turnCtx(); if (c) c.cacheBreakReason = v; else this._cacheBreakReason = v; }
   /** 成员本轮累计 token（`teamId::成员` → tokens）：编制表的预算读数不再是硬编码 0 */
   private memberUsage = new Map<string, number>();
   /** 成员累计命中缓存的输入 token（2026-11-13 看板）：与 memberUsage 同口径累计 */
@@ -1470,7 +1498,9 @@ export class Kernel {
    * 上一次推 delta 事件的时间。按帧节流（~16ms）而不是按"人能看清"的 80ms：
    * 合并交给渲染层 rAF（蓝本 tether-ai 的做法），主进程只做去抖，不做降帧。
    */
-  private lastDeltaEmit = 0;
+  private _lastDeltaEmit: number = 0;
+  private get lastDeltaEmit(): number { return this.turnCtx()?.lastDeltaEmit ?? this._lastDeltaEmit; }
+  private set lastDeltaEmit(v: number) { const c = this.turnCtx(); if (c) c.lastDeltaEmit = v; else this._lastDeltaEmit = v; }
   /**
    * 成员自己交过回报的单（2026-11-13）：用来挡住风铃的 review_result 重复登记——
    * 重复登记会在群里再落一张一样的「回报」卡。
@@ -1478,22 +1508,34 @@ export class Kernel {
    */
   private selfReported = new Set<string>();
   /** 本轮是否已经给用户落过「汇报」卡（2026-11-13：没收尾汇报就在收轮时按卷宗补一张） */
-  private reportedThisTurn = false;
+  private _reportedThisTurn: boolean = false;
+  private get reportedThisTurn(): boolean { return this.turnCtx()?.reportedThisTurn ?? this._reportedThisTurn; }
+  private set reportedThisTurn(v: boolean) { const c = this.turnCtx(); if (c) c.reportedThisTurn = v; else this._reportedThisTurn = v; }
   /** 本轮验收归档了、但还没有汇报的那张单（收轮时兜底汇总） */
-  private pendingFinalReport: { taskId: string; member: string } | null = null;
+  private _pendingFinalReport: { taskId: string; member: string } | null = null;
+  private get pendingFinalReport(): { taskId: string; member: string } | null { return this.turnCtx()?.pendingFinalReport ?? this._pendingFinalReport; }
+  private set pendingFinalReport(v: { taskId: string; member: string } | null) { const c = this.turnCtx(); if (c) c.pendingFinalReport = v; else this._pendingFinalReport = v; }
   /** 本轮是否已就模型错误落过卡（Pi 重试时可能连发多条 message_end，别刷屏） */
-  private turnErrorReported = false;
+  private _turnErrorReported: boolean = false;
+  private get turnErrorReported(): boolean { return this.turnCtx()?.turnErrorReported ?? this._turnErrorReported; }
+  private set turnErrorReported(v: boolean) { const c = this.turnCtx(); if (c) c.turnErrorReported = v; else this._turnErrorReported = v; }
   /** 日志闸：分类开关 + 每分钟限流 + 字段截断（设置里可整体关掉） */
   private logGate = new LogGate(() => this.settings.getPrefs().log);
   /** 连续删除合并窗口：批量删 5 张只落一条汇总卡，不再刷 5 条「已删除」 */
   private pendingRemovals: { taskId: string; kept: string[]; shared: boolean; threadId?: string }[] = [];
   private removalTimer: NodeJS.Timeout | null = null;
   /** 本轮是否因流式复读熔断自动停止（别把这次 abort 误报成端点错误） */
-  private repetitionAborted = false;
+  private _repetitionAborted: boolean = false;
+  private get repetitionAborted(): boolean { return this.turnCtx()?.repetitionAborted ?? this._repetitionAborted; }
+  private set repetitionAborted(v: boolean) { const c = this.turnCtx(); if (c) c.repetitionAborted = v; else this._repetitionAborted = v; }
   /** 上次复读扫描的累计长度：每 ~400 字符扫一次，不逐 token 做周期检测 */
-  private lastRepetitionScan = 0;
+  private _lastRepetitionScan: number = 0;
+  private get lastRepetitionScan(): number { return this.turnCtx()?.lastRepetitionScan ?? this._lastRepetitionScan; }
+  private set lastRepetitionScan(v: number) { const c = this.turnCtx(); if (c) c.lastRepetitionScan = v; else this._lastRepetitionScan = v; }
   /** check_progress 空转计数（taskId → 上次结果签名 + 连续相同次数） */
-  private progressPolls = new Map<string, { sig: string; count: number }>();
+  private _progressPolls = new Map<string, { sig: string; count: number }>();
+  private get progressPolls(): Map<string, { sig: string; count: number }> { return this.turnCtx()?.progressPolls ?? this._progressPolls; }
+  private set progressPolls(v: Map<string, { sig: string; count: number }>) { const c = this.turnCtx(); if (c) c.progressPolls = v; else this._progressPolls = v; }
   /**
    * 已经用 read_artifact 看过产物的单。验收前必须看过正文——
    * 实机她只看"文件存在 + 成员说结构齐全"就把四行标题的骨架稿验收通过了。
@@ -1584,13 +1626,19 @@ export class Kernel {
   private budgetWarned = false;
   /** 技能（M2-10）：三级路径发现；命中后 allowed-tools 强制到工具门禁 */
   private skillEntries: SkillEntry[] = [];
-  private activeSkills: SkillEntry[] = [];
+  private _activeSkills: SkillEntry[] = [];
+  private get activeSkills(): SkillEntry[] { return this.turnCtx()?.activeSkills ?? this._activeSkills; }
+  private set activeSkills(v: SkillEntry[]) { const c = this.turnCtx(); if (c) c.activeSkills = v; else this._activeSkills = v; }
   /** 下一次起 worker 时开新会话（session.new 置位；起过一次即清） */
   private createFreshSession = false;
   /** 用户点了停止：本轮结束时不追加"已完成"类文案 */
-  private abortRequested = false;
+  private _abortRequested = false;
+  private get abortRequested(): boolean { return this.turnCtx()?.abortRequested ?? this._abortRequested; }
+  private set abortRequested(v: boolean) { const c = this.turnCtx(); if (c) c.abortRequested = v; else this._abortRequested = v; }
   /** 直连路径当前回合的取消器：session.abort 立即 abort()，不再等整段 SSE 跑完 */
-  private chatAbort: AbortController | null = null;
+  private _chatAbort: AbortController | null = null;
+  private get chatAbort(): AbortController | null { return this.turnCtx()?.chatAbort ?? this._chatAbort; }
+  private set chatAbort(v: AbortController | null) { const c = this.turnCtx(); if (c) c.chatAbort = v; else this._chatAbort = v; }
   /** 本轮是「看一眼就走」的巡检轮（心跳/卡住处置）：结束后从 history 摘掉、不写时间线 */
   private ephemeralFrom = -1;
   /** 语音播报端口（壳层注入）：不注入就完全不发声，内核只管决定该说什么 */
@@ -2237,7 +2285,10 @@ export class Kernel {
    * 再回落 null（无在跑轮次 → 访问器用当前视图 this.*）。并发时各异步链拿到各自的 ctx。
    */
   private turnCtx(): TurnContext | null {
-    return this.turnAls.getStore() ?? this.activeTurn;
+    // ALS 链内（runChat / host 回调）取本链 ctx（并发各轮独立）；链外优先当前群的在跑轮次，
+    // 再回落 activeTurn（单轮兼容 + 收尾切群后仍解析在跑轮次）。执行标记的并发隔离靠 ALS，
+    // 视图态（turn/usage）仍全局——视图按群解析由 viewTurn 负责（阶段 2c 只迁执行标记）。
+    return this.turnAls.getStore() ?? this.turnCtxFor(this.currentThreadId) ?? this.activeTurn;
   }
   private curFeed(): FeedCard[] {
     return this.turnCtx()?.feed ?? this.feed;
@@ -9054,7 +9105,9 @@ export class Kernel {
   }
 
   /** 本轮最后一次模型错误（官方 message_end 带 stopReason=error / errorMessage） */
-  private lastModelError: string | null = null;
+  private _lastModelError: string | null = null;
+  private get lastModelError(): string | null { return this.turnCtx()?.lastModelError ?? this._lastModelError; }
+  private set lastModelError(v: string | null) { const c = this.turnCtx(); if (c) c.lastModelError = v; else this._lastModelError = v; }
 
   private onAgentEvent(ev: { type: string; [k: string]: unknown }): void {
     // 官方 RPC 的流式事件是 message_update + assistantMessageEvent.text_delta（字段名 delta）；
@@ -10064,7 +10117,26 @@ export class Kernel {
         liveCard: this.liveCard,
         cardSeq: this.cardSeq,
         ephemeralFrom: this.ephemeralFrom,
+        // 轮态标记每轮新建（阶段 2c）：并发时各轮独立，不再共享全局单份。
+        // pendingMemoryNote 继承轮前值（save_memory 在两轮之间写入 fallback），别被新 ctx 的空值遮蔽。
+        pendingSkillText: "",
+        pendingMemoryNote: this._pendingMemoryNote,
+        lastPrefixFp: "",
+        cacheBreakReason: null,
+        lastDeltaEmit: 0,
+        reportedThisTurn: false,
+        pendingFinalReport: null,
+        turnErrorReported: false,
+        repetitionAborted: false,
+        lastRepetitionScan: 0,
+        progressPolls: new Map(),
+        activeSkills: [],
+        abortRequested: false,
+        chatAbort: null,
+        lastModelError: null,
       };
+      // 轮前记忆笔记已携入 ctx，清 fallback 免得下一轮重复继承
+      this._pendingMemoryNote = "";
     }
     // 新一轮：汇报标记归零（收轮时按这两枚标记决定要不要补系统汇总）
     this.reportedThisTurn = false;
