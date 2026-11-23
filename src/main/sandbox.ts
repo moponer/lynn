@@ -109,6 +109,20 @@ function candidatePaths(appRoot?: string): string[] {
   return [...new Set(out)];
 }
 
+/**
+ * 大 E（2026-11-23）：isolated 档 provisioning 是否就绪——专用沙箱账户凭据已建。
+ * 凭据由 scripts/provision-sandbox.ps1（管理员）生成：.sbx/account.bin（DPAPI 密码）+ sid.txt。
+ * 防火墙出站拦截规则也在 provisioning 建（按账户 SID）。这里只查凭据文件（规则随 provisioning 保证）。
+ */
+export function isIsolatedProvisioned(dataRoot: string): boolean {
+  try {
+    const dir = path.join(dataRoot, ".sbx");
+    return fs.existsSync(path.join(dir, "account.bin")) && fs.existsSync(path.join(dir, "sid.txt"));
+  } catch {
+    return false;
+  }
+}
+
 /** 档位判定结果（decideSandboxMode 的输出；probeSandbox 负责跑探针，判定在这里） */
 export interface SandboxDecision {
   mode: SandboxMode;
@@ -457,7 +471,11 @@ export async function runInSandbox(
   aborted?: boolean;
 }> {
   const v = sandboxVerdict(opts.appRoot, opts.dataRoot);
-  if (v.mode === "off" || !v.helperPath) {
+  // 大 E（2026-11-23）：未授权网络 + provisioning 就绪 → isolated 档（专用沙箱账户 + 防火墙真断网）。
+  // 密码 helper 内部 DPAPI 解密不走 argv；授权网络的单不走本档。isolated 独立于 restricted/jobonly 判定。
+  const isolated =
+    opts.throttleNetwork === true && !!opts.dataRoot && !!v.helperPath && isIsolatedProvisioned(opts.dataRoot);
+  if (!isolated && (v.mode === "off" || !v.helperPath)) {
     return { ok: false, code: null, stdout: "", stderr: "", reason: v.reason, started: false };
   }
   /**
@@ -468,15 +486,16 @@ export async function runInSandbox(
    *    判定层已闸住）。将来实现启动路径时，这里必须接真正的 AppContainer 子命令，
    *    不许继续走 --shell 冒充隔离。
    */
-  const sub = v.mode === "restricted" ? "--restricted-shell" : "--shell";
+  const sub = isolated ? "--isolated-shell" : v.mode === "restricted" ? "--restricted-shell" : "--shell";
   const args = [
     sub,
+    ...(isolated ? ["--data-root", opts.dataRoot!] : []),
     "--memory-mb",
-    String(opts.memoryMb ?? v.limits.memoryMb),
+    String(opts.memoryMb ?? (isolated ? 2048 : v.limits.memoryMb)),
     "--processes",
-    String(opts.processes ?? v.limits.processes),
+    String(opts.processes ?? (isolated ? 64 : v.limits.processes)),
     // 小 E：限速缓解标志放在 -- 之前（helper 在限制参数区解析）；非断网，见 sandbox-plan.md §6.3
-    ...(opts.throttleNetwork ? ["--throttle-net"] : []),
+    ...(!isolated && opts.throttleNetwork ? ["--throttle-net"] : []),
     "--",
     command,
   ];

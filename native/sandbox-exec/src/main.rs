@@ -157,6 +157,40 @@ extern "system" {
     fn GetThreadDesktop(thread_id: u32) -> Handle;
 }
 
+// ---- 大 E production：DPAPI 解密沙箱账户密码（密码不走 argv）----
+#[link(name = "crypt32")]
+extern "system" {
+    fn CryptUnprotectData(
+        data_in: *const DataBlob, descr: *mut *mut u16, entropy: *const DataBlob,
+        reserved: *mut c_void, prompt: *mut c_void, flags: u32, data_out: *mut DataBlob,
+    ) -> Bool;
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct DataBlob { cb: u32, _pad: u32, data: *mut u8 }
+
+const CRYPTPROTECT_LOCAL_MACHINE: u32 = 0x04;
+const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x01;
+
+/// 读 <dataRoot>/.sbx/account.bin（DPAPI LocalMachine 加密）→ 密码明文。失败 None。
+fn read_sandbox_password(data_root: &str) -> Option<String> {
+    let p = std::path::Path::new(data_root).join(".sbx").join("account.bin");
+    let bytes = std::fs::read(&p).ok()?;
+    let mut in_blob = DataBlob { cb: bytes.len() as u32, _pad: 0, data: bytes.as_ptr() as *mut u8 };
+    let mut out_blob = DataBlob::default();
+    let ok = unsafe {
+        CryptUnprotectData(&in_blob, std::ptr::null_mut(), std::ptr::null(),
+            std::ptr::null_mut(), std::ptr::null_mut(),
+            CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN, &mut out_blob)
+    };
+    if ok == 0 || out_blob.data.is_null() { return None; }
+    let slice = unsafe { std::slice::from_raw_parts(out_blob.data, out_blob.cb as usize) };
+    let s = String::from_utf8(slice.to_vec()).ok();
+    unsafe { LocalFree(out_blob.data as *mut c_void); }
+    s
+}
+
 #[link(name = "kernel32")]
 extern "system" {
     fn GetStdHandle(which: u32) -> Handle;
@@ -493,8 +527,31 @@ fn main() {
             let throttle = rest[..opt_end].iter().any(|a| a == "--throttle-net");
             launch_restricted(&format!("cmd.exe /d /s /c \"{}\"", cmd), mem, procs, throttle);
         }
-        // 大 E：--runas <user> <password> [--memory-mb N] [--processes N] -- <命令原文>
-        // 以专用沙箱账户身份启动（WFP 按账户 SID 断网）。密码生产经 DPAPI，测试可 argv。
+        // 大 E production：--isolated-shell --data-root <dir> [--memory-mb N] [--processes N] -- <命令原文>
+        // 密码由 helper 内部 DPAPI 解密（.sbx/account.bin），不走 argv（安全）。
+        "--isolated-shell" => {
+            let rest = &args[1..];
+            let sep = rest.iter().position(|a| a == "--").unwrap_or(rest.len());
+            let opts = &rest[..sep];
+            let cmd = match rest.get(sep + 1) {
+                Some(c) => c.clone(),
+                None => { eprintln!("--isolated-shell 需要 -- <命令原文>"); std::process::exit(2); }
+            };
+            let mut data_root = String::new();
+            let mut i = 0;
+            while i < opts.len() {
+                if opts[i] == "--data-root" { data_root = opts.get(i + 1).cloned().unwrap_or_default(); i += 2; }
+                else { i += 1; }
+            }
+            if data_root.is_empty() { eprintln!("--isolated-shell 需要 --data-root <dir>"); std::process::exit(2); }
+            let pwd = match read_sandbox_password(&data_root) {
+                Some(p) => p,
+                None => { eprintln!("ISOLATED_NO_CREDENTIAL（先跑 scripts/provision-sandbox.ps1）"); std::process::exit(8); }
+            };
+            let (mem, procs) = parse_limits(opts);
+            launch_runas("LynnSandbox", &pwd, &format!("cmd.exe /d /s /c \"{}\"", cmd), mem, procs);
+        }
+        // 大 E 测试：--runas <user> <password> -- <命令原文>（密码 argv，仅测试用）
         "--runas" => {
             let user = args.get(1).cloned().unwrap_or_default();
             let password = args.get(2).cloned().unwrap_or_default();

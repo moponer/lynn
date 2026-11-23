@@ -9,6 +9,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { runInSandbox, isIsolatedProvisioned } from "../dist/main/sandbox.js";
+
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -36,4 +38,19 @@ function sandboxPwd() {
   execFileSync(exe, ["--runas", "LynnSandbox", pwd, "--", cmd], { encoding: "utf8", timeout: 30000 });
   const result = fs.existsSync(out) ? fs.readFileSync(out, "utf8") : "";
   assert.match(result, /NET_BLOCKED/, "沙箱账户网络应被防火墙规则真断: " + result);
+});
+(provisioned ? test : test.skip)("大 E production：runInSandbox 未授权网络走 isolated 真断网", async () => {
+  assert.equal(isIsolatedProvisioned(repo), true, "provisioning 就绪");
+  const node = process.execPath;
+  const cmd = '"' + node + '" "C:\\Users\\LynnSandbox\\netprint.cjs"';
+  const r = await runInSandbox(cmd, { throttleNetwork: true, dataRoot: repo, timeoutMs: 30000 });
+  assert.equal(r.started, true, "命令真跑了: " + r.reason);
+  assert.match(r.stdout, /NET_BLOCKED/, "未授权网络应被 isolated 档真断: " + r.stdout + " | " + r.stderr);
+});
+
+(provisioned ? test : test.skip)("大 E production：授权网络（throttleNetwork=false）不走 isolated", async () => {
+  const node = process.execPath;
+  const cmd = '"' + node + '" "C:\\Users\\LynnSandbox\\netprint.cjs"';
+  const r = await runInSandbox(cmd, { throttleNetwork: false, dataRoot: repo, timeoutMs: 30000 });
+  assert.match(r.stdout, /NET_OK/, "授权网络应能联网: " + r.stdout + " | " + r.stderr);
 });
