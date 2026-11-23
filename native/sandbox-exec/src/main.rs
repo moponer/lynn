@@ -37,6 +37,8 @@ extern "system" {
     ) -> Hresult;
     fn DeriveAppContainerSidFromAppContainerName(name: *const u16, sid: *mut Psid) -> Hresult;
     fn DeleteAppContainerProfile(name: *const u16) -> Hresult;
+    fn CreateEnvironmentBlock(env: *mut *mut c_void, token: Handle, inherit: Bool) -> Bool;
+    fn DestroyEnvironmentBlock(env: *mut c_void) -> Bool;
 }
 
 #[link(name = "advapi32")]
@@ -93,6 +95,30 @@ extern "system" {
     ) -> Bool;
     fn CopySid(length: u32, dest: Psid, src: Psid) -> Bool;
     fn IsValidSid(sid: Psid) -> Bool;
+    fn GetLengthSid(sid: Psid) -> u32;
+    // ---- 大 E：专用沙箱账户登录（LogonUserW）----
+    fn LogonUserW(
+        user: *const u16,
+        domain: *const u16,
+        password: *const u16,
+        logon_type: u32,
+        logon_provider: u32,
+        token: *mut Handle,
+    ) -> Bool;
+    // ---- 大 E：授沙箱账户窗口站/桌面访问（CreateProcessAsUser 必需，否则 0xC0000142）----
+    fn GetCurrentThreadId() -> u32;
+    fn GetSecurityInfo(
+        handle: Handle, obj_type: u32, sec_info: u32,
+        owner: *mut Psid, group: *mut Psid, dacl: *mut *mut c_void,
+        sacl: *mut *mut c_void, sd: *mut *mut c_void,
+    ) -> u32;
+    fn SetSecurityInfo(
+        handle: Handle, obj_type: u32, sec_info: u32,
+        owner: Psid, group: Psid, dacl: *mut c_void, sacl: *mut c_void,
+    ) -> u32;
+    fn SetEntriesInAclW(
+        count: u32, entries: *const ExplicitAccessW, old_acl: *mut c_void, new_acl: *mut *mut c_void,
+    ) -> u32;
 }
 
 #[repr(C)]
@@ -124,6 +150,12 @@ const WRITE_RESTRICTED: u32 = 0x08;
 /// Everyone 的知名 SID（2 = WinWorldSid）便于给受限令牌加"除显式允许外一律拒绝"的 restrict
 const WIN_WORLD_SID: i32 = 1;
 const SE_GROUP_LOGON_ID: u32 = 0xC000_0000;
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetProcessWindowStation() -> Handle;
+    fn GetThreadDesktop(thread_id: u32) -> Handle;
+}
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -272,6 +304,7 @@ fn apply_net_throttle(job: Handle) {
 
 const CREATE_SUSPENDED: u32 = 0x0000_0004;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
 
 const TOKEN_GROUPS_CLASS: u32 = 2;
 const TOKEN_USER_CLASS: u32 = 1;
@@ -459,6 +492,24 @@ fn main() {
             let (mem, procs) = parse_limits(&rest[..opt_end]);
             let throttle = rest[..opt_end].iter().any(|a| a == "--throttle-net");
             launch_restricted(&format!("cmd.exe /d /s /c \"{}\"", cmd), mem, procs, throttle);
+        }
+        // 大 E：--runas <user> <password> [--memory-mb N] [--processes N] -- <命令原文>
+        // 以专用沙箱账户身份启动（WFP 按账户 SID 断网）。密码生产经 DPAPI，测试可 argv。
+        "--runas" => {
+            let user = args.get(1).cloned().unwrap_or_default();
+            let password = args.get(2).cloned().unwrap_or_default();
+            if user.is_empty() || password.is_empty() {
+                eprintln!("--runas 需要 <user> <password> -- <命令原文>");
+                std::process::exit(2);
+            }
+            let rest = &args[3..];
+            let sep = rest.iter().position(|a| a == "--").unwrap_or(rest.len());
+            let cmd = match rest.get(sep + 1) {
+                Some(c) => c.clone(),
+                None => { eprintln!("--runas 需要 -- <命令原文>"); std::process::exit(2); }
+            };
+            let (mem, procs) = parse_limits(&rest[..sep]);
+            launch_runas(&user, &password, &format!("cmd.exe /d /s /c \"{}\"", cmd), mem, procs);
         }
         other => {
             eprintln!("未知参数：{other}");
@@ -1019,6 +1070,146 @@ fn launch_restricted(cmdline: &str, memory_mb: usize, processes: u32, throttle_n
         CloseHandle(pi.process);
         CloseHandle(job);
         CloseHandle(token);
+        std::process::exit(code as i32);
+    }
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct TrusteeW {
+    multiple_trustee: *mut c_void,
+    multiple_trustee_operation: u32,
+    trustee_form: u32,
+    trustee_type: u32,
+    trustee_value: Psid,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ExplicitAccessW {
+    access_permissions: u32,
+    access_mode: u32,
+    inheritance: u32,
+    trustee: TrusteeW,
+}
+
+const SE_WINDOW_OBJECT: u32 = 7; // SE_OBJECT_TYPE: SE_WINDOW_OBJECT=7（3 是 SE_PRINTER）
+const DACL_SECURITY_INFORMATION: u32 = 0x04;
+const GENERIC_ALL: u32 = 0x1000_0000;
+const SET_ACCESS: u32 = 2;
+const TRUSTEE_IS_SID: u32 = 0;
+const NO_INHERITANCE: u32 = 0;
+
+/// 给沙箱 SID 授窗口站 + 当前桌面的访问权（合并进现有 DACL，不删原有 ACE）。
+/// CreateProcessAsUser 启动的进程要访问 winsta0\default，沙箱账户默认无权 → DLL 初始化 0xC0000142。
+fn grant_desktop_access(sid: Psid) {
+    unsafe {
+        let ea = ExplicitAccessW {
+            access_permissions: GENERIC_ALL,
+            access_mode: SET_ACCESS,
+            inheritance: NO_INHERITANCE,
+            trustee: TrusteeW {
+                multiple_trustee: std::ptr::null_mut(),
+                multiple_trustee_operation: 0,
+                trustee_form: TRUSTEE_IS_SID,
+                trustee_type: 1, // TRUSTEE_IS_USER
+                trustee_value: sid,
+            },
+        };
+        for (handle, obj_type) in [
+            (GetProcessWindowStation(), SE_WINDOW_OBJECT),
+            (GetThreadDesktop(GetCurrentThreadId()), SE_WINDOW_OBJECT),
+        ] {
+            if handle.is_null() { continue; }
+            let mut old_dacl: *mut c_void = std::ptr::null_mut();
+            let _ = GetSecurityInfo(handle, obj_type, DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(), std::ptr::null_mut(), &mut old_dacl,
+                std::ptr::null_mut(), std::ptr::null_mut());
+            let mut new_dacl: *mut c_void = std::ptr::null_mut();
+            let rc = SetEntriesInAclW(1, &ea, old_dacl, &mut new_dacl);
+            if rc == 0 && !new_dacl.is_null() {
+                let _ = SetSecurityInfo(handle, obj_type, DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(), std::ptr::null_mut(), new_dacl, std::ptr::null_mut());
+            }
+        }
+    }
+}
+
+/// 大 E（2026-11-23）：以专用沙箱账户跑命令（LogonUserW + CreateProcessAsUserW）。
+/// 账户由 provisioning 建（标准用户、批处理登录权）；WFP 按账户 SID 断网。
+/// 这里只负责"以该账户身份启动"，断网由防火墙规则生效（账户 SID 匹配）。
+fn launch_runas(user: &str, password: &str, cmdline: &str, memory_mb: usize, processes: u32) -> ! {
+    let user_w = wide(user);
+    let pass_w = wide(password);
+    let mut token: Handle = std::ptr::null_mut();
+    // LOGON32_LOGON_BATCH=3 / LOGON32_PROVIDER_DEFAULT=0
+    let ok = unsafe { LogonUserW(user_w.as_ptr(), std::ptr::null(), pass_w.as_ptr(), 3, 0, &mut token) };
+    if ok == 0 {
+        eprintln!("RUNAS_LOGON_FAILED err={}", unsafe { GetLastError() });
+        std::process::exit(6);
+    }
+    // 授沙箱账户窗口站/桌面访问（否则子进程 DLL 初始化 0xC0000142）。
+    // 从令牌取用户 SID：GetTokenInformation(TokenUser=1)。
+    unsafe {
+        let mut len: u32 = 0;
+        GetTokenInformation(token, 1, std::ptr::null_mut(), 0, &mut len);
+        if len > 0 {
+            let mut buf: Vec<u8> = vec![0u8; len as usize];
+            if GetTokenInformation(token, 1, buf.as_mut_ptr() as *mut c_void, len, &mut len) != 0 {
+                // TOKEN_USER 首字段即 SID_AND_ATTRIBUTES.sid
+                let sid = *(buf.as_ptr() as *const Psid);
+                grant_desktop_access(sid);
+                // 大 E 断网由 provisioning 建的持久防火墙规则生效（LocalUser=沙箱 SID，Block 出站），
+                // 无需每次调用加 WFP 过滤器。授权网络的单不走本档（走 restricted）。
+            }
+        }
+    }
+    let mut cmd_w = wide(cmdline);
+    unsafe {
+        let job: Handle = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+        let mut lim: ExtendedLimit = Default::default();
+        lim.basic.limit_flags = JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_JOB_MEMORY
+            | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        lim.process_memory_limit = memory_mb * 1024 * 1024;
+        lim.job_memory_limit = memory_mb * 1024 * 1024;
+        lim.basic.active_process_limit = processes;
+        let _ = SetInformationJobObject(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            &mut lim as *mut _ as *mut c_void, std::mem::size_of::<ExtendedLimit>() as u32);
+        let mut si = StartupInfo::default();
+        si.cb = std::mem::size_of::<StartupInfo>() as u32;
+        si.dw_flags = STARTF_USESTDHANDLES;
+        let desktop = wide("winsta0\\default");
+        si.lp_desktop = desktop.as_ptr();
+        si.h_std_input = GetStdHandle(STD_INPUT_HANDLE);
+        si.h_std_output = GetStdHandle(STD_OUTPUT_HANDLE);
+        si.h_std_error = GetStdHandle(STD_ERROR_HANDLE);
+        for h in [si.h_std_input, si.h_std_output, si.h_std_error] {
+            if !h.is_null() && h != INVALID_HANDLE_VALUE {
+                SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+            }
+        }
+        // 沙箱用户环境块（TEMP/USERPROFILE 指向该用户，否则继承管理员 env 致 DLL 初始化失败）
+        let mut env_block: *mut c_void = std::ptr::null_mut();
+        let _ = CreateEnvironmentBlock(&mut env_block, token, 0);
+        let mut pi = ProcessInformation::default();
+        let started = CreateProcessAsUserW(token, std::ptr::null(), cmd_w.as_mut_ptr(),
+            std::ptr::null_mut(), std::ptr::null_mut(), 1,
+            CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            env_block, std::ptr::null(),
+            &mut si as *mut _ as *mut c_void, &mut pi);
+        if started == 0 {
+            eprintln!("RUNAS_SPAWN_FAILED err={}", GetLastError());
+            if !env_block.is_null() { DestroyEnvironmentBlock(env_block); }
+            CloseHandle(token); CloseHandle(job);
+            std::process::exit(7);
+        }
+        let _ = AssignProcessToJobObject(job, pi.process);
+        ResumeThread(pi.thread);
+        WaitForSingleObject(pi.process, 0xFFFF_FFFF);
+        let mut code: u32 = 0;
+        GetExitCodeProcess(pi.process, &mut code);
+        if !env_block.is_null() { DestroyEnvironmentBlock(env_block); }
+        CloseHandle(pi.thread); CloseHandle(pi.process); CloseHandle(job); CloseHandle(token);
         std::process::exit(code as i32);
     }
 }

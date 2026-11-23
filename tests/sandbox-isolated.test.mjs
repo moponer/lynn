@@ -1,0 +1,39 @@
+/**
+ * 大 E 隔离档实测（2026-11-23）：--runas 以专用沙箱账户跑命令，防火墙规则真断网。
+ * 需先 provisioning（scripts/provision-sandbox.ps1，管理员）。未 provisioning 则 skip。
+ * 验证：沙箱账户网络被拦（NET_BLOCKED）；命令本身能跑（exit 0）。
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.resolve(here, "..");
+const exe = path.join(repo, "dist", "sandbox-exec.exe");
+const sbxDir = path.join(repo, ".sbx");
+const provisioned = process.platform === "win32" && fs.existsSync(exe) && fs.existsSync(path.join(sbxDir, "account.bin"));
+
+function sandboxPwd() {
+  // DPAPI 解密（仅本机）——经 PowerShell ProtectedData
+  const out = execFileSync("pwsh", ["-NoProfile", "-Command",
+    "$e=[IO.File]::ReadAllBytes('" + path.join(sbxDir, "account.bin") + "');[Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect($e,$null,'LocalMachine'))"],
+    { encoding: "utf8" }).trim();
+  return out;
+}
+
+(provisioned ? test : test.skip)("大 E：沙箱账户命令能跑但网络被真断", () => {
+  const pwd = sandboxPwd();
+  const home = "C:\\Users\\LynnSandbox";
+  const script = path.join(home, "nettest.cjs");
+  const out = path.join(home, "nettest-out.txt");
+  fs.writeFileSync(script, 'const fs=require("fs");const c=new AbortController();const t=setTimeout(()=>c.abort(),8000);fetch("https://example.com",{signal:c.signal}).then(r=>{clearTimeout(t);fs.writeFileSync(process.argv[2],"NET_OK "+r.status)}).catch(e=>{clearTimeout(t);fs.writeFileSync(process.argv[2],"NET_BLOCKED "+String(e.message||e))});');
+  try { fs.unlinkSync(out); } catch {}
+  const node = process.execPath;
+  const cmd = '"' + node + '" "' + script + '" "' + out + '"';
+  execFileSync(exe, ["--runas", "LynnSandbox", pwd, "--", cmd], { encoding: "utf8", timeout: 30000 });
+  const result = fs.existsSync(out) ? fs.readFileSync(out, "utf8") : "";
+  assert.match(result, /NET_BLOCKED/, "沙箱账户网络应被防火墙规则真断: " + result);
+});
