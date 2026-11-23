@@ -252,6 +252,8 @@ export interface MemberRunInput {
    * 不可用如实降级、回调 onSandboxDegraded。不传 = 直接 execa（旧行为）。
    */
   sandbox?: ToolkitOptions["sandbox"];
+  /** 小 E：本单未授权 network 时出站限速缓解（非断网）；授权网络不置 */
+  throttleNetwork?: boolean;
   onSandboxDegraded?: (reason: string) => void;
   /**
    * 可注入的技能清单（2026-11-19 修 C1b：成员侧此前**完全不加载技能**）。
@@ -765,6 +767,7 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
     outboundAllowed: input.outboundAllowed,
     // 命令沙箱（2026-11-19 第一阶段）：jobonly 就够给内存/进程上限 + 干净强杀
     sandbox: input.sandbox,
+    throttleNetwork: input.throttleNetwork,
     onSandboxDegraded: input.onSandboxDegraded,
     // 停机要能连正在跑的命令一起杀，否则最长等满 120s 超时
     signal: () => input.signal,

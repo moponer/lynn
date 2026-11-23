@@ -236,6 +236,40 @@ const JOB_OBJECT_LIMIT_JOB_MEMORY: u32 = 0x0200;
 const JOB_OBJECT_LIMIT_ACTIVE_PROCESS: u32 = 0x0008;
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
 const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+
+/// Job Object 网络限速（JOBOBJECT_NET_RATE_CONTROL_INFORMATION，class 32，Win10 1709+）。
+/// 小 E（2026-11-23，sandbox-plan.md §6.3）：出站限速缓解——**不是断网**
+/// （loopback 不拦、DNS 小字节可渗、UDP/突发语义未测），绝不据此报 noNetwork=true。
+#[repr(C)]
+#[derive(Default)]
+struct NetRateControl {
+    control_flags: u32,
+    max_bandwidth: u64,
+}
+const JOB_OBJECT_NET_RATE_CONTROL_INFORMATION: u32 = 32;
+const JOB_OBJECT_NET_RATE_CONTROL_ENABLE: u32 = 0x1;
+const JOB_OBJECT_NET_RATE_CONTROL_MAX_BANDWIDTH: u32 = 0x2;
+
+/// 出站限速缓解（best-effort）：MaxBandwidth=1 B/s 让未授权网络的 WAN 出站事实停滞（实测 12s 超时）。
+/// 失败只告警不退出——限速是缓解不是隔离，设不上不该挡住命令本身。仅对未授权 network 的单启用。
+fn apply_net_throttle(job: Handle) {
+    unsafe {
+        let mut nrc = NetRateControl {
+            control_flags: JOB_OBJECT_NET_RATE_CONTROL_ENABLE | JOB_OBJECT_NET_RATE_CONTROL_MAX_BANDWIDTH,
+            max_bandwidth: 1,
+        };
+        if SetInformationJobObject(
+            job,
+            JOB_OBJECT_NET_RATE_CONTROL_INFORMATION,
+            &mut nrc as *mut _ as *mut c_void,
+            std::mem::size_of::<NetRateControl>() as u32,
+        ) == 0
+        {
+            eprintln!("net throttle 设置失败 err={}（命令仍跑，只是没限速）", GetLastError());
+        }
+    }
+}
+
 const CREATE_SUSPENDED: u32 = 0x0000_0004;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -401,7 +435,8 @@ fn main() {
                 }
             };
             let (mem, procs) = parse_limits(&rest[..opt_end]);
-            launch(&format!("cmd.exe /d /s /c \"{}\"", cmd), mem, procs);
+            let throttle = rest[..opt_end].iter().any(|a| a == "--throttle-net");
+            launch(&format!("cmd.exe /d /s /c \"{}\"", cmd), mem, procs, throttle);
         }
         "--probe-restricted" => probe_restricted(),
         "--appcontainer-probe" => appcontainer_probe(),
@@ -422,7 +457,8 @@ fn main() {
                 }
             };
             let (mem, procs) = parse_limits(&rest[..opt_end]);
-            launch_restricted(&format!("cmd.exe /d /s /c \"{}\"", cmd), mem, procs);
+            let throttle = rest[..opt_end].iter().any(|a| a == "--throttle-net");
+            launch_restricted(&format!("cmd.exe /d /s /c \"{}\"", cmd), mem, procs, throttle);
         }
         other => {
             eprintln!("未知参数：{other}");
@@ -538,7 +574,7 @@ fn parse_limits(opts: &[String]) -> (usize, u32) {
 }
 
 /// 在 Job Object 里启动并等待 `cmdline`；进程退出码作为本进程退出码
-fn launch(cmdline: &str, memory_mb: usize, processes: u32) -> ! {
+fn launch(cmdline: &str, memory_mb: usize, processes: u32, throttle_net: bool) -> ! {
     let mut cmd_w = wide(cmdline);
     unsafe {
         let job: Handle = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
@@ -563,6 +599,10 @@ fn launch(cmdline: &str, memory_mb: usize, processes: u32) -> ! {
         {
             eprintln!("SetInformationJobObject 失败 err={}", GetLastError());
             std::process::exit(3);
+        }
+        // 小 E：未授权网络的单出站限速缓解（非断网，见 apply_net_throttle 头注）
+        if throttle_net {
+            apply_net_throttle(job);
         }
 
         /**
@@ -627,9 +667,10 @@ fn run(args: &[String]) {
         std::process::exit(2);
     }
     let (memory_mb, processes) = parse_limits(&args[..sep]);
+    let throttle = args[..sep].iter().any(|a| a == "--throttle-net");
     // **不要**把整条命令行整体加引号——那样 Windows 会把带引号的整串当成程序名（err=2）
     let cmdline = cmd.iter().map(|a| quote_arg(a)).collect::<Vec<_>>().join(" ");
-    launch(&cmdline, memory_mb, processes);
+    launch(&cmdline, memory_mb, processes, throttle);
 }
 
 // ============================================================================
@@ -898,7 +939,7 @@ fn enable_privilege(token: Handle, name: &str) {
 }
 
 /// 用受限令牌在 Job Object 里启动 cmdline（语法与 launch 一致）
-fn launch_restricted(cmdline: &str, memory_mb: usize, processes: u32) -> ! {
+fn launch_restricted(cmdline: &str, memory_mb: usize, processes: u32, throttle_net: bool) -> ! {
     let token = match make_restricted_token() {
         Some(t) => t,
         None => {
@@ -927,6 +968,10 @@ fn launch_restricted(cmdline: &str, memory_mb: usize, processes: u32) -> ! {
             &mut lim as *mut _ as *mut c_void,
             std::mem::size_of::<ExtendedLimit>() as u32,
         );
+        // 小 E：受限档同样支持出站限速缓解（非断网）
+        if throttle_net {
+            apply_net_throttle(job);
+        }
 
         let mut si = StartupInfo::default();
         si.cb = std::mem::size_of::<StartupInfo>() as u32;

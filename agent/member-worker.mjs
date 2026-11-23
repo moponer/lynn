@@ -92,6 +92,8 @@ async function start(input) {
             env: o.env,
             dataRoot: input.dataRoot,
             signal: o.signal,
+            // 小 E：出站限速缓解（非断网），未授权网络的单
+            throttleNetwork: input.throttleNetwork,
           }),
       }
     : undefined;

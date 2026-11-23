@@ -48,7 +48,7 @@ export interface ToolkitOptions {
     /** 沙箱内执行；不可用时返回 ok:false + reason，由本层降级。env 由本层按 cmd-env 规则生成后传入 */
     run: (
       command: string,
-      opts: { cwd: string; timeoutMs: number; env: Record<string, string>; signal?: AbortSignal },
+      opts: { cwd: string; timeoutMs: number; env: Record<string, string>; signal?: AbortSignal; throttleNetwork?: boolean },
     ) => Promise<{
       ok: boolean;
       code: number | null;
@@ -62,6 +62,11 @@ export interface ToolkitOptions {
       aborted?: boolean;
     }>;
   };
+  /**
+   * 出站限速缓解（小 E，2026-11-23）：本单未授权 network 时置 true，沙箱内命令出站限到 1B/s
+   * 事实停滞（非断网，loopback 不拦）。授权网络的单不置——不误伤合法 curl/wget。见 sandbox-plan.md §6.3。
+   */
+  throttleNetwork?: boolean;
   /** 沙箱降级回调：本层因沙箱不可用而退回直接执行时通知壳（写日志，界面上要说清） */
   onSandboxDegraded?: (reason: string) => void;
   /** 审计回调：命中/放行命令都留痕（M1-11，壳写 audit.jsonl） */
@@ -462,6 +467,7 @@ export class Toolkit {
   private readonly runStartedAt: number;
   private readonly autoDeleteInWorkspace?: () => boolean;
   private readonly signalSource?: () => AbortSignal | undefined;
+  private readonly throttleNetwork: boolean;
 
   constructor(root: string, opts: ToolkitOptions = {}) {
     this.root = path.resolve(root);
@@ -469,6 +475,7 @@ export class Toolkit {
     this.commandTimeoutMs = opts.commandTimeoutMs ?? 120_000;
     this.outputCap = opts.outputCap ?? 8_000;
     this.sandbox = opts.sandbox;
+    this.throttleNetwork = opts.throttleNetwork ?? false;
     this.onSandboxDegraded = opts.onSandboxDegraded;
     this.onAudit = opts.onAudit;
     this.onBeforeWrite = opts.onBeforeWrite;
@@ -1161,6 +1168,8 @@ export class Toolkit {
           env: buildCommandEnv(process.env, { toolDirs: posixToolDirsCached() }) as Record<string, string>,
           // 「停」信号透传（2026-11-19 C3）：异步执行才能真的杀掉沙箱子进程
           signal,
+          // 小 E：未授权网络的单出站限速缓解（非断网）
+          throttleNetwork: this.throttleNetwork,
         });
         /**
          * 判定：只有**命令确实没执行过**（started=false，helper 没起来）才降级 execa 重跑。

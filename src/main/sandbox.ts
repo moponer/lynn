@@ -433,6 +433,8 @@ export async function runInSandbox(
      * 界面显示已停，命令还在跑，最长等到 timeout。改成 spawn + 这里真杀进程。
      */
     signal?: AbortSignal;
+    /** 小 E：出站限速缓解（非断网）——置位时 helper 加 --throttle-net（Job class 32，1B/s）。仅未授权网络的单 */
+    throttleNetwork?: boolean;
   } = {},
 ): Promise<{
   ok: boolean;
@@ -473,6 +475,8 @@ export async function runInSandbox(
     String(opts.memoryMb ?? v.limits.memoryMb),
     "--processes",
     String(opts.processes ?? v.limits.processes),
+    // 小 E：限速缓解标志放在 -- 之前（helper 在限制参数区解析）；非断网，见 sandbox-plan.md §6.3
+    ...(opts.throttleNetwork ? ["--throttle-net"] : []),
     "--",
     command,
   ];

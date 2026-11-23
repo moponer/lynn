@@ -70,6 +70,8 @@ export interface WorkerMemberInput {
   outboundAllowed: boolean;
   /** 命令沙箱档位快照；null = 不启用沙箱（直接 execa） */
   sandboxVerdict: { mode: string; helperPath: string | null } | null;
+  /** 小 E：未授权 network 时出站限速缓解（非断网） */
+  throttleNetwork?: boolean;
   /** 桥存在性：true 的子进程建 RPC 代理，false 的工具如实报「未装配」 */
   bridges: { office: boolean; browser: boolean; kb: boolean; apps: boolean };
 }
