@@ -23,7 +23,8 @@
  *  1. **纯函数层拼出来的文案**：`perf.ts` 的 `describePerf()` 返回
  *     `主线程：最近一分钟 N 次长任务` 这样的整句。它不是 JSX、也不在 `text:` 字段里，
  *     本 lint 抓不到。这类要**靠人**在写的时候就想起来——或者改成返回结构化数据、由组件翻译。
- *  2. **动态拼接**：`\`第 ${n} 页\`` 这种，中文片段与变量混在一起，正则很难可靠判定。
+ *  2. **动态拼接**：JSX 属性模板串（aria-label={`…中文…`}）里的中文已能抓（2026-11-23）；
+ *     纯函数返回值里的拼接、跨多行的模板串，正则仍难可靠判定。
  *  3. **非 renderer 目录**：主进程的弹窗文案（`dialog.showMessageBox`）不在扫描范围内。
  *
  * 这三条都不是"以后再说"——它们是这个 lint 的**能力边界**，写在这里是为了
@@ -114,6 +115,24 @@ export function scanFile(rel, src) {
     }
     if (attrHit) {
       issues.push({ file: rel, line: i + 1, kind: "jsx-attr", text: `${attrHit.attr}="${attrHit.text}"` });
+      continue;
+    }
+
+    // 2b) JSX 属性模板串：attr={`...中文...`}（2026-11-23 taste-skill 审查补）
+    //     旧正则的字符类排除 {}，抓不到 `${name} 的资料` 这类拼接——审查揪出 5 处。
+    //     反引号内有中文就报，不论在不在插值里（插值里的分支词"可写/只读"同样是漏）。
+    //     跨行模板仍是盲区（见头注能力边界 2）。
+    let tplHit = null;
+    for (const a of UI_ATTRS) {
+      const re = new RegExp("\\b" + a + "\\s*=\\s*\\{`([^`]*[\u4e00-\u9fa5][^`]*)`", "");
+      const m = re.exec(line);
+      if (m) {
+        tplHit = { attr: a, text: m[1].trim().slice(0, 60) };
+        break;
+      }
+    }
+    if (tplHit) {
+      issues.push({ file: rel, line: i + 1, kind: "jsx-attr-tpl", text: tplHit.attr + "={`" + tplHit.text + "`}" });
       continue;
     }
 

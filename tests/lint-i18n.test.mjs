@@ -56,6 +56,18 @@ test("UI 属性里的中文要报（placeholder / title / aria-label）", () => 
   assert.equal(c.length, 1);
 });
 
+test("UI 属性模板串里的中文要报（2026-11-23 审查补规则）", () => {
+  const a = scanFile("x.tsx", 'export const A = () => <div aria-label={`${m.name} 的资料`} />;');
+  assert.equal(a.length, 1);
+  assert.equal(a[0].kind, "jsx-attr-tpl");
+  // 插值里的分支词同样是漏（可写/只读）
+  const b = scanFile("x.tsx", 'export const A = () => <span title={`${p}（${rw ? "可写" : "只读"}）`} />;');
+  assert.equal(b.length, 1);
+  // 已走 t() 的属性不许报
+  const c = scanFile("x.tsx", 'export const A = () => <div aria-label={t("x", { name })} />;');
+  assert.deepEqual(c, []);
+});
+
 test("UI 字段里的中文要报（text / label / title / message）", () => {
   const issues = scanFile("x.ts", `const card = { kind: "system", text: "已建团队" };`);
   assert.equal(issues.length, 1);
