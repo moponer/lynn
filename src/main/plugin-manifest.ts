@@ -15,6 +15,14 @@ import { STAGE_ACTION_IDS } from "../shared/stage-bridge";
 
 export const MANIFEST_API_VERSION = 1;
 
+/**
+ * 当前内核版本 —— engines.kernel 版本闸门的比较基准（#25/F11，2026-11-23 接闸）。
+ * **与根 package.json 的 "version" 字段同步**（当前 0.0.3）：发版 bump 时两处一起改。
+ * 用常量而不是运行时读 package.json：闸门判定要纯函数可单测，且打包后读盘路径不可靠。
+ * tests/plugin-manifest.test.mjs 有同步守卫测试，漂移会红。
+ */
+export const KERNEL_VERSION = "0.0.3";
+
 export const PLUGIN_TIERS = ["L0", "L1", "L2", "U"] as const;
 export type PluginTier = (typeof PLUGIN_TIERS)[number];
 
@@ -381,26 +389,126 @@ export function normalizePluginSource(dir: string): boolean {
   }
 }
 
-/** 版本闸门：engines.kernel 语义化区间匹配（^1.2.0 / 1.4.x / 精确版本）。 */
+/** major.minor.patch 三元组（缺省段补 0） */
+type KernelTriple = [number, number, number];
+
+/** 三元组逐段数值比较：a<b → -1，a=b → 0，a>b → 1 */
+function compareKernelTriples(a: KernelTriple, b: KernelTriple): number {
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * 解析单个版本规格（如 "1.2.3" / "1.4.x" / "0.0.1-beta"）。
+ * 返回三元组 v、首个通配段下标 wild（-1 = 无通配）、显式段数 depth。
+ * 预发布/构建后缀（-xxx / +xxx）忽略——闸门只比 major.minor.patch 数值。
+ * 非法规格（空串、非数字非通配段、超过 3 段、通配后再现数字如 1.x.2）返回 null。
+ */
+function parseKernelSpec(spec: string): { v: KernelTriple; wild: number; depth: number } | null {
+  const core = spec.replace(/[-+].*$/, "");
+  if (!core) return null;
+  const parts = core.split(".");
+  if (parts.length > 3) return null;
+  const v: KernelTriple = [0, 0, 0];
+  let wild = -1;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (/^\d+$/.test(p)) {
+      if (wild >= 0) return null; // 通配段之后不许再出现数字段
+      v[i] = parseInt(p, 10);
+    } else if (p === "x" || p === "X" || p === "*") {
+      if (wild < 0) wild = i;
+    } else {
+      return null;
+    }
+  }
+  return { v, wild, depth: parts.length };
+}
+
+/** 单个「比较符 + 版本规格」条件对内核三元组的判定 */
+function satisfiesKernelComparator(k: KernelTriple, op: string, spec: string): boolean {
+  const parsed = parseKernelSpec(spec);
+  if (!parsed) return false;
+  const { v, wild, depth } = parsed;
+  if (wild === 0) return true; // "*" / "x" / "x.x.x"：任意版本
+  const cmp = compareKernelTriples(k, v);
+  switch (op) {
+    case ">=":
+      return cmp >= 0;
+    case ">":
+      return cmp > 0;
+    case "<=":
+      return cmp <= 0;
+    case "<":
+      return cmp < 0;
+    case "^":
+      // major 锁定 + 不低于下界。0.x 阶段的有意约定见 satisfiesKernelRange 头注。
+      return k[0] === v[0] && cmp >= 0;
+    case "~": {
+      if (k[0] !== v[0]) return false;
+      // minor 显式给出时锁 minor（~1.4 / ~1.4.x）；~1 / ~1.x 只锁 major
+      const minorLocked = depth >= 2 && wild !== 1;
+      if (minorLocked && k[1] !== v[1]) return false;
+      return cmp >= 0;
+    }
+    case "=":
+    case "": {
+      if (wild >= 0) {
+        // 通配区间：1.4.x → [1.4.0, 1.5.0)；1.x → [1.0.0, 2.0.0)
+        const upper: KernelTriple = wild === 1 ? [v[0] + 1, 0, 0] : [v[0], v[1] + 1, 0];
+        return cmp >= 0 && compareKernelTriples(k, upper) < 0;
+      }
+      return cmp === 0; // 裸版本 / "="：精确匹配
+    }
+    default:
+      return false;
+  }
+}
+
+/**
+ * 版本闸门（#25/F11，2026-11-23 接闸）：engines.kernel 语义化区间匹配。纯函数，无 IO。
+ *
+ * ## 支持的语法
+ *
+ *  - 比较符：`>=1.2.3` `>1.2.3` `<=1.2.3` `<1.2.3` `=1.2.3`（比较符与版本间可有空格）
+ *  - 裸版本 = **精确匹配**：`1.2.3` 只匹配 1.2.3（旧实现曾按「同 major.minor 且 patch≥」
+ *    放行，#25/F11 改为精确；要范围请显式写 >=）
+ *  - `^a.b.c`：major 相同且版本 ≥ a.b.c。**0.x 阶段的有意约定**：不锁 minor/patch
+ *    （^0.0.1 兼容整个 0.x 内核），与 npm 严格 caret（^0.0.1 = >=0.0.1 <0.0.2）不同——
+ *    模板与能力目录预置（capability-catalog PLUGIN_PRESETS）都以 ^0.0.1 表示「兼容当前
+ *    0.0.x 内核」，按 npm 口径收紧会误禁存量插件。将来内核到 1.x 再议是否收紧。
+ *  - `~a.b.c`：major.minor 相同且版本 ≥ a.b.c；`~a.b` 等价 ~a.b.0；`~a` / `~a.x` 只锁 major
+ *  - 通配段 x / X / *：`1.4.x` 匹配 1.4 任意 patch；`1.x` / `1.x.x` 匹配 1 任意 minor；
+ *    `*` / `x` 匹配任意版本
+ *  - 复合区间：空格分隔的多个条件取**交集（AND）**，如 `">=0.0.1 <2.0.0"`
+ *
+ * ## 比较规则
+ *
+ *  - 按 major.minor.patch 三元组**数值**逐段比较（parseInt；缺省段补 0：`>=1.2` 即 >=1.2.0）
+ *  - 预发布/构建后缀（-beta / +build）不参与比较
+ *  - 比较符作用于规格的下界（通配段补 0）
+ *  - **fail-closed**：空区间、非法字符、不支持的写法（`||`、连字符区间 `1.0.0 - 2.0.0`）
+ *    一律返回 false——写错区间不等于放行
+ */
 export function satisfiesKernelRange(kernelVersion: string, range: string): boolean {
-  const parse = (v: string) => v.split(".").map((x) => parseInt(x, 10) || 0);
-  const [kMajor, kMinor] = parse(kernelVersion);
-  const caret = range.startsWith("^");
-  const tilde = range.startsWith("~");
-  const spec = range.replace(/^[~^]/, "");
-  const [rMajor, rMinor] = parse(spec);
-  if (caret) {
-    return kMajor === rMajor && (kMinor > rMinor || (kMinor === rMinor && true));
+  const kParsed = parseKernelSpec(kernelVersion);
+  if (!kParsed || kParsed.wild >= 0) return false; // 内核版本必须是具体版本
+  const k = kParsed.v;
+  const trimmed = range.trim();
+  if (!trimmed) return false;
+  // 逐段切出「比较符 + 版本规格」；匹配之间只许空白，否则是非法输入（fail-closed）
+  const re = /(>=|<=|>|<|=|\^|~)?\s*([0-9xX*]+(?:\.[0-9xX*]+){0,2}(?:[-+][0-9A-Za-z.-]+)?)/g;
+  let consumed = 0;
+  let count = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(trimmed)) !== null) {
+    if (trimmed.slice(consumed, match.index).trim() !== "") return false;
+    if (!satisfiesKernelComparator(k, match[1] ?? "", match[2])) return false;
+    consumed = match.index + match[0].length;
+    count++;
   }
-  if (tilde) {
-    return kMajor === rMajor && kMinor === rMinor;
-  }
-  if (spec.endsWith(".x")) {
-    const [a, b] = parse(spec.replace(".x", ".0"));
-    return kMajor === a && kMinor === b;
-  }
-  const [vMajor, vMinor, vPatch] = parse(kernelVersion);
-  const [, , rP = 0] = parse(spec);
-  return vMajor === rMajor && vMinor === rMinor && vPatch >= rP;
+  return count > 0 && trimmed.slice(consumed).trim() === "";
 }
 

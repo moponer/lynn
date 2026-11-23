@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
 import {
   checkManifest,
   loadManifestOrThrow,
   satisfiesKernelRange,
   MANIFEST_API_VERSION,
+  KERNEL_VERSION,
 } from "../dist/main/plugin-manifest.js";
 
 const valid = (over = {}) => ({
@@ -130,5 +132,110 @@ test("版本闸门：^ / ~ / .x / 精确", () => {
   assert.equal(satisfiesKernelRange("1.4.2", "1.4.x"), true);
   assert.equal(satisfiesKernelRange("1.5.0", "1.4.x"), false);
   assert.equal(satisfiesKernelRange("1.4.0", "1.4.0"), true);
-  assert.equal(satisfiesKernelRange("1.4.1", "1.4.0"), true);
+  // #25/F11：裸版本改为**精确匹配**（旧实现按「同 major.minor 且 patch≥」放行 1.4.1）
+  assert.equal(satisfiesKernelRange("1.4.1", "1.4.0"), false);
+  assert.equal(satisfiesKernelRange("1.3.9", "1.4.0"), false);
+});
+
+// ---------- #25/F11：完整语义化区间（比较符 / 复合 / 通配 / fail-closed） ----------
+
+test("版本闸门：>= / > / <= / < / = 比较区间（含边界相等，数值比较非字典序）", () => {
+  // >=：边界相等必须满足（模板 ">=0.0.1" 在 0.0.1 内核上也要过）
+  assert.equal(satisfiesKernelRange("0.0.3", ">=0.0.1"), true);
+  assert.equal(satisfiesKernelRange("0.0.1", ">=0.0.1"), true);
+  assert.equal(satisfiesKernelRange("0.0.0", ">=0.0.1"), false);
+  assert.equal(satisfiesKernelRange("1.0.0", ">=0.0.1"), true);
+  // >：边界相等不满足
+  assert.equal(satisfiesKernelRange("1.2.3", ">1.2.3"), false);
+  assert.equal(satisfiesKernelRange("1.2.4", ">1.2.3"), true);
+  assert.equal(satisfiesKernelRange("2.0.0", ">1.9.9"), true);
+  // <=：边界相等满足
+  assert.equal(satisfiesKernelRange("1.2.3", "<=1.2.3"), true);
+  assert.equal(satisfiesKernelRange("1.2.4", "<=1.2.3"), false);
+  assert.equal(satisfiesKernelRange("0.9.9", "<=1.0.0"), true);
+  // <：边界相等不满足
+  assert.equal(satisfiesKernelRange("1.2.3", "<1.2.3"), false);
+  assert.equal(satisfiesKernelRange("1.2.2", "<1.2.3"), true);
+  // =：精确
+  assert.equal(satisfiesKernelRange("1.2.3", "=1.2.3"), true);
+  assert.equal(satisfiesKernelRange("1.2.4", "=1.2.3"), false);
+  // 数值比较：10 > 9（字典序会判反）
+  assert.equal(satisfiesKernelRange("0.10.0", ">=0.9.0"), true);
+  assert.equal(satisfiesKernelRange("10.0.0", ">9.9.9"), true);
+  assert.equal(satisfiesKernelRange("1.2.10", "<1.2.9"), false);
+  // 缺省段补 0：>=1.2 即 >=1.2.0；裸 1.2 即精确 1.2.0
+  assert.equal(satisfiesKernelRange("1.2.0", ">=1.2"), true);
+  assert.equal(satisfiesKernelRange("1.0.0", ">=1"), true);
+  assert.equal(satisfiesKernelRange("1.2.0", "1.2"), true);
+  assert.equal(satisfiesKernelRange("1.2.3", "1.2"), false);
+  // 比较符与版本之间允许空格
+  assert.equal(satisfiesKernelRange("0.0.3", ">= 0.0.1"), true);
+});
+
+test("版本闸门：复合区间（空格分隔取交集 AND）", () => {
+  assert.equal(satisfiesKernelRange("0.0.3", ">=0.0.1 <2.0.0"), true);
+  assert.equal(satisfiesKernelRange("0.0.1", ">=0.0.1 <2.0.0"), true); // 下边界相等
+  assert.equal(satisfiesKernelRange("2.0.0", ">=0.0.1 <2.0.0"), false); // 上边界相等不满足
+  assert.equal(satisfiesKernelRange("0.0.0", ">=0.0.1 <2.0.0"), false);
+  assert.equal(satisfiesKernelRange("1.5.0", ">=1.0.0 <=1.5.0"), true); // 双闭边界
+  assert.equal(satisfiesKernelRange("1.5.1", ">=1.0.0 <=1.5.0"), false);
+  assert.equal(satisfiesKernelRange("0.0.3", ">= 0.0.1 < 2.0.0"), true);
+  // 三段复合
+  assert.equal(satisfiesKernelRange("1.4.2", ">=1.0.0 <2.0.0 !=1.4.2"), false); // 非法比较符 → fail-closed
+  assert.equal(satisfiesKernelRange("1.4.2", ">=1.0.0 <2.0.0 >1.4.0"), true);
+});
+
+test("版本闸门：通配 x / X / *（1.4.x / 1.x / 全通配）", () => {
+  assert.equal(satisfiesKernelRange("1.4.2", "1.4.x"), true);
+  assert.equal(satisfiesKernelRange("1.4.2", "1.4.X"), true);
+  assert.equal(satisfiesKernelRange("1.4.2", "1.4.*"), true);
+  assert.equal(satisfiesKernelRange("1.5.0", "1.4.x"), false);
+  assert.equal(satisfiesKernelRange("1.9.9", "1.x"), true);
+  assert.equal(satisfiesKernelRange("1.9.9", "1.x.x"), true);
+  assert.equal(satisfiesKernelRange("2.0.0", "1.x"), false);
+  assert.equal(satisfiesKernelRange("0.0.3", "*"), true);
+  assert.equal(satisfiesKernelRange("0.0.3", "x"), true);
+  assert.equal(satisfiesKernelRange("1.4.2", "=1.x"), true);
+  assert.equal(satisfiesKernelRange("0.0.3", "=1.x"), false);
+});
+
+test("版本闸门：^ 的 0.x 项目约定与 ~ 的锁 minor 规则", () => {
+  // 项目约定（见 satisfiesKernelRange 头注）：^ 锁 major + 不低于下界，0.x 不锁 minor/patch。
+  // 模板/能力目录预置用 ^0.0.1 表示「兼容当前 0.0.x 内核」，0.0.3 必须过。
+  assert.equal(satisfiesKernelRange("0.0.3", "^0.0.1"), true);
+  assert.equal(satisfiesKernelRange("0.5.0", "^0.0.1"), true);
+  assert.equal(satisfiesKernelRange("0.0.0", "^0.0.1"), false); // 低于下界不行
+  assert.equal(satisfiesKernelRange("1.0.0", "^0.0.1"), false); // 跨 major 不行
+  assert.equal(satisfiesKernelRange("1.2.0", "^1.2"), true);
+  assert.equal(satisfiesKernelRange("1.1.9", "^1.2.0"), false);
+  // ~：锁 major.minor + 不低于下界
+  assert.equal(satisfiesKernelRange("0.0.3", "~0.0.1"), true);
+  assert.equal(satisfiesKernelRange("0.1.0", "~0.0.1"), false);
+  assert.equal(satisfiesKernelRange("1.4.9", "~1.4"), true);
+  assert.equal(satisfiesKernelRange("1.5.0", "~1.4"), false);
+  assert.equal(satisfiesKernelRange("1.4.0", "~1.4.9"), false); // 低于下界不行
+  assert.equal(satisfiesKernelRange("1.9.9", "~1"), true); // ~1 只锁 major
+  assert.equal(satisfiesKernelRange("2.0.0", "~1"), false);
+  assert.equal(satisfiesKernelRange("1.4.7", "~1.4.x"), true);
+});
+
+test("版本闸门：非法区间 fail-closed（写错区间不等于放行）", () => {
+  for (const bad of ["", "   ", "abc", ">=abc", "1.2.3.4", "1.x.2", ">=1.0.0 || <0.5.0", "1.0.0 - 2.0.0", ">=1.0.0 <", ">>1.0.0", "~>1.2.3", "v1.2.3"]) {
+    assert.equal(satisfiesKernelRange("0.0.3", bad), false, `区间 "${bad}" 应 fail-closed`);
+  }
+  // 内核版本本身非法 / 带通配 → false
+  assert.equal(satisfiesKernelRange("abc", ">=0.0.1"), false);
+  assert.equal(satisfiesKernelRange("1.x.0", "*"), false);
+  // 预发布/构建后缀忽略（只比数值）
+  assert.equal(satisfiesKernelRange("0.0.3", ">=0.0.1-beta"), true);
+  assert.equal(satisfiesKernelRange("0.0.3+build.5", ">=0.0.1"), true);
+});
+
+test("KERNEL_VERSION 与 package.json 同步；模板区间 >=0.0.1 在当前内核下必须满足", () => {
+  // 同步守卫：发版 bump package.json 而忘了改 KERNEL_VERSION（或反之）这里会红
+  const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf-8"));
+  assert.equal(KERNEL_VERSION, pkg.version, "KERNEL_VERSION 必须与 package.json version 同步");
+  // 关键安全（#25/F11）：七个模板的 engines.kernel 都是 ">=0.0.1"，接闸后绝不能误禁
+  assert.equal(satisfiesKernelRange(KERNEL_VERSION, ">=0.0.1"), true);
+  assert.equal(satisfiesKernelRange(KERNEL_VERSION, "^0.0.1"), true); // 能力目录预置同款
 });

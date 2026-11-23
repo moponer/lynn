@@ -21,12 +21,16 @@
  * 归一只改 staging 副本——用户给的源目录（workDir===source）绝不动。
  * **L0 档豁免（lead 裁定）**：纯声明式无代码，内置全景台视图依赖 L0+official+stage.console，
  * helper 对 tier==="L0" 跳过（见 plugin-manifest.normalizePluginSource 头注）。
+ *
+ * #25/F11（2026-11-23）版本闸：readPackage 在 checkManifest 通过后校验
+ * satisfiesKernelRange(KERNEL_VERSION, engines.kernel)，不满足 → stage=manifest 拒装。
+ * 装的时候就拒，别等扫描——与 PluginHost.scan 同一口径（KERNEL_VERSION 见 plugin-manifest）。
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as zlib from "node:zlib";
-import { checkManifest, normalizePluginSource, type PluginManifest } from "./plugin-manifest";
+import { checkManifest, normalizePluginSource, satisfiesKernelRange, KERNEL_VERSION, type PluginManifest } from "./plugin-manifest";
 import { insideBase } from "./path-guard";
 import { updatePluginFromDir } from "./plugin-versions";
 
@@ -185,6 +189,20 @@ export function readPackage(dir: string): { pkg: PluginPackage | null; issues: I
     };
   }
   const manifest = raw as PluginManifest;
+
+  // 版本闸（#25/F11）：engines.kernel 不满足当前内核 → 拒绝安装（stage=manifest，
+  // importPluginPackage 见 manifest 问题即中止，plugins/ 不落垃圾）。与 scan 同一口径。
+  if (!satisfiesKernelRange(KERNEL_VERSION, manifest.engines.kernel)) {
+    return {
+      pkg: null,
+      issues: [
+        {
+          stage: "manifest",
+          message: `engines.kernel：插件 ${manifest.id} 要求内核 ${manifest.engines.kernel}，当前内核 ${KERNEL_VERSION}，版本闸不满足（拒绝安装）`,
+        },
+      ],
+    };
+  }
 
   // 入口文件必须真的在（L1 声明了 entry 却没有文件 = 装上就报错）
   let entryOk = true;

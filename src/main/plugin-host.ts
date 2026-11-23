@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { checkManifest, normalizePluginSource, type PluginManifest } from "./plugin-manifest";
+import { checkManifest, normalizePluginSource, satisfiesKernelRange, KERNEL_VERSION, type PluginManifest } from "./plugin-manifest";
 import { probeMcpServer } from "./plugin-probe";
 import { PluginSetStore } from "./plugin-set";
 import { checkThemeTokens } from "../shared/skin";
@@ -19,6 +19,11 @@ import type { L1Host } from "./plugin-l1";
  * **L0 档豁免（lead 裁定）**：纯声明式无代码，内置全景台视图依赖 L0+official+stage.console，
  * 归一 helper 对 tier==="L0" 跳过（边界与原因见 plugin-manifest.normalizePluginSource 头注）。
  * **将来引入签名/白名单分发时，在下面的 official 信任钩子处接真正的信任判定。**
+ *
+ * #25/F11（2026-11-23）版本闸接闸：scan 在 checkManifest 通过后校验
+ * satisfiesKernelRange(KERNEL_VERSION, engines.kernel)，不满足 → 报错并拒载。
+ * 此前解析器不认 ">=0.0.1" 这类比较区间（模板用的正是它），闸门一直没接。
+ * 安装时同款校验在 plugin-package.readPackage（装的时候就拒，别等扫描）。
  */
 
 export interface ThemeFile {
@@ -226,6 +231,12 @@ export class PluginHost {
         continue;
       }
       const m = raw as PluginManifest;
+      // 版本闸（#25/F11）：engines.kernel 不满足当前内核 → 拒载。
+      // 报错写明插件 id + 要求的区间 + 当前内核版本，用户能直接看懂为什么被禁。
+      if (!satisfiesKernelRange(KERNEL_VERSION, m.engines.kernel)) {
+        errors.push(`${entry.name}: 版本闸不满足 — 插件 ${m.id} 要求内核 ${m.engines.kernel}，当前内核 ${KERNEL_VERSION}（未加载）`);
+        continue;
+      }
       /**
        * P0-#3 信任钩子：L1/L2/U 的 official 信任不再来自 manifest 自报——上面的归一已把
        * 落盘 source 改写为 local；即使归一写盘失败（只读目录等）也按第三方处理（fail-closed）。
