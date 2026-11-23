@@ -536,6 +536,14 @@ fn main() {
             let throttle = rest[..opt_end].iter().any(|a| a == "--throttle-net");
             launch_restricted(&format!("cmd.exe /d /s /c \"{}\"", cmd), mem, procs, throttle);
         }
+        // 大 E 堵漏：--deny-write <sid> <target>（给沙箱 SID 在目标加 deny 写 ACE，provisioning 用）
+        "--deny-write" => {
+            let sid = args.get(1).cloned().unwrap_or_default();
+            let target = args.get(2).cloned().unwrap_or_default();
+            if sid.is_empty() || target.is_empty() { eprintln!("--deny-write 需要 <sid> <target>"); std::process::exit(2); }
+            if deny_write_ace(&sid, &target) { println!("deny write ACE added: {}", target); }
+            else { eprintln!("deny_write_ace failed"); std::process::exit(9); }
+        }
         // 大 E production：--isolated-shell --data-root <dir> [--memory-mb N] [--processes N] -- <命令原文>
         // 密码由 helper 内部 DPAPI 解密（.sbx/account.bin），不走 argv（安全）。
         "--isolated-shell" => {
@@ -1210,6 +1218,39 @@ const WRITE_SID_STR: &str = "S-1-5-21-1952802671-1952802671-1952802671-1001";
 const SE_FILE_OBJECT: u32 = 1;
 const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
 const SUB_CONTAINERS_AND_OBJECTS_INHERIT: u32 = 0x03;
+const DENY_ACCESS: u32 = 3;
+
+/// 给指定 SID 在目标目录加 deny 写 ACE（不递归传播现有子项，新文件继承）。
+/// 大 E 堵 admin profile 漏：沙箱账户 SID 是 WRITE_RESTRICTED 的 restricting SID，deny ACE 生效。
+fn deny_write_ace(sid_str: &str, target: &str) -> bool {
+    let sid_w = wide(sid_str);
+    let mut sid: Psid = std::ptr::null_mut();
+    if unsafe { ConvertStringSidToSidW(sid_w.as_ptr(), &mut sid) } == 0 { return false; }
+    let t_w = wide(target);
+    unsafe {
+        let mut old_dacl: *mut c_void = std::ptr::null_mut();
+        if GetNamedSecurityInfoW(t_w.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(), std::ptr::null_mut(), &mut old_dacl,
+            std::ptr::null_mut(), std::ptr::null_mut()) != 0 { return false; }
+        let ea = ExplicitAccessW {
+            access_permissions: FILE_GENERIC_WRITE,
+            access_mode: DENY_ACCESS,
+            // 非继承：只设容器本身（瞬间，不向海量子项传播）。拒容器根的写/建文件（FILE_ADD_FILE）。
+            inheritance: 0,
+            trustee: TrusteeW {
+                multiple_trustee: std::ptr::null_mut(),
+                multiple_trustee_operation: 0,
+                trustee_form: TRUSTEE_IS_SID,
+                trustee_type: 1,
+                trustee_value: sid,
+            },
+        };
+        let mut new_dacl: *mut c_void = std::ptr::null_mut();
+        if SetEntriesInAclW(1, &ea, old_dacl, &mut new_dacl) != 0 || new_dacl.is_null() { return false; }
+        SetNamedSecurityInfoW(t_w.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(), std::ptr::null_mut(), new_dacl, std::ptr::null_mut()) == 0
+    }
+}
 
 /// 给工作区授合成写 SID 的写 ACE（合并进现有 DACL，幂等）。需调用方对工作区有 WRITE_DAC（所有者隐含）。
 /// 注：WRITE_RESTRICTED 仅工作区写对 node 实测受阻（初始化需写桌面/系统对象），暂留作后续专攻基础。
