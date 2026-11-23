@@ -2,7 +2,6 @@ import { useRef, useState } from "react";
 import { useT } from "../i18n";
 import {
   AVATAR_STATES,
-  AVATAR_STATE_LABEL,
   type AvatarState,
   type AvatarView,
   clampYaw,
@@ -28,7 +27,18 @@ import { POSE_IMG, WALK_ANIM, BLINK_ANIM, type PoseName } from "./pet-assets";
  * 拖动只改变 yaw → 在 正/侧/背 阈值间离散切换；webp 动画仅正面视图播放。
  */
 
-const VIEW_LABEL: Record<AvatarView, string> = { front: "正", side: "侧", back: "背" };
+/* 视图/状态标签走 i18n（2026-11-23 taste-skill 审查 F4：原为中文字面量常量，
+   英文界面漏中文；lint-i18n 抓不到常量引用，靠这张键表 + t() 收口）。 */
+const VIEW_LABEL_KEY = { front: "avatar.viewFront", side: "avatar.viewSide", back: "avatar.viewBack" } as const;
+const STATE_LABEL_KEY = {
+  idle: "avatar.stateIdle",
+  thinking: "avatar.stateThinking",
+  running: "avatar.stateRunning",
+  success: "avatar.stateSuccess",
+  failed: "avatar.stateFailed",
+  waiting_confirm: "avatar.stateWaiting",
+  standby: "avatar.stateStandby",
+} as const;
 
 /** 运行态 → 主姿态（静止帧） */
 const POSE_BY_STATE: Record<AvatarState, PoseName> = {
@@ -108,7 +118,7 @@ export function AvatarStage({
           <img
             className={cls}
             src={animUrl}
-            alt={t("avatar.alt", { state: AVATAR_STATE_LABEL[state] })}
+            alt={t("avatar.alt", { state: t(STATE_LABEL_KEY[state]) })}
             draggable={false}
           />
         ) : (
@@ -118,7 +128,7 @@ export function AvatarStage({
             data-view={view}
             data-state={state}
             src={poseImg}
-            alt={t("avatar.altView", { state: AVATAR_STATE_LABEL[state], view })}
+            alt={t("avatar.altView", { state: t(STATE_LABEL_KEY[state]), view: t(VIEW_LABEL_KEY[view]) })}
             draggable={false}
           />
         )}
@@ -135,9 +145,9 @@ export function AvatarStage({
                   e.stopPropagation();
                   setYaw(yawForView(v));
                 }}
-                title={t("avatar.viewLabel", { view: VIEW_LABEL[v] })}
+                title={t("avatar.viewLabel", { view: t(VIEW_LABEL_KEY[v]) })}
               >
-                {VIEW_LABEL[v]}
+                {t(VIEW_LABEL_KEY[v])}
               </button>
             ))}
             <span className="av-yaw mono">{Math.round(yaw)}°</span>
@@ -149,7 +159,7 @@ export function AvatarStage({
         <div className="av-states">
           {AVATAR_STATES.map((s) => (
             <button key={s} className={`av-sbtn${state === s ? " on" : ""}`} onClick={() => onState(s)}>
-              {AVATAR_STATE_LABEL[s]}
+              {t(STATE_LABEL_KEY[s])}
             </button>
           ))}
         </div>

@@ -306,9 +306,9 @@ export function Roster({
           <p className="roster-note roster-note-quiet">{t("roster.noSessionHint")}</p>
         )}
         {rosterNote && (
-          <p className="roster-note" onClick={() => setRosterNote(null)}>
+          <button type="button" className="roster-note" onClick={() => setRosterNote(null)}>
             {rosterNote}
-          </p>
+          </button>
         )}
 
         {/* 印章排在最前：它是"该你拍板"的唯一落点，不能藏在成员卡下面要滚动才看见。
@@ -392,11 +392,11 @@ export function Roster({
         {(() => {
           const chips = (
             [
-              ["all", "全部", statusCounts.all],
-              ["running", "在跑", statusCounts.running],
-              ["review", "待审", statusCounts.review],
-              ["stuck", "卡住", statusCounts.stuck],
-              ["idle", "空闲", statusCounts.idle],
+              ["all", "roster.filterAll", statusCounts.all],
+              ["running", "roster.filterRunning", statusCounts.running],
+              ["review", "roster.filterReview", statusCounts.review],
+              ["stuck", "roster.filterStuck", statusCounts.stuck],
+              ["idle", "roster.filterIdle", statusCounts.idle],
             ] as const
           ).filter(([k, , n]) => k === "all" || n > 0);
           // 只剩一个状态档（全在跑 / 全空闲）时，筛它等于没筛 → 整行不画
@@ -411,9 +411,9 @@ export function Roster({
                   aria-selected={rosterFilter === k}
                   className={`rf-chip${rosterFilter === k ? " on" : ""}`}
                   onClick={() => setRosterFilter(k)}
-                  title={`${label} ${n} 人`}
+                  title={t("roster.filterCount", { label: t(label), n })}
                 >
-                  {label}
+                  {t(label)}
                   <span className="n">{n}</span>
                 </button>
               ))}
@@ -685,7 +685,7 @@ export function MemberDetail({ data, onClose }: { data: MemberDetailState; onClo
 
   return createPortal(
     <div className="mdetail-overlay" onClick={onClose} role="presentation">
-      <div className="mdetail-card" role="dialog" aria-label={`${m.name} 的资料`} onClick={(e) => e.stopPropagation()}>
+      <div className="mdetail-card" role="dialog" aria-label={t("roster.profileOf", { name: m.name })} onClick={(e) => e.stopPropagation()}>
         <header className="mdetail-hd">
           <MemberAvatar name={m.name} avatarId={m.avatarId} size={40} />
           <div className="mdetail-id">

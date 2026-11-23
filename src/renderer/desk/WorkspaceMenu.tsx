@@ -116,7 +116,7 @@ export function WorkspaceMenu({
       {extras.length === 0 && <div className="wsmenu-empty">{t("top.noReadRoots")}</div>}
       {extras.map((x2) => (
         <div className="wsmenu-row" key={x2.path}>
-          <span className="nm" title={`${x2.path}（${x2.mode === "rw" ? "可写" : "只读"}）`}>
+          <span className="nm" title={t("top.rootModeTitle", { path: x2.path, mode: x2.mode === "rw" ? t("top.writable") : t("top.readOnly") })}>
             {x2.label ?? shortName(x2.path)}
             {x2.mode === "rw" && <b className="rw">{t("top.writable")}</b>}
           </span>

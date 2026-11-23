@@ -314,6 +314,10 @@ const ratio = (a, b) => {
   const BUTTON_CLASSES = [
     "btn", "sf-btn", "ghost-btn", "icon-btn", "ask-btn", "perm-btn",
     "capture-trigger", "card-raised", "switch",
+    // 2026-11-23 taste-skill 审查 F3：白名单外的自定义按钮类曾绕过四态检查
+    // （av-vbtn/av-sbtn 双缺，roster-note 原是 <p onClick>）。补齐后纳入 CI。
+    "av-vbtn", "av-sbtn", "roster-note", "plug-tab", "plug-pill", "plug-file",
+    "usage-meter-btn", "thread-row", "tgroup-toggle", "gnotice-toggle",
   ];
   for (const cls of BUTTON_CLASSES) {
     // 允许 .cls:hover，也允许变体形式 .cls.primary:hover / .cls.ghost:hover

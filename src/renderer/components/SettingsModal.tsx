@@ -1627,14 +1627,14 @@ export function SettingsModal({
                       <MemberIdentity teamId={tm.id} name={m.name} avatarId={m.avatarId} onClose={() => setInspectKey(null)} />
                     )}
                     {avatarPick === avKey && (
-                      <div className="team-av-pick" role="group" aria-label={`${m.name} 的头像`}>
+                      <div className="team-av-pick" role="group" aria-label={t("team.avOf", { name: m.name })}>
                         {/* 12 个槽位各是一款画风（2026-11-13）：选的是"哪张脸"，不是底色 */}
                         {AVATARS.map((a) => (
                           <button
                             type="button"
                             key={a.id}
                             className={`team-av-opt${a.id === currentAvatar ? " on" : ""}`}
-                            title={`${a.label}（${a.style} 画风）`}
+                            title={t("team.avStyleTitle", { label: a.label, style: a.style })}
                             disabled={teamBusy}
                             onClick={() => void chooseAvatar(tm.id, m.name, a.id)}
                           >
@@ -3012,7 +3012,7 @@ export function SettingsModal({
       <div className="sf-card wide" ref={cardRef} role="dialog" aria-modal="true" aria-label={t("settings.title")}>
         <header className="sf-head">
           <div>
-            <b>{t("settings.title")}</b>
+            <h2 className="sf-title">{t("settings.title")}</h2>
             <span className="sf-subtitle">{t("settings.subtitle")}</span>
           </div>
           <button type="button" className="sf-x" onClick={onClose} title={t("settings.close")}>

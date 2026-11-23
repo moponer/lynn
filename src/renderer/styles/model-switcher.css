@@ -1,0 +1,48 @@
+/* 顶栏「模型切换」按钮专属样式（2026-11-22）
+ *
+ * 为什么单独一张表：模型切换芯片的规则原本散在 dispatch.css 的顶栏段落里，
+ * 那一段还压着别的顶栏样式，动它容易连带改坏别的东西；单独一张表只管这个按钮。
+ *
+ * 本次只做两件事：
+ *   1) 按钮改宽一倍：宽度从「随内容自适应」改成固定值，
+ *      固定值 = 改前满名时的渲染宽度 × 2（推导见下）。
+ *   2) 超长模型名在按钮内以省略号截断：单行、不换行、不撑破按钮，
+ *      也不把图标 / 厂商徽标 / 标签挤出按钮。
+ *
+ * 宽度推导（改前 → 改后）：
+ *   改前 .model-chip 没有 width / min-width，宽度由内容撑开；
+ *   满名时（模型名列撑到 .model-chip-name { max-width: 12ch }）：
+ *     名称列 12ch（--fs-meta 12px 字号下 1ch ≈ 6px → ≈72px）
+ *   + 图标 .ic.sm 16px
+ *   + gap var(--sp-4) = 6px
+ *   + 左右内边距 var(--sp-5) = 8px × 2 = 16px
+ *   = 110px
+ *   改后固定 220px = 110px × 2。
+ */
+
+/* 按钮本体：固定宽度（改宽一倍）。min-width 防止被顶栏 flex 压扁，
+   max-width 同值防止内容把按钮撑回去 —— 渲染宽度恒为 220px。 */
+.model-switch .model-chip {
+  width: 220px;
+  min-width: 220px;
+  max-width: 220px;
+}
+
+/* 模型名列：吃掉按钮剩余宽度（flex: 1 1 auto + min-width: 0 允许收缩），
+   超出可用宽度即省略号截断；不再用 12ch 卡死，改由按钮宽度决定可用空间。 */
+.model-switch .model-chip-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 按钮内的其它元素：图标 / 厂商徽标 / 标签一律不缩不挤，
+   位置不动、不会被省略号顶掉。 */
+.model-switch .model-chip .ic,
+.model-switch .model-chip .vendor-badge,
+.model-switch .model-chip .model-chip-tag {
+  flex: none;
+}

@@ -4,6 +4,7 @@ import { Icon } from "../components/Icon";
 import { VendorBadge } from "../components/VendorBadge";
 import { Menu } from "../components/Menu";
 import type { ModelEntryView } from "../../shared/contract";
+import "../styles/model-switcher.css";
 
 /**
  * 顶栏模型切换器（2026-11-19）：让用户**看得见当前用的什么模型**，并就地切换。

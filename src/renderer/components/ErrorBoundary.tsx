@@ -41,14 +41,14 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: E
   render() {
     if (!this.state.error) return this.props.children;
     return (
-      <div style={{ padding: 32, fontFamily: "var(--f-mono, monospace)", color: "var(--ink, #e6ebee)", lineHeight: 1.7 }}>
-        <h1 style={{ fontSize: "var(--fs-brand)", marginBottom: 8 }}>{crashText("err.crashTitle")}</h1>
-        <p style={{ color: "var(--ink-2, #9aa7b4)", marginBottom: 16 }}>{crashText("err.crashBody")}</p>
+      <div style={{ padding: "var(--sp-12, 32px)", fontFamily: "var(--f-mono, monospace)", color: "var(--ink, #e6ebee)", lineHeight: "var(--lh-relaxed, 1.7)" }}>
+        <h1 style={{ fontSize: "var(--fs-brand)", marginBottom: "var(--sp-5, 8px)" }}>{crashText("err.crashTitle")}</h1>
+        <p style={{ color: "var(--ink-2, #9aa7b4)", marginBottom: "var(--sp-9, 16px)" }}>{crashText("err.crashBody")}</p>
         <pre
           style={{
-            padding: 16,
+            padding: "var(--sp-9, 16px)",
             background: "var(--sheet, #151d22)",
-            borderRadius: 8,
+            borderRadius: "var(--r-l, 8px)",
             whiteSpace: "pre-wrap",
             wordBreak: "break-word",
             fontSize: "var(--fs-meta)",
@@ -59,7 +59,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: E
           {this.state.error.message}
           {this.state.info ? `\n${this.state.info}` : ""}
         </pre>
-        <button type="button" className="ghost-btn" style={{ marginTop: 16 }} onClick={() => window.location.reload()}>
+        <button type="button" className="ghost-btn" style={{ marginTop: "var(--sp-9, 16px)" }} onClick={() => window.location.reload()}>
           {crashText("err.reload")}
         </button>
       </div>

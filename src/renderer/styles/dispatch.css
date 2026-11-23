@@ -1671,7 +1671,7 @@ html[data-mode="dark"] .sf-overlay { background: rgba(0, 0, 0, .58); }
   background:
     radial-gradient(120% 90% at 50% 10%, var(--blue-wash), transparent 60%),
     var(--desk);
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .45);
+  box-shadow: var(--sh-stage);
   display: grid;
   place-items: center;
   cursor: grab;
@@ -1742,14 +1742,14 @@ html[data-mode="dark"] .sf-overlay { background: rgba(0, 0, 0, .58); }
 @keyframes av-ring { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-14deg); } 75% { transform: rotate(14deg); } }
 
 .av-bubble {
-  position: absolute; top: 12px; left: 12px; right: 12px;
+  position: absolute; top: var(--sp-7); left: var(--sp-7); right: var(--sp-7);
   padding: var(--sp-5) var(--sp-6); border-radius: var(--r-l);
-  background: rgba(27, 37, 48, .92);
-  color: var(--ink-2); font-size: var(--fs-meta); font-style: normal; line-height: 1.55;
+  background: var(--bubble-peer);
+  color: var(--bubble-peer-ink); font-size: var(--fs-meta); font-style: normal; line-height: var(--lh-snug);
   box-shadow: 0 6px 18px -12px #000;
 }
 .av-views {
-  position: absolute; bottom: 8px; left: 8px; right: 8px;
+  position: absolute; bottom: var(--sp-5); left: var(--sp-5); right: var(--sp-5);
   display: flex; align-items: center; gap: var(--sp-3);
 }
 .av-vbtn, .av-sbtn {
@@ -1842,7 +1842,8 @@ html[data-pet="1"] body { -webkit-app-region: drag; user-select: none; }
   background: var(--desk-2);
   box-shadow: 0 1px 0 var(--rule);
 }
-.sf-head b { font-family: var(--f-cjk); font-size: var(--fs-body-lg); font-weight: var(--fw-bold); letter-spacing: 0; color: var(--ink); }
+/* 模态标题是真 h2（2026-11-23 审查 W4：原为 <b>，pane 的 h3 跳级）；margin:0 抹平 UA 默认 */
+.sf-head .sf-title { margin: 0; font-family: var(--f-cjk); font-size: var(--fs-body-lg); font-weight: var(--fw-bold); letter-spacing: 0; color: var(--ink); }
 .sf-head .sf-subtitle { display: inline; margin-left: var(--sp-5); }
 /* 弹窗标题下的副标题。
    2026-11-18 改名：这个类此前与下面的"表单分组"共用 .sf-sub 一个名字，
@@ -3738,9 +3739,14 @@ html[data-mode="light"] { color-scheme: light; }
 }
 .mdetail-empty { font-size: var(--fs-meta); color: var(--ink-3); margin: 0; }
 .roster-note {
+  display: block; width: 100%; border: 0; font: inherit; text-align: left;
   font-size: var(--fs-meta); color: var(--blue-text); background: var(--blue-wash);
   border-radius: var(--r-s); padding: var(--sp-3) var(--sp-5); margin: 0 0 var(--sp-5); cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out);
 }
+/* 可点通知是真按钮（2026-11-23 审查 F2：原为 <p onClick>，键盘不可达）；
+   静默变体 .roster-note-quiet 仍是 <p>，不给 hover。 */
+button.roster-note:hover { background: var(--blue-line); }
 /* 空场提示：只是说明，不是可点的通知 */
 .roster-note-quiet { color: var(--ink-4); background: none; cursor: default; line-height: 1.6; }
 /* 群公告（全局段：整体 / 分工 / 接缝） */
@@ -4630,4 +4636,26 @@ html[data-mode="light"] { color-scheme: light; }
   padding: var(--sp-4) var(--sp-8);
   color: var(--brass-text); font-size: var(--fs-meta);
   box-shadow: inset 0 1px 0 var(--edge);
+}
+
+/* ============================================================
+   交互态整补（2026-11-23，design-taste-frontend 审查 F3 + 焦点环缺口）
+   ------------------------------------------------------------
+   这些类此前只有 :hover 或只有 .on 选中态，键盘 Tab 上去看不见环
+   （WCAG 2.4.7）。统一用与任务台同一个环：1.5px 实色 + 1px 偏移。
+   口径照 console.css 2026-11-18 的整补（见其键盘焦点节头注）。
+   av-vbtn / av-sbtn 连 hover 也缺，一并补；tgroup-toggle /
+   gnotice-toggle 同理。缺 hover 的类已同步进 check-design.mjs 白名单。
+   ============================================================ */
+.av-vbtn:hover, .av-sbtn:hover { background: var(--hover-bg-2); color: var(--ink); }
+.tgroup-toggle:hover { color: var(--ink); }
+.gnotice-toggle:hover { color: var(--blue-hover); text-decoration: underline; text-underline-offset: 3px; }
+.av-vbtn:focus-visible, .av-sbtn:focus-visible,
+.plug-tab:focus-visible, .plug-pill:focus-visible, .plug-file:focus-visible,
+.usage-meter-btn:focus-visible, .crumb-btn:focus-visible, .thread-row:focus-visible,
+.tgroup-toggle:focus-visible, .gnotice-toggle:focus-visible,
+.feed-examples button:focus-visible, .attach-chip .x:focus-visible,
+button.roster-note:focus-visible {
+  outline: var(--ring-w) solid var(--blue);
+  outline-offset: var(--ring-off);
 }

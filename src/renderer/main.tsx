@@ -1,9 +1,12 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 // 字体随包（离线、零网络请求）：Archivo 只是拉丁标题字，等宽字承担审计线索（规范 §3.3）
+// 2026-11-23 审查 W5：界面只有 zh/en，Plex 改 latin 子集导入（原全子集把
+// cyrillic/vietnamese 等 16 个用不到的文件打进安装包）。Archivo 变量包没有
+// 子集 css 可导，wght.css 自带 unicode-range，运行时本就只取需要的子集。
 import "@fontsource-variable/archivo/wght.css";
-import "@fontsource/ibm-plex-mono/400.css";
-import "@fontsource/ibm-plex-mono/500.css";
+import "@fontsource/ibm-plex-mono/latin-400.css";
+import "@fontsource/ibm-plex-mono/latin-500.css";
 // 中文不随包，走系统 CJK 栈（见 tokens.css 的 --f-cjk 注释）：
 // 一套思源黑体三档字重 ≈ 20MB+，对桌面应用是纯负担；Windows/macOS 自带的
 // 微软雅黑 / 苹方在 12–22px 区间的字形质量足够。此前的问题不是"没打包"，
