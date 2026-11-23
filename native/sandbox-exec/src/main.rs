@@ -96,6 +96,15 @@ extern "system" {
     fn CopySid(length: u32, dest: Psid, src: Psid) -> Bool;
     fn IsValidSid(sid: Psid) -> Bool;
     fn GetLengthSid(sid: Psid) -> u32;
+    fn GetNamedSecurityInfoW(
+        object: *const u16, obj_type: u32, sec_info: u32,
+        owner: *mut Psid, group: *mut Psid, dacl: *mut *mut c_void,
+        sacl: *mut *mut c_void, sd: *mut *mut c_void,
+    ) -> u32;
+    fn SetNamedSecurityInfoW(
+        object: *const u16, obj_type: u32, sec_info: u32,
+        owner: Psid, group: Psid, dacl: *mut c_void, sacl: *mut c_void,
+    ) -> u32;
     // ---- 大 E：专用沙箱账户登录（LogonUserW）----
     fn LogonUserW(
         user: *const u16,
@@ -538,9 +547,11 @@ fn main() {
                 None => { eprintln!("--isolated-shell 需要 -- <命令原文>"); std::process::exit(2); }
             };
             let mut data_root = String::new();
+            let mut workspace = String::new();
             let mut i = 0;
             while i < opts.len() {
                 if opts[i] == "--data-root" { data_root = opts.get(i + 1).cloned().unwrap_or_default(); i += 2; }
+                else if opts[i] == "--workspace" { workspace = opts.get(i + 1).cloned().unwrap_or_default(); i += 2; }
                 else { i += 1; }
             }
             if data_root.is_empty() { eprintln!("--isolated-shell 需要 --data-root <dir>"); std::process::exit(2); }
@@ -549,7 +560,8 @@ fn main() {
                 None => { eprintln!("ISOLATED_NO_CREDENTIAL（先跑 scripts/provision-sandbox.ps1）"); std::process::exit(8); }
             };
             let (mem, procs) = parse_limits(opts);
-            launch_runas("LynnSandbox", &pwd, &format!("cmd.exe /d /s /c \"{}\"", cmd), mem, procs);
+            let ws = if workspace.is_empty() { None } else { Some(workspace.as_str()) };
+            launch_runas("LynnSandbox", &pwd, &format!("cmd.exe /d /s /c \"{}\"", cmd), mem, procs, ws);
         }
         // 大 E 测试：--runas <user> <password> -- <命令原文>（密码 argv，仅测试用）
         "--runas" => {
@@ -566,7 +578,7 @@ fn main() {
                 None => { eprintln!("--runas 需要 -- <命令原文>"); std::process::exit(2); }
             };
             let (mem, procs) = parse_limits(&rest[..sep]);
-            launch_runas(&user, &password, &format!("cmd.exe /d /s /c \"{}\"", cmd), mem, procs);
+            launch_runas(&user, &password, &format!("cmd.exe /d /s /c \"{}\"", cmd), mem, procs, None);
         }
         other => {
             eprintln!("未知参数：{other}");
@@ -1192,10 +1204,68 @@ fn grant_desktop_access(sid: Psid) {
     }
 }
 
+// 大 E 仅工作区写：合成 restricting SID（只授工作区 ACE）。WRITE_RESTRICTED 令牌的写检查
+// 只对照此 SID → 写收敛到工作区；读/执行仍用正常令牌 SID（DLL 正常加载）。
+const WRITE_SID_STR: &str = "S-1-5-21-1952802671-1952802671-1952802671-1001";
+const SE_FILE_OBJECT: u32 = 1;
+const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
+const SUB_CONTAINERS_AND_OBJECTS_INHERIT: u32 = 0x03;
+
+/// 给工作区授合成写 SID 的写 ACE（合并进现有 DACL，幂等）。需调用方对工作区有 WRITE_DAC（所有者隐含）。
+/// 注：WRITE_RESTRICTED 仅工作区写对 node 实测受阻（初始化需写桌面/系统对象），暂留作后续专攻基础。
+#[allow(dead_code)]
+fn grant_workspace_write(workspace: &str) -> Option<Psid> {
+    let sid_w = wide(WRITE_SID_STR);
+    let mut sid: Psid = std::ptr::null_mut();
+    if unsafe { ConvertStringSidToSidW(sid_w.as_ptr(), &mut sid) } == 0 { return None; }
+    let ws_w = wide(workspace);
+    unsafe {
+        let mut old_dacl: *mut c_void = std::ptr::null_mut();
+        let rc = GetNamedSecurityInfoW(ws_w.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(), std::ptr::null_mut(), &mut old_dacl,
+            std::ptr::null_mut(), std::ptr::null_mut());
+        if rc != 0 { eprintln!("[ws] GetNamedSecurityInfo rc={}", rc); return Some(sid); }
+        let ea = ExplicitAccessW {
+            access_permissions: FILE_GENERIC_WRITE,
+            access_mode: SET_ACCESS,
+            inheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            trustee: TrusteeW {
+                multiple_trustee: std::ptr::null_mut(),
+                multiple_trustee_operation: 0,
+                trustee_form: TRUSTEE_IS_SID,
+                trustee_type: 1,
+                trustee_value: sid,
+            },
+        };
+        let mut new_dacl: *mut c_void = std::ptr::null_mut();
+        if SetEntriesInAclW(1, &ea, old_dacl, &mut new_dacl) == 0 && !new_dacl.is_null() {
+            let r = SetNamedSecurityInfoW(ws_w.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(), std::ptr::null_mut(), new_dacl, std::ptr::null_mut());
+            if r != 0 { eprintln!("[ws] SetNamedSecurityInfo rc={}", r); }
+        }
+    }
+    Some(sid)
+}
+
+/// 写受限令牌：WRITE_RESTRICTED|DISABLE_MAX_PRIVILEGE，restricting=[合成写 SID]。
+/// 写只对照 restricting SID（仅工作区有 ACE）；读/执行用正常令牌 SID。node 初始化受阻，暂留基础。
+#[allow(dead_code)]
+fn make_write_restricted_token(base: Handle, write_sid: Psid) -> Option<Handle> {
+    let restrict = [SidAndAttributes { sid: write_sid, attributes: 0 }];
+    let mut new_token: Handle = std::ptr::null_mut();
+    let ok = unsafe {
+        CreateRestrictedToken(base, DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
+            0, std::ptr::null(), 0, std::ptr::null(),
+            1, restrict.as_ptr(), &mut new_token)
+    };
+    if ok == 0 { eprintln!("[ws] CreateRestrictedToken err={}", unsafe { GetLastError() }); return None; }
+    Some(new_token)
+}
+
 /// 大 E（2026-11-23）：以专用沙箱账户跑命令（LogonUserW + CreateProcessAsUserW）。
 /// 账户由 provisioning 建（标准用户、批处理登录权）；WFP 按账户 SID 断网。
 /// 这里只负责"以该账户身份启动"，断网由防火墙规则生效（账户 SID 匹配）。
-fn launch_runas(user: &str, password: &str, cmdline: &str, memory_mb: usize, processes: u32) -> ! {
+fn launch_runas(user: &str, password: &str, cmdline: &str, memory_mb: usize, processes: u32, workspace: Option<&str>) -> ! {
     let user_w = wide(user);
     let pass_w = wide(password);
     let mut token: Handle = std::ptr::null_mut();
@@ -1221,6 +1291,11 @@ fn launch_runas(user: &str, password: &str, cmdline: &str, memory_mb: usize, pro
             }
         }
     }
+    // 大 E 仅工作区写（WRITE_RESTRICTED）实测受阻：node 初始化需写桌面/系统对象，
+    // 写检查只对照合成 SID 会拒这些 → 0xC0000142，级联授 ACE 不完（Codex 级深坑）。
+    // 暂用标准用户令牌（已拒系统盘写）；workspace 参数预留，仅工作区写待后续专攻。
+    let _ = workspace;
+    let proc_token = token;
     let mut cmd_w = wide(cmdline);
     unsafe {
         let job: Handle = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
@@ -1249,7 +1324,7 @@ fn launch_runas(user: &str, password: &str, cmdline: &str, memory_mb: usize, pro
         let mut env_block: *mut c_void = std::ptr::null_mut();
         let _ = CreateEnvironmentBlock(&mut env_block, token, 0);
         let mut pi = ProcessInformation::default();
-        let started = CreateProcessAsUserW(token, std::ptr::null(), cmd_w.as_mut_ptr(),
+        let started = CreateProcessAsUserW(proc_token, std::ptr::null(), cmd_w.as_mut_ptr(),
             std::ptr::null_mut(), std::ptr::null_mut(), 1,
             CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
             env_block, std::ptr::null(),
