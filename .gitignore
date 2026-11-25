@@ -86,3 +86,6 @@ docs/*.md
 /tests/_run-batch*.ps1
 /bench/golden/.probe.txt
 /wallpapers-new/
+
+# 本地参考包 / POC 缓存（pi-agent-flow 2.5.2 tgz 与解压、npm cache；2026-11-25）
+/.scratch/
