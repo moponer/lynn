@@ -12,6 +12,7 @@ import {
   memberTaskIntro,
 } from "../dist/main/member-runner.js";
 import { MANAGEMENT_ONLY_TOOLS } from "../dist/main/management-tools.js";
+import { readRunJournalTail } from "../dist/main/run-journal.js";
 
 function tmpWorkdir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "lynn-member-"));
@@ -446,4 +447,34 @@ test("runMemberTask：工具失败由结构化 code 判定，不再靠开头正�
   assert.ok(failed, "应记录 run_command");
   assert.equal(failed.ok, false, "非零退出必须判失败");
   assert.equal(failed.code, "command_failed", "code 应来自结构化结果");
+});
+
+test("runMemberTask：每轮追加 run journal（崩溃兜底能读到最后进展与已写文件）", async () => {
+  const wd = tmpWorkdir();
+  const journal = path.join(wd, "run.jsonl");
+  const chat = scriptedChat([
+    { content: "先看材料", toolCalls: [] }, // 无工具轮也要记：崩溃时至少知道它最后说了什么
+    { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 报告" })] },
+    { toolCalls: [tc("2", "submit_report", { text: "完成", evidence: ["report.md"] })] },
+  ]);
+  const r = await runMemberTask({
+    profile: profile(),
+    brief: "出报告",
+    deadline: "今天",
+    tools: ["write_file"],
+    workdir: wd,
+    model: { baseUrl: "http://x", apiKey: "k", model: "m" },
+    chatFn: chat,
+    journalPath: journal,
+  });
+  assert.equal(r.status, "reported");
+
+  const entries = readRunJournalTail(journal);
+  assert.ok(entries.length >= 3, `每轮都要有一条，实际 ${entries.length}`);
+  assert.equal(entries[0].assistantText, "先看材料");
+  assert.equal(entries[0].member, "林工");
+  const last = entries.at(-1);
+  assert.equal(last.toolCalls.at(-1).name, "submit_report");
+  assert.ok(last.producedFiles.includes("report.md"), "崩溃兜底要能看到已写文件");
+  assert.ok(last.usage.prompt > 0, "usage 要按轮记录");
 });

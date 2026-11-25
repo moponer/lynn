@@ -5973,6 +5973,8 @@ export class Kernel {
       // GUI 验收（2026-11-20）：窗口授权按任务落盘，成员只能操作本任务绑定的那个窗口
       taskId,
       dataRoot: this.dataRoot,
+      // 运行 journal（P1，2026-11-26）：每轮一条；worker 崩溃时宿主据此兜底
+      journalPath: path.join(this.dataRoot, "tasks", taskId, "run.jsonl"),
       // 项目名：成员要知道自己在哪个项目里干活，回报里也要说得出来
       projectName:
         recNow?.projectName ??
@@ -6196,6 +6198,7 @@ export class Kernel {
         workdir: memberInput.workdir,
         taskId,
         dataRoot: this.dataRoot,
+        journalPath: memberInput.journalPath,
         projectName: memberInput.projectName,
         scratchDir: memberInput.scratchDir,
         model: memberInput.model,
@@ -6335,6 +6338,7 @@ export class Kernel {
           taskId,
           member,
           status: result.status,
+          crashed: result.crashed === true,
           turns: result.turns,
           seconds: used,
           reportChars: result.report.length,
@@ -6358,7 +6362,8 @@ export class Kernel {
          */
         this.noteMemberOutcomeToPool(profile, taskId, result, maxTurns ?? profile.limits?.maxTurns ?? 0);
         // 失败计数（重派雪球熔断）+ 额度熔断：成员侧撞 429 时不再让风铃接着派
-        this.noteTaskFailure(taskId, result.status);
+        // 崩溃不算成员失败：journal 已保留阶段产出，按 crash 归因，别让它消耗重派额度
+        if (!result.crashed) this.noteTaskFailure(taskId, result.status);
         if (result.status === "error" && result.error && isQuotaMessage(result.error)) {
           this.noteQuotaExhausted(result.error);
         }
@@ -6460,57 +6465,69 @@ export class Kernel {
          * 用户要能判断"它到底干到哪了、为什么停、我该做什么"：
          * 成因（轮次用尽 / 跑完没交 / 模型出错）+ 做了几步 + 最后动作 + 下一步选项，全摆出来。
          */
+        const isCrash = result.status === "error" && result.crashed === true;
         const why =
-          result.status === "turn_limit"
-            ? `轮次用尽（${result.turns}/${maxTurns} 轮）——不是做不了，是给的时间不够`
-            : result.status === "error"
-              ? `执行出错：${result.error ?? "模型调用失败"}`
-              : "跑完了但没有调用回报通道（可能它以为说一句就算交差）";
-        const nextHint =
-          result.status === "error"
-            ? "这是执行/模型端点故障（额度/版本/key），不是成员偷懒——别打回。等端点恢复或换稳定端点再重派；反复撞同一错就升级用户"
+          isCrash
+            ? `执行进程崩溃（journal 保留了最后 ${result.turns} 轮进展）`
             : result.status === "turn_limit"
-              ? "可以给这名成员补一句指示让它接着做（nudge），或提高轮次上限重派剩余部分"
-              : "可以先 nudge 让它补交结论；实在交不出来就在原单上重派";
+              ? `轮次用尽（${result.turns}/${maxTurns} 轮）——不是做不了，是给的时间不够`
+              : result.status === "error"
+                ? `执行出错：${result.error ?? "模型调用失败"}`
+                : "跑完了但没有调用回报通道（可能它以为说一句就算交差）";
+        const nextHint =
+          isCrash
+            ? "崩溃不是任务做不了：已确认的产出与已写文件都在工作区，可让同一成员接着做（nudge / 原单重派），别从零勘察"
+            : result.status === "error"
+              ? "这是执行/模型端点故障（额度/版本/key），不是成员偷懒——别打回。等端点恢复或换稳定端点再重派；反复撞同一错就升级用户"
+              : result.status === "turn_limit"
+                ? "可以给这名成员补一句指示让它接着做（nudge），或提高轮次上限重派剩余部分"
+                : "可以先 nudge 让它补交结论；实在交不出来就在原单上重派";
         this.cardTo(runThreadId, {
-          kind: "tool", badge: "未完成", jobId: taskId,
-          title: `${member} 没交出回报 · ${taskId}`,
+          kind: "tool", badge: isCrash ? "崩溃" : "未完成", jobId: taskId,
+          title: isCrash ? `${member} 执行崩溃 · ${taskId}（保留阶段产出）` : `${member} 没交出回报 · ${taskId}`,
           meta: `${result.turns} 轮 · ${used}s · 做了 ${steps.length} 步`,
           body:
             `**为什么没有回报**：${why}\n` +
-            `${result.report ? `\n**它自己的说法**：${result.report}\n` : ""}` +
+            `${result.report ? `\n**${isCrash ? "崩溃前最后进展" : "它自己的说法"}**：${result.report}\n` : ""}` +
             (produced.length
               ? `\n**已经写出的文件（${produced.length} 个，都在工作区）**：\n${produced.map((f) => `- ${f}`).join("\n")}\n`
               : "\n**已经写出的文件**：一个都没有——下一轮必须先落盘，别再从头读一遍。\n") +
             `\n**最后 ${Math.min(steps.length, 3)} 步**：\n${steps.slice(-3).join("\n") || "（一步都没做）"}\n` +
             `\n**下一步**：${nextHint}。已写出的文件留在工作区，不会丢。`,
           // 播报说清"哪件事、为什么没交、写出了什么"，不是只念名字
-          speak:
-            `${member}没交出「${(recNow?.title ?? taskId).replace(/\s+/g, " ").slice(0, 20)}」：` +
-            (result.status === "turn_limit" ? "轮次用尽还没收尾" : result.status === "error" ? "执行出错了" : "跑完没交回报") +
-            (produced.length ? `，已写出 ${produced.length} 个文件` : "，一个文件都没写出") +
-            "。",
+          speak: isCrash
+            ? `${member}执行崩溃「${(recNow?.title ?? taskId).replace(/\s+/g, " ").slice(0, 20)}」，journal 保留了最后 ${result.turns} 轮进展` +
+              (produced.length ? `和 ${produced.length} 个文件` : "") +
+              "。"
+            : `${member}没交出「${(recNow?.title ?? taskId).replace(/\s+/g, " ").slice(0, 20)}」：` +
+              (result.status === "turn_limit" ? "轮次用尽还没收尾" : result.status === "error" ? "执行出错了" : "跑完没交回报") +
+              (produced.length ? `，已写出 ${produced.length} 个文件` : "，一个文件都没写出") +
+              "。",
         });
-        // 失败归因（2026-11-25 修「模型出错误标成员没交回报」）：error 分流 model_error，
-        // 告诉风铃这是端点/执行故障、非成员问题，别打回——止住误导打回重派的雪球。
-        const isModelError = result.status === "error";
+        // 失败归因（2026-11-25 修「模型出错误标成员没交回报」）：error 分流 model_error；
+        // 崩溃（P1 journal 兜底）再分流 crash——它不是成员没交回报，更不该打回。
+        const isModelError = result.status === "error" && !isCrash;
         try {
           this.taskStore.transition(taskId, "blocked", {
-            blockedReason: isModelError ? "model_error" : "no_report",
-            note: isModelError
-              ? `执行出错（${result.error ?? "模型/端点故障"}）——非成员能力问题`
-              : result.status === "turn_limit"
-                ? `轮次用尽（${result.turns} 轮）仍未交出回报`
-                : "成员跑完但没有交出带证据的回报",
+            blockedReason: isCrash ? "crash" : isModelError ? "model_error" : "no_report",
+            note: isCrash
+              ? `执行进程崩溃；journal 保留了最后进展（${result.turns} 轮）`
+              : isModelError
+                ? `执行出错（${result.error ?? "模型/端点故障"}）——非成员能力问题`
+                : result.status === "turn_limit"
+                  ? `轮次用尽（${result.turns} 轮）仍未交出回报`
+                  : "成员跑完但没有交出带证据的回报",
           });
         } catch {
           /* 状态已经不在可迁移范围内就不强改 */
         }
         this.escalateBlockedToLynn(
           taskId,
-          isModelError
-            ? "成员执行出错（模型/端点故障：额度/版本/key），不是「没交回报」——别打回成员，等端点恢复或换人重派"
-            : result.status === "turn_limit" ? `轮次用尽（${result.turns} 轮）未交回报` : "成员跑完但没交出带证据的回报",
+          isCrash
+            ? "成员进程崩溃（不是任务做不了）；journal 有最后进展与已写文件，按它决定补做/重派，别从零勘察"
+            : isModelError
+              ? "成员执行出错（模型/端点故障：额度/版本/key），不是「没交回报」——别打回成员，等端点恢复或换人重派"
+              : result.status === "turn_limit" ? `轮次用尽（${result.turns} 轮）未交回报` : "成员跑完但没交出带证据的回报",
           runThreadId,
         );
         /**
@@ -6523,7 +6540,7 @@ export class Kernel {
             badge: "进度",
             jobId: taskId,
             text:
-              `验收员没验完（${result.status === "turn_limit" ? "轮次用尽" : "执行出错"}）：${taskId} 仍停在「待审查」，` +
+              `验收员没验完（${result.crashed ? "进程崩溃" : result.status === "turn_limit" ? "轮次用尽" : "执行出错"}）：${taskId} 仍停在「待审查」，` +
               "需要风铃自己验或换人验——这张单不会自己往前走。",
             speak: `验收没做完，「${String(recNow?.title ?? taskId).replace(/\s+/g, " ").slice(0, 20)}」还等你处理。`,
           });

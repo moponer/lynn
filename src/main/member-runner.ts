@@ -18,6 +18,7 @@ import {
   type AcceptanceCheck,
 } from "./acceptance-contract";
 import { scrubProfanity, voicePromptBlock } from "../shared/member-voice";
+import { appendRunJournal, type RunJournalToolCall } from "./run-journal";
 
 /**
  * 成员运行时（M0-09：单层派单真实执行）。
@@ -252,6 +253,11 @@ export interface MemberRunInput {
   taskId?: string;
   /** 数据根（GUI 授权与 harness profile 落盘用） */
   dataRoot?: string;
+  /**
+   * 运行 journal（P1，2026-11-26）：每轮追加一条；worker 崩溃时宿主读它组
+   * 「未完成但已确认」的回报。不传 = 不记（旧调用方零影响）。
+   */
+  journalPath?: string;
   /** 项目名（2026-11-12）：成员要知道自己动的是哪个项目，回报里也得说清 */
   projectName?: string;
   /** 过程文件目录（永远在数据根内，可被清理）；缺省不提示 */
@@ -368,6 +374,12 @@ export interface MemberRunResult {
   /** 结构化核对表（A1/A2）：独立确认者的验收表从这里进 run.verification */
   checks?: AcceptanceCheck[];
   error?: string;
+  /**
+   * 崩溃兜底（P1，2026-11-26）：宿主从 run journal 组出的结果。
+   * true 时 report 是"崩溃前已确认"的进展，不是成员正常回报——按 crash 归因，
+   * 不要当成成员没交回报（更不要打回）。
+   */
+  crashed?: boolean;
 }
 
 /** 一条已确认事实：读过哪一段 / 写过哪个文件（重派时据此避免重复勘察） */
@@ -1046,6 +1058,29 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
    */
   let lastStructured: ToolResult | null = null;
 
+  /** 本轮工具动作（journal 用）：与 onToolCall 同一处记 ok/ms，崩溃兜底才有"最后动作" */
+  let turnToolCalls: RunJournalToolCall[] = [];
+  /** 运行 journal（P1，2026-11-26）：每轮一条；写失败不影响执行 */
+  const journalTurn = (
+    assistantText: string,
+    usage: { prompt: number; completion: number; cacheRead: number; cacheWrite: number },
+  ): void => {
+    if (!input.journalPath) return;
+    try {
+      appendRunJournal(input.journalPath, {
+        turn: turns,
+        at: new Date().toISOString(),
+        member: input.profile?.name,
+        assistantText,
+        toolCalls: turnToolCalls,
+        usage,
+        producedFiles: writtenFiles.slice(),
+      });
+    } catch {
+      /* journal 是兜底，不能反过来把成员执行弄挂 */
+    }
+  };
+
   const execTool = async (name: string, rawArgs: string): Promise<string> => {
     lastStructured = null;
     let args: Record<string, unknown> = {};
@@ -1503,6 +1538,7 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
         progress: Math.min(95, Math.round((turns / maxTurns) * 100)),
       });
       turns += 1;
+      turnToolCalls = [];
       const lastTurn = maxTurns - turns <= 0;
       /**
        * 早写提醒（2026-11-16 实机根因）：成员的失败模式不是"做不出结论"，而是
@@ -1618,7 +1654,15 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
       completionTokens += result.completionTokens;
       cacheReadTokens += result.cacheRead ?? 0;
       cacheWriteTokens += result.cacheWrite ?? 0;
+      const turnUsage = {
+        prompt: result.promptTokens,
+        completion: result.completionTokens,
+        cacheRead: result.cacheRead ?? 0,
+        cacheWrite: result.cacheWrite ?? 0,
+      };
       if (result.toolCalls.length === 0) {
+        // 无工具轮也记一条：崩溃时至少知道它最后说了什么
+        journalTurn(result.content ?? "", turnUsage);
         if (lastTurn && result.content.trim()) {
           // 最后一轮它选择了口述：这段就是它的回报，别丢（丢了等于这一单白跑）
           finalReport = result.content.trim();
@@ -1700,7 +1744,7 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
             }
           }
         }
-        if (input.onToolCall) {
+        {
           const text = String(outcome ?? "");
           /**
            * 工具结果的成功/失败判定（2026-11-23 P0 结构化）：
@@ -1713,20 +1757,26 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
           );
           const structured = lastStructured as ToolResult | null;
           const ok = structured ? structured.ok : channelOk;
-          try {
-            input.onToolCall({
-              name: tc.name,
-              args: String(tc.arguments ?? ""),
-              outcome: text,
-              ok,
-              ...(structured ? { code: structured.code } : {}),
-              ms: Date.now() - startedAt,
-            });
-          } catch {
-            /* 审计失败不能影响执行 */
+          const ms = Date.now() - startedAt;
+          // journal 与审计同一份判定：不额外算一遍，避免两边对"成功"口径不一致
+          turnToolCalls.push({ name: tc.name, ok, ms });
+          if (input.onToolCall) {
+            try {
+              input.onToolCall({
+                name: tc.name,
+                args: String(tc.arguments ?? ""),
+                outcome: text,
+                ok,
+                ...(structured ? { code: structured.code } : {}),
+                ms,
+              });
+            } catch {
+              /* 审计失败不能影响执行 */
+            }
           }
         }
         if (finalReport !== null) {
+          journalTurn(result.content ?? "", turnUsage);
           return {
             status: "reported",
             report: finalReport,
@@ -1744,6 +1794,8 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
         }
         messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: outcome });
       }
+      // 一轮的工具全部跑完 → 落 journal；崩溃兜底要的就是"最后一轮干了什么"
+      journalTurn(result.content ?? "", turnUsage);
       /**
        * 预算收尾兜底（2026-11-19 C5）：已进入 budgetClosing 本轮仍未交回报 →
        * 不再给它下一轮（否则喂回循环会拿预算外的轮次空转）。置 budgetStop 让 while 退出，

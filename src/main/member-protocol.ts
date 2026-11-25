@@ -59,6 +59,8 @@ export interface WorkerMemberInput {
   workdir: string;
   taskId?: string;
   dataRoot?: string;
+  /** 运行 journal（P1，2026-11-26）：每轮追加，worker 崩溃时宿主据此兜底 */
+  journalPath?: string;
   projectName?: string;
   scratchDir?: string;
   model: { baseUrl: string; apiKey: string; model: string };

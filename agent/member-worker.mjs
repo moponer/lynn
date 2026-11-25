@@ -114,6 +114,7 @@ async function start(input) {
       workdir: input.workdir,
       taskId: input.taskId,
       dataRoot: input.dataRoot,
+      journalPath: input.journalPath,
       projectName: input.projectName,
       scratchDir: input.scratchDir,
       model: input.model,

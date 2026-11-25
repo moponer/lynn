@@ -15,6 +15,7 @@ import { clearWorkerMarker, writeWorkerMarker } from "./agent-orphans";
 import { drainUtf8Lines } from "./rpc-lines";
 import type { MemberRunResult } from "./member-runner";
 import type { MemberWorkerIn, WorkerMemberInput } from "./member-protocol";
+import { buildRunJournalFallback, readRunJournalTail } from "./run-journal";
 
 export interface MemberWorkerHandlers {
   onEvent: (ev: { kind: "tool" | "tool-start" | "note" | "turn"; text: string; progress?: number }) => void;
@@ -40,6 +41,49 @@ export interface MemberWorkerHandle {
 
 const READY_TIMEOUT_MS = 20_000;
 const STDERR_CAP = 200_000;
+
+/**
+ * 崩溃兜底（P1，2026-11-26）：从 run journal 尾部组「未完成但已确认」结果。
+ * status=error + report 非空 + crashed=true；没有 journal/没有本次 run 的记录 → null，
+ * 调用方保持原崩溃路径（不伪造回报）。
+ *
+ * 同一 task 的重派会追加到同一份 run.jsonl，所以按 runStartedAt 过滤，只认本次执行。
+ */
+export function buildMemberCrashFallback(
+  input: Pick<WorkerMemberInput, "journalPath" | "runStartedAt" | "taskId">,
+  error: Error,
+): MemberRunResult | null {
+  if (!input.journalPath) return null;
+  try {
+    const startedAt = input.runStartedAt ?? 0;
+    const all = readRunJournalTail(input.journalPath, 500);
+    const mine = startedAt
+      ? all.filter((entry) => {
+          const t = Date.parse(entry.at);
+          return !Number.isFinite(t) || t >= startedAt - 1_000;
+        })
+      : all;
+    const fb = buildRunJournalFallback(mine, { reason: error.message, taskId: input.taskId });
+    if (!fb) return null;
+    return {
+      status: "error",
+      report: fb.report,
+      evidence: [],
+      deliverables: [],
+      turns: fb.turns,
+      promptTokens: fb.usage.prompt,
+      completionTokens: fb.usage.completion,
+      cacheReadTokens: fb.usage.cacheRead,
+      cacheWriteTokens: fb.usage.cacheWrite,
+      producedFiles: fb.producedFiles,
+      facts: [],
+      error: error.message,
+      crashed: true,
+    };
+  } catch {
+    return null;
+  }
+}
 
 export function startMemberWorker(opts: {
   workerEntry: string;
@@ -121,14 +165,34 @@ export function startMemberWorker(opts: {
     cleanup();
   };
 
+  /**
+   * 崩溃兜底（P1，2026-11-26）：worker fatal / 异常退出时，用 run journal 尾部
+   * 组「未完成但已确认」的回报（status=error + report 非空 + crashed=true）。
+   * 没有 journal（没开跑 / 旧调用方 / 一开始就崩）→ null，保持原崩溃路径。
+   */
+  const crashFallback = (e: Error): MemberRunResult | null => buildMemberCrashFallback(input, e);
+
+  const failOrFallback = (e: Error) => {
+    if (settled) return;
+    const fb = crashFallback(e);
+    if (fb) {
+      settled = true;
+      clearTimeout(readyTimer);
+      resolveResult(fb);
+      cleanup();
+      return;
+    }
+    fail(e);
+  };
+
   child.stderr.on("data", (c: Buffer) => {
     stderr = (stderr + c.toString("utf8")).slice(-STDERR_CAP);
   });
   child.stdin.on("error", () => undefined); // EPIPE：进程已死，exit 事件会收尾
-  child.once("error", (e) => fail(e instanceof Error ? e : new Error(String(e))));
+  child.once("error", (e) => failOrFallback(e instanceof Error ? e : new Error(String(e))));
   child.once("exit", (code, signal) => {
     if (settled) return;
-    fail(new Error(`成员子进程退出（code ${code ?? "unknown"}${signal ? ", " + signal : ""}）${stderr ? "：" + stderr.slice(-300) : ""}`));
+    failOrFallback(new Error(`成员子进程退出（code ${code ?? "unknown"}${signal ? ", " + signal : ""}）${stderr ? "：" + stderr.slice(-300) : ""}`));
   });
 
   child.stdout.on("data", (chunk: Buffer) => {
@@ -187,7 +251,7 @@ export function startMemberWorker(opts: {
           cleanup();
           break;
         case "fatal":
-          fail(new Error(msg.error));
+          failOrFallback(new Error(msg.error));
           break;
       }
     }
