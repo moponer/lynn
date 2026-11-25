@@ -3168,9 +3168,13 @@ export class Kernel {
   /**
    * 台账状态按群懒加载；在办单/进度/阶段每次从权威事实（task/run/stage）现算，
    * 不落第二份副本——避免"台账与工单说法不一致"。
+   *
+   * 并发回合（2026-11-25）：群键必须走 hostThreadKey()（本轮 ALS 群 ?? 当前群），
+   * 不能用裸 currentThreadId——B 群起轮后 currentThreadId 会指向 B，A 群的工具回调
+   * 若按它记账就会把决策写进 B 的 ledger（串群）。
    */
-  private currentLedger(): LedgerState {
-    const id = this.currentThreadId ?? "";
+  private currentLedger(threadId?: string): LedgerState {
+    const id = threadId ?? this.hostThreadKey();
     if (!this.ledgerState || this.ledgerThreadId !== id) {
       this.ledgerState = id ? readLedgerState(this.threads.ledgerFile(id), id) : emptyLedger();
       this.ledgerThreadId = id;
@@ -3206,9 +3210,10 @@ export class Kernel {
   }
 
   private ledgerView(): LedgerView {
-    const state = this.currentLedger();
+    const tid = this.hostThreadKey();
+    const state = this.currentLedger(tid);
     return buildLedgerView({
-      ...(this.currentThreadId ? { threadId: this.currentThreadId } : {}),
+      ...(tid ? { threadId: tid } : {}),
       tasks: this.taskStore.list(),
       objective: state.objective,
       decisions: state.decisions,

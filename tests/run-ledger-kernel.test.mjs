@@ -103,3 +103,24 @@ test("空群不注入台账（不白付 token）", async () => {
     await kernel.dispose();
   }
 });
+
+test("台账按回合线程隔离：A 群回合的决策不落到当前群 B", async () => {
+  const root = tmp();
+  seedModel(root);
+  const kernel = new Kernel(root);
+  await kernel.init();
+  try {
+    const a = kernel.ensureThreadId();
+    const b = kernel.threads.create("B 群").id;
+    // 模拟并行回合：当前群已切到 B，A 群的工具回调在自己的 ALS 上下文里记账。
+    kernel.currentThreadId = b;
+    kernel.turnAls.run({ sessionId: a }, () => {
+      kernel.noteLedgerDecision({ question: "q-a", decision: "d-a", by: "lynn" });
+    });
+    assert.match(JSON.stringify(kernel.currentLedger(a)), /d-a/, "A 群应记下决策");
+    assert.doesNotMatch(JSON.stringify(kernel.currentLedger(b)), /d-a/, "B 群不得串入 A 的决策");
+    assert.match(fs.readFileSync(kernel.threads.ledgerFile(a), "utf-8"), /d-a/, "落盘也必须是 A 群");
+  } finally {
+    await kernel.dispose();
+  }
+});
