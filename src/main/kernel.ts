@@ -5665,6 +5665,17 @@ export class Kernel {
         message: `本次给 ${member} 的工具里没有一件可执行（${assigned.join("、") || "空"}）：改工具清单，或这张单不需要成员。`,
       };
     }
+    // 实现单写工具守卫（2026-11-25 实机：实现单派给只读调查员，逼成员用 PowerShell 写文件→转圈）。
+    // 要落文件的实现单，成员必须有 write_file/edit_file；否则当场退回指引，别让成员用命令写文件空转。
+    const taskModeNow = this.taskStore.get(taskId)?.mode;
+    const needsFileWrite = /落文件|写文件|写入文件|落盘|新建.{0,8}文件|产出.{0,8}文件|创建.{0,8}文件|做出.{0,12}工程|工程骨架|实现.{0,8}功能|写.{0,6}代码/.test(brief);
+    const hasWriteTool = allowed.includes("write_file") || allowed.includes("edit_file");
+    if (taskModeNow !== "explore" && needsFileWrite && !hasWriteTool) {
+      return {
+        ok: false,
+        message: `这是要落文件的实现单，但成员「${member}」没有写工具（write_file/edit_file）。别让成员用 run_command 写文件——多行/中文穿过 shell 几乎必坏，会反复转圈。请给该成员 tools 补 write_file/edit_file，或招募 implementer 成员接实现单；只读调查员（researcher）只做勘察，不接实现单。`,
+      };
+    }
     // M3-07：带 draftId 的派单（插件工程师），工作区即草稿区——产物只能写进草稿，
     // 不可能落进生效目录（plugin-host 扫描跳过 `_` 前缀目录，草稿永不自动生效）
     // 成员的读写工作区：插件工坊=草稿区；否则用派单时钉住的会话项目目录（可读写），老单补记后同样落在项目目录

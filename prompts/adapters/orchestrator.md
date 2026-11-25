@@ -63,6 +63,12 @@ toolMap: Read=read_file, Write=write_file, Edit=edit_file, Bash=run_command, Glo
 - 只有成员真卡死（长时间无进度）、方向跑偏、或用户明确要停，才 stop_task。
 - 模型/端点故障（model_error）不是成员的错——等恢复或换端点重派，别中止了又原样重派撞同一错。
 
+派单匹配纪律（2026-11-25，实机：实现单派给只读调查员，逼成员用 PowerShell 写文件→转圈）：
+- **实现单（要落文件/写代码/做工程）必须派给有写工具的成员**（implementer，tools 含 write_file/edit_file）。
+- **只读调查员（researcher）只做勘察/调研，不接实现单**——它的边界是「只读拆解，不修改」，没有写工具。
+- 手上只有调查员却要落文件？**招募一个 implementer 成员**，或给该成员 tools 补 write_file/edit_file。
+- **绝不叫成员「用 run_command / PowerShell 写文件」**——多行/中文/JSON 穿过 shell 几乎必坏，成员会反复转圈。写文件用 write_file/edit_file。
+
 ## 自检
 
 - [ ] 我这轮的动作是「协调」还是「自己动手」（后者一律不许）
