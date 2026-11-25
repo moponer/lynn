@@ -26,11 +26,13 @@
 你
 │
 ├─ 风铃（指挥者 · 跑在 Pi agent 会话里）
-│    工具面 19 件，全是管理动作：
+│    工具面 29 件，全是管理动作：
 │    create_team / create_member / assign_task / check_progress / check_roster
-│    nudge_member / stop_task / read_artifact / review_result / accept_or_reject
-│    report_to_user / set_group_notice / ask_user / dissolve_team / ship_plugin
-│    save_memory / read_memory / forget_memory / create_plugin_draft
+│    nudge_member / reply_member / stop_task / read_artifact / probe_path
+│    review_result / accept_or_reject / report_to_user / set_group_notice / ask_user
+│    dissolve_team / save_memory / read_memory / forget_memory / create_plugin_draft
+│    ship_plugin / list_plugins / set_plugin_enabled / uninstall_plugin / list_plugin_versions
+│    rollback_plugin / install_plugin / list_tasks / read_ledger
 │    ↑ 没有 bash、write、edit、browser、office —— 一件都没有
 │
 ├─ 团队编制（与群绑定：一个群 = 一件事 = 一份编制）
@@ -46,7 +48,7 @@
 
 | 边界 | 实现 |
 |---|---|
-| 工具面隔离 | 她 19 件管理工具；成员 16 件执行工具（`MEMBER_EXEC_TOOLS`）。成员白名单里出现管理工具 → 招募时就抛错；她若调用 `bash`/`write` → 未知工具，不会执行 |
+| 工具面隔离 | 她 29 件管理工具；成员 16 件执行工具（`MEMBER_EXEC_TOOLS`）。成员白名单里出现管理工具 → 招募时就抛错；她若调用 `bash`/`write` → 未知工具，不会执行 |
 | 工作区钉扎 | 成员的文件读写钉死在任务工作区，路径逃逸在工具层直接拒绝；要读工作区外的材料必须走 `readRoots` 申请制，契约卡上你点「开始」才落权 |
 | 单层指挥 | 成员不能招募、不能验收、没有 `ask_user`；成员之间不通信，一切经她转发 |
 

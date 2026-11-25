@@ -118,4 +118,13 @@ export default function lynnBridge(pi) {
     if (!persona.trim()) return undefined;
     return { systemPrompt: `${event.systemPrompt}\n\n${persona}` };
   });
+
+  /**
+   * 压缩重锚不在这里做（P0，2026-11-25 核实）：
+   * Pi 1.4.0 的 `session_before_compact` 只接受 `{ cancel }` / `{ compaction }`，
+   * 事件里也没有 `prompt`；返回 `{ prompt }` 会被静默忽略。想改摘要只能整段自建
+   * compaction（要额外模型调用），成本高于收益。
+   * 因此压缩后的事实恢复由内核负责：kernel 在压缩事件上置 needsReanchor，
+   * 下一轮把完整台账注入当轮消息尾部（不进 system，见 withTurnFacts）。
+   */
 }

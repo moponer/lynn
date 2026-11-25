@@ -35,12 +35,15 @@ const LYNN_TOOLS = [
   // P8-2 自举三件套 + P9-2 装包（2026-11-17）：看清单 / 开关 / 卸载 / 从包安装
   // 放在这里是为了保持数组的字母序（install < list < nudge < read）
   "list_plugins",
+  // 2026-11-25 P0：运行台账——列在办单 / 读全文，替代逐单 check_progress
+  "list_tasks",
   // 2026-11-04：指挥者要能"管"——催办在跑的成员、停掉明显做不到的单
   "nudge_member",
   // 2026-11-19：派单前只读探路（连撞三次拒绝 → 先探再派）
   "probe_path",
   // 2026-11-12：验收前读产物正文（只看文件在不在会把骨架稿当成品）
   "read_artifact",
+  "read_ledger",
   "read_memory",
   // 2026-11-16 群内协作：成员会中途提问/报风险，回答与纠正归她（成员没有问领导的通道）
   "reply_member",
@@ -87,7 +90,7 @@ const member = (over = {}) => ({
   ...over,
 });
 
-test("风铃的工具面恰好是 27 件管理工具", () => {
+test("风铃的工具面恰好是 29 件管理工具", () => {
   assert.deepEqual([...AGENT_TOOL_NAMES].sort(), LYNN_TOOLS);
 });
 

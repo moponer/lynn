@@ -186,6 +186,17 @@ import {
 import { decideMemberPermission, type MemberPermissionRequest } from "./permission-policy";
 import { numberAcceptance, renderAcceptanceTable, validateAcceptanceChecks } from "./acceptance-contract";
 import { transitionRun, deriveRunView, type RunEvent } from "./run-state";
+import {
+  appendLedgerDecision,
+  buildLedgerView,
+  emptyLedger,
+  ledgerTasksJson,
+  readLedgerState,
+  renderLedgerBrief,
+  writeLedgerState,
+  type LedgerState,
+  type LedgerView,
+} from "./run-ledger";
 import { startMemberWorker, type MemberWorkerHandle, type MemberWorkerHandlers } from "./member-host";
 import type { WorkerMemberInput } from "./member-protocol";
 import {
@@ -965,6 +976,26 @@ const TOOL_JSON: ToolSchema[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "list_tasks",
+      description:
+        "列本群在办/待验收/卡住的工单（id、标题、成员、状态、进度、最新回报、下一步）。派单/跟进前先看这个——" +
+        "不要靠 check_progress 一单单猜；上下文被压缩或换会话后，也用它确认哪些单还活着。",
+      parameters: { type: "object", properties: {} },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "read_ledger",
+      description:
+        "读本群运行台账全文：目标、每张在办单的验收点与未过项、最近决策。压缩后/换会话后用它重建全局视角；" +
+        "日常跟进优先用 list_tasks（更省 token）。",
+      parameters: { type: "object", properties: {} },
+    },
+  },
 ];
 
 /**
@@ -1184,7 +1215,7 @@ interface PendingMemberQuestion {
 }
 
 /** 计划档位下也允许的只读工具 */
-const READ_ONLY_TOOLS = new Set(["check_progress", "check_roster", "read_artifact", "probe_path"]);
+const READ_ONLY_TOOLS = new Set(["check_progress", "check_roster", "read_artifact", "probe_path", "list_tasks", "read_ledger"]);
 
 /**
  * C4：新会话提示（纯函数，便于单测）。
@@ -1421,6 +1452,11 @@ export class Kernel {
   /** 会话级记忆快照（见 memorySectionCached）：null = 需要重建 */
   private memorySnapshot: string | null = null;
   private memorySnapshotKey = "";
+  /** 运行台账（P0，2026-11-25）：按群懒加载；null = 未加载 */
+  private ledgerState: LedgerState | null = null;
+  private ledgerThreadId = "";
+  /** 压缩后下一轮用完整台账重锚（只生效一次） */
+  private ledgerNeedsReanchor = false;
   /** 上一次请求的前缀指纹（见 prefix-hash.ts）：变了就记一条原因，便于归因命中率 */
   private _lastPrefixFp: string = "";
   private get lastPrefixFp(): string { return this.turnCtx()?.lastPrefixFp ?? this._lastPrefixFp; }
@@ -1463,6 +1499,8 @@ export class Kernel {
    * 用完就不再自动叫醒，只等用户或真事件。用户发消息触发的 turn 不计入。
    */
   private autoTurnBudget = new Map<string, number>();
+  /** 全局自主轮时间戳（2026-11-25）：近 1 小时内的非用户轮，用于全局预算闸 */
+  private autoTurnTimestamps: number[] = [];
   /**
    * 全局进度板（P1-D，2026-11-22）：每张单的最新推进式进度（已完成/下一步/预计/困难）。
    * 纯代码聚合、0 token——风铃要看"谁干到哪、谁卡住"读这一张，而不是逐个追问。
@@ -3109,8 +3147,78 @@ export class Kernel {
    * 免得两条路都拼一遍、同一段文字进去两次。
    */
   private withTurnFacts(userText: string): string {
+    /**
+     * 运行台账（P0，2026-11-25）：只进当轮尾部，不进 system prompt。
+     * 压缩后的第一轮用完整版重锚——这是"压缩不失忆"的落点。
+     */
+    const full = this.ledgerNeedsReanchor;
+    const ledger = this.renderLedger(full);
+    if (full) this.ledgerNeedsReanchor = false;
     const facts = this.turnFacts();
-    return facts ? `${facts}\n\n${userText}` : userText;
+    const head = ledger
+      ? full
+        ? `【压缩后重锚】上一轮上下文被压缩，以下是当前真实状态（不是回忆）：\n${ledger}`
+        : ledger
+      : "";
+    return [head, facts, userText].filter(Boolean).join("\n\n");
+  }
+
+  // ---------- 运行台账（P0） ----------
+
+  /**
+   * 台账状态按群懒加载；在办单/进度/阶段每次从权威事实（task/run/stage）现算，
+   * 不落第二份副本——避免"台账与工单说法不一致"。
+   */
+  private currentLedger(): LedgerState {
+    const id = this.currentThreadId ?? "";
+    if (!this.ledgerState || this.ledgerThreadId !== id) {
+      this.ledgerState = id ? readLedgerState(this.threads.ledgerFile(id), id) : emptyLedger();
+      this.ledgerThreadId = id;
+    }
+    return this.ledgerState;
+  }
+
+  private saveLedger(next: LedgerState): void {
+    this.ledgerState = next;
+    this.ledgerThreadId = next.threadId;
+    if (!next.threadId) return;
+    try {
+      writeLedgerState(this.threads.ledgerFile(next.threadId), next);
+    } catch (err) {
+      this.log("ledger_write_failed", { error: String(err instanceof Error ? err.message : err).slice(0, 200) });
+    }
+  }
+
+  /** 首次派单时记目标；已有目标不覆盖（换目标由新的用户指令/新群承担） */
+  private noteLedgerObjective(brief: string): void {
+    const cur = this.currentLedger();
+    if (cur.objective.trim()) return;
+    const m = String(brief ?? "").match(/【目标】\s*([\s\S]{1,200}?)(?=\n【|$)/);
+    const goal = (m?.[1] ?? brief ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+    if (!goal) return;
+    this.saveLedger({ ...cur, objective: goal, updatedAt: new Date().toISOString() });
+  }
+
+  private noteLedgerDecision(d: { question: string; decision: string; by: "user" | "lynn"; evidence?: string }): void {
+    const cur = this.currentLedger();
+    const next = appendLedgerDecision(cur, d);
+    if (next !== cur) this.saveLedger(next);
+  }
+
+  private ledgerView(): LedgerView {
+    const state = this.currentLedger();
+    return buildLedgerView({
+      ...(this.currentThreadId ? { threadId: this.currentThreadId } : {}),
+      tasks: this.taskStore.list(),
+      objective: state.objective,
+      decisions: state.decisions,
+      progressOf: (m) => this.memberProgress.get(m),
+      stageOf: (id) => this.stageSummaryOf(id),
+    });
+  }
+
+  private renderLedger(full = false): string {
+    return renderLedgerBrief(this.ledgerView(), { full });
   }
 
   /** 本群有没有在办/待审的单（决定"公告还没写"要不要提醒；空群不打扰） */
@@ -5363,6 +5471,18 @@ export class Kernel {
 
   /** 没在跑就立刻提交，在跑就进队列（用户确认计划/回答问题时用） */
   private submitTurnIfIdle(text: string, opts?: { internal?: boolean; ephemeral?: boolean }): void {
+    // 全局自主轮预算闸（2026-11-25 实机：巡检/心跳空转 2186 回合烧 45M token 耗光主模型额度）。
+    // 非用户轮（internal）每小时硬上限，超了停手；用户发言不受限。防自主轮把额度烧光导致全盘停摆。
+    if (opts?.internal) {
+      const nowTs = Date.now();
+      this.autoTurnTimestamps = this.autoTurnTimestamps.filter((t) => nowTs - t < 3_600_000);
+      const cap = (this.settings.getPrefs() as { maxAutoTurnsPerHour?: number }).maxAutoTurnsPerHour ?? 30;
+      if (this.autoTurnTimestamps.length >= cap) {
+        this.log("auto_turn_global_budget", { skipped: true, perHour: cap });
+        return;
+      }
+      this.autoTurnTimestamps.push(nowTs);
+    }
     // 同群串行（本群有轮在跑）或达并发上限 → 排队；跨群且未达上限 → 立即起轮（收口）
     if (this.threadBusy(this.currentThreadId) || this.activeTurns.size >= Kernel.MAX_CONCURRENT_TURNS) {
       /**
@@ -5499,6 +5619,8 @@ export class Kernel {
       });
     }
     const kickoff = this.dispatchMember(p.teamId, p.taskId, p.member, p.brief, p.deadline, p.tools, p.draftId, p.maxTurns);
+    // 台账目标只记第一次派单的目标（后续打回/重派不覆盖）
+    this.noteLedgerObjective(p.brief);
     if (kickoff.ok) {
       try {
         this.taskStore.transition(p.taskId, "in_progress", { member: p.member, threadId: this.currentThreadId });
@@ -8407,6 +8529,11 @@ export class Kernel {
           const hasDeliverable = (rec?.deliverables?.length ?? 0) > 0;
           const d = this.dismissTask(taskId, "lynn");
           if (!d.ok) return `已停下，但没能取消：${d.error ?? "未知原因"}`;
+          this.noteLedgerDecision({
+            question: `处置 ${taskId}`,
+            decision: `关单：${String(args.reason ?? "风铃判定不再继续").slice(0, 160)}`,
+            by: "lynn",
+          });
           if (!hasDeliverable) {
             // 2026-11-11 实机：成员两次跑完没交付，她直接关单并说「已处理完毕」。
             // 没有交付物就是失败，必须让用户看见失败本身。
@@ -8429,6 +8556,12 @@ export class Kernel {
       }
       case "check_roster": {
         return JSON.stringify(this.tools.roster(args.teamId ? String(args.teamId) : undefined), null, 2);
+      }
+      case "list_tasks": {
+        return ledgerTasksJson(this.ledgerView());
+      }
+      case "read_ledger": {
+        return this.renderLedger(true) || "本群还没有运行台账（没有在办工单）。";
       }
       case "probe_path": {
         /**
@@ -8829,6 +8962,12 @@ export class Kernel {
             });
             this.taskCase.appendSummary(String(args.taskId), "风铃代验通过 → 已归档");
             archived = true;
+            this.noteLedgerDecision({
+              question: `验收 ${String(args.taskId)}`,
+              decision: "验收通过并归档",
+              by: "lynn",
+              evidence: String(args.member ?? ""),
+            });
             // 归档了就要给用户一个交代：整轮没写汇报时，收轮时系统按卷宗补一张
             this.pendingFinalReport = { taskId: String(args.taskId), member: String(args.member ?? "") };
           } catch (err) {
@@ -8841,6 +8980,14 @@ export class Kernel {
             ? undefined
             : `不合格：${args.what}\n期望：${args.expect}\n时限：${args.deadline}`,
         );
+        if (args.verdict !== "accept") {
+          this.noteLedgerDecision({
+            question: `验收 ${String(args.taskId)}`,
+            decision: `打回：${String(args.what ?? "").slice(0, 160)}`,
+            by: "lynn",
+            ...(args.expect ? { evidence: `期望：${String(args.expect).slice(0, 120)}` } : {}),
+          });
+        }
         this.emit({
           type: "tool",
           badge: "审查",
@@ -9662,6 +9809,8 @@ export class Kernel {
             : "上下文已压缩。原文仍在卷宗，可随时回看。",
       });
       this.log("compacted", { before, after });
+      // 压缩后下一轮用完整台账重锚（只生效一次）：摘要不保证保留目标/在办单/决策
+      this.ledgerNeedsReanchor = true;
     }
     // 工具卡由 emit("tool") 统一落 feed，这里不重复
   }

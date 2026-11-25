@@ -305,6 +305,11 @@ export class ThreadStore {
     return path.join(this.dir, id, "pi");
   }
 
+  /** 运行台账（P0，2026-11-25）：目标 + 决策，按群一份 */
+  ledgerFile(id: string): string {
+    return path.join(this.dir, id, "ledger.json");
+  }
+
   saveState(id: string, state: ThreadState): void {
     fs.mkdirSync(this.dir, { recursive: true });
     const file = this.stateFile(id);

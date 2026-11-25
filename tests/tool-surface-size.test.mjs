@@ -32,8 +32,13 @@ import { estimateTokens } from "../dist/main/prompt-compiler.js";
  * 2026-11-23 P0：create_member.tools 改为**可省略**（省略时按角色 defaultTools 兜底，
  * 保证开发角色拿得到 edit_file）。为说清这一点，tools 描述加了一句约 +30 字符。
  * 同时基线本已到 8718（并行回合轮次里累积），故上限 8700→8900，留出余量。
+ *
+ * 2026-11-25 P0（运行台账）：新增两个**只读**工具 list_tasks / read_ledger，共 +412 字符
+ * （≈131 tokens）。它们换掉的是"逐单 check_progress"——长任务实测可查数十次、每次一整轮模型，
+ * 固定成本远高于这 131 tokens。这是 P0 唯一一次工具面前缀变化，按设计显式确认；
+ * 基线 9161，上限相应 8900→9200（留 39 字符余量，别再悄悄加）。
  */
-const MAX_ALL_CHARS = 8900;
+const MAX_ALL_CHARS = 9200;
 /** 2026-11-17 实测：13 件 4,440 字符 ≈ 1,357 tokens（巡检带着 assign_task，所以也吃到了 network 参数那 217 字符） */
 const MAX_PATROL_CHARS = 4600;
 
