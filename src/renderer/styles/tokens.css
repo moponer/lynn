@@ -6,8 +6,9 @@
 
    两种表面（不再是四种）：
      页面 / 卡片 = #FFFFFF（深色 #191919 / #242424）
-     侧栏 / 页头 = #F7F7F5（深色 #202020）
-     凹陷（输入/指标块/工具输出）= #F1F1EF（深色 #2C2C2C）
+     侧栏 / 页头 = #F8F8F8（深色 #202020）
+     凹陷（输入/指标块）= #F3F3F3（深色 #2C2C2C）
+     代码块 / 工具输出 / 表头：白底 + 发丝线，不再垫灰面（2026-11-23）
 
    文字四级：ink / ink-2 / ink-3 都过 AA(4.5)；
    ink-4 只用于占位符与禁用态（WCAG 对这两类不做 4.5 要求，阈值 3.0）。
@@ -19,12 +20,18 @@
 :root {
   /* ---------- 表面 ---------- */
   --desk:        #FFFFFF;   /* 页面 */
-  --desk-2:      #F7F7F5;   /* 侧栏 / 页头 / 底栏 */
-  --desk-3:      #F1F1EF;   /* 凹陷 */
+  /* 对话画布（2026-11-24 用户："每次都是更白底的卡片"）：中栏比白卡略沉一档，
+     白卡（--sheet 纯白）落在上面才看得出是一张卡。纯中性、只差几级明度，不发灰。 */
+  --canvas:      #FAFAFA;
+  /* 中性面去暖偏、提亮（2026-11-23 用户："消除灰色"）：原 Notion 取值 B 通道偏低，
+     带一层米黄暖偏，白页上读着发脏。改成纯中性（R=G=B）并靠近白，
+     侧栏/凹陷只留一档极淡的明度差负责分层（分割线已被用户禁掉，明度差是唯一分隔）。 */
+  --desk-2:      #F8F8F8;   /* 侧栏 / 页头 / 底栏 */
+  --desk-3:      #F3F3F3;   /* 凹陷 */
   --read:        #FFFFFF;
   --sheet:       #FFFFFF;   /* 卡片 */
-  --sheet-2:     #FBFBFA;   /* 卡片 hover */
-  --sheet-3:     #F1F1EF;   /* 卡片内嵌块 */
+  --sheet-2:     #FAFAFA;   /* 卡片 hover */
+  --sheet-3:     #F3F3F3;   /* 卡片内嵌块 */
 
   /* ---------- 墨色四级 ---------- */
   --ink:         #37352F;
@@ -65,21 +72,23 @@
   --ok-text:     #0F7B6C;
   --ok-wash:     rgba(15, 123, 108, .10);
 
-  /* ---------- 线与交互底 ---------- */
-  --rule:        #E9E9E7;
-  --rule-soft:   #F1F1EF;
-  --hover-bg:    rgba(55, 53, 47, .06);
-  --hover-bg-2:  rgba(55, 53, 47, .09);
+  /* ---------- 线与交互底 ----------
+     线与交互底也去暖偏（2026-11-23 打磨）：表面已中性化，发丝线/hover 若仍带
+     暖墨底（55,53,47）会在白纸上泛一层米黄。透明度保持原档，只换成纯中性底。 */
+  --rule:        #E8E8E8;
+  --rule-soft:   #F0F0F0;
+  --hover-bg:    rgba(0, 0, 0, .06);
+  --hover-bg-2:  rgba(0, 0, 0, .09);
   --on-accent:   #FFFFFF;
 
-  --edge:        rgba(55, 53, 47, .10);
+  --edge:        rgba(0, 0, 0, .10);
   --edge-focus:  var(--blue-line);
 
   /* 窗口关闭按钮的悬停底：Windows 系统红，与品牌朱砂 --seal 区分（这个只在×上用） */
   --win-close:   #C42B1C;
 
-  --scroll-thumb:       rgba(55, 53, 47, .16);
-  --scroll-thumb-hover: rgba(55, 53, 47, .28);
+  --scroll-thumb:       rgba(0, 0, 0, .16);
+  --scroll-thumb-hover: rgba(0, 0, 0, .28);
 
   /* ---------- 字体 ---------- */
   --f-display: "Archivo", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
@@ -153,8 +162,8 @@
   --w-input-xs: 80px; --w-input-sm: 160px; --w-input-md: 220px;
 
   --ctl-bg:        #FFFFFF;
-  --ctl-bg-hover:  rgba(55, 53, 47, .06);
-  --ctl-bg-active: rgba(55, 53, 47, .09);
+  --ctl-bg-hover:  rgba(0, 0, 0, .06);
+  --ctl-bg-active: rgba(0, 0, 0, .09);
   --ctl-fg:        var(--ink-2);
   --ctl-fg-strong: var(--ink);
   --ctl-shadow:    inset 0 0 0 1px var(--rule);
@@ -172,12 +181,14 @@
 
 html[data-mode="dark"] {
   --desk:        #191919;
+  --canvas:      #1C1C1C;
   --desk-2:      #202020;
   --desk-3:      #2C2C2C;
   --read:        #191919;
   --sheet:       #242424;
   --sheet-2:     #2C2C2C;
-  --sheet-3:     #333333;
+  /* 与亮色结构对齐（亮色 sheet-3=desk-3）：去掉暗色独有的一档 #333，减少灰带。 */
+  --sheet-3:     #2C2C2C;
 
   --ink:         #D4D4D4;
   --ink-2:       #A5A5A5;

@@ -264,7 +264,6 @@ export function Roster({
                   <button type="button" className="role-h" aria-expanded={opened} onClick={() => toggleRole(key)}>
                     <span className="tg-caret" aria-hidden>{opened ? "▾" : "▸"}</span>
                     <span className="t">{rg.role}</span>
-                    <span className="n">×{rg.members.length}</span>
                   </button>
                   {opened &&
                     rg.members.map((m) => (
@@ -372,11 +371,11 @@ export function Roster({
         {/* 模块头（2026-11-20 用户拍板）：
             · 管理入口平时不占视线 —— 鼠标移到这一行才浮出蓝色「管理配置」文字；
             · 不再有 ✕：宽屏右栏是常驻栏，窄屏是抽屉（点右侧遮罩或顶栏开关收起）。
-            两个动作都从常驻位挪走后，标题行只剩「我的团队 4 人 · 1 支队」。 */}
+            两个动作都从常驻位挪走后，标题行只剩「我的团队」。
+            人数/支队数不再挂在标题上（2026-11-25 用户："右栏标题人数也算乱"）。 */}
         <div className="panel-h roster-head">
           <div className="l">
             <span className="t">{t("roster.title")}</span>
-            <span className="n">{t("roster.count2", { n: rosterMembers.length, m: new Set(rosterMembers.map((m) => m.teamId)).size })}</span>
           </div>
           {onManageTeam && (
             <button type="button" className="roster-manage" onClick={onManageTeam} title={t("roster.manageHint")}>

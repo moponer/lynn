@@ -947,7 +947,7 @@ export function SettingsModal({
     try {
       const r = await window.lynn.rpc("model.save", {
         ...(isEdit ? { id: editingId! } : {}),
-        label: label.trim() || provider.trim(),
+        label: label.trim() || model.trim() || provider.trim(),
         provider: provider.trim(),
         baseUrl: baseUrl.trim(),
         model: model.trim(),
@@ -1806,7 +1806,7 @@ export function SettingsModal({
               <div className="sf-grid2">
                 <label className="sf-field">
                   <span className="sf-label">{t("model.labelField")}</span>
-                  <input className="sf-input" value={label} placeholder={provider || "我的模型"} onChange={(e) => setLabel(e.target.value)} />
+                  <input className="sf-input" value={label} placeholder={model || provider || "我的模型"} onChange={(e) => setLabel(e.target.value)} />
                 </label>
                 <label className="sf-field">
                   <span className="sf-label">{t("model.provider")}</span>

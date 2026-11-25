@@ -165,7 +165,6 @@ export function Ledger({
   const archived = desk.archived.filter((a) => !q || `${a.id} ${a.title}`.toLowerCase().includes(q.toLowerCase()));
   // 分组只用于渲染；archived 里的每一条仍原样保留，展开后可逐张打开 / 删除。
   const archiveGroups = groupArchived(archived);
-  const activeCount = desk.jobs.filter((j) => j.group !== "archived").length;
   /**
    * 交付箱：跨任务汇总「用户要带走的东西」，物理文件不搬家。
    *
@@ -256,7 +255,6 @@ export function Ledger({
           onClick={() => setView("threads")}
         >
           {t("rail.threads")}
-          <span className="n">{desk.threads.length}</span>
         </button>
         <button
           type="button"
@@ -264,7 +262,6 @@ export function Ledger({
           onClick={() => setView("jobs")}
         >
           {t("rail.jobs")}
-          <span className="n">{activeCount}</span>
         </button>
         <button
           type="button"
@@ -273,7 +270,6 @@ export function Ledger({
           title={t("ledger.outputsHint")}
         >
           {t("rail.outputs")}
-          <span className="n">{outputs.length}</span>
         </button>
         <button
           type="button"
@@ -379,14 +375,11 @@ export function Ledger({
                             )}
                             <span className="thread-prev">{th.lastPreview ?? ""}</span>
                           </span>
+                          {/* 未读只留一个安静的小点（2026-11-25 用户："数字徽章到处都很乱"）；
+                              具体条数悬停可见，不再每行挂一枚红色数字胶囊。 */}
                           {th.unread ? (
-                            <span className="thread-badge">{th.unread > 99 ? "99+" : th.unread}</span>
-                          ) : (
-                            th.counts &&
-                            th.counts.active > 0 && (
-                              <span className="thread-counts mono">{th.counts.active}</span>
-                            )
-                          )}
+                            <span className="thread-dot" title={th.unread > 99 ? "99+" : String(th.unread)} />
+                          ) : null}
                         </button>
                         <span className="thread-acts">
                           <button

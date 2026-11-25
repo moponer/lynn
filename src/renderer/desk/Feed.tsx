@@ -21,7 +21,6 @@ import { MemberAvatar } from "./MemberAvatar";
 import { LYNN_LOGO_DATA_URI } from "./lynn-logo.generated";
 import { FEED_MAX_VISIBLE, FEED_PAGE_SIZE, feedWindow, feedAwaitingLynn, nextVisibleCount, mergeSystemCards, buildFinalIndexMap } from "./feed-window";
 import type { I18nKey } from "../../shared/i18n-strings";
-import { MEMBER_REPORT_MARKERS, parseMemberReportState, type MemberReportState } from "../../shared/member-report";
 import { voiceBadge } from "../../shared/member-voice";
 
 /**
@@ -216,7 +215,6 @@ function FoldBody({ text }: { text: string }) {
       </div>
       {long && (
         <div className="feed-fold-bar">
-          <span className="feed-fold-hint">{open ? t("feed.foldHintLess") : t("feed.foldHintMore")}</span>
           <button type="button" className="feed-more" aria-expanded={open} onClick={toggle}>
             {open ? t("feed.foldLess") : t("feed.foldMore", { n: text.length })}
           </button>
@@ -308,22 +306,6 @@ function Who({
 }
 
 /**
- * 引用块（2026-11-22）：飞书里"回复某人 / 对谁说"是在气泡顶部一条浅色引用，
- * 不是名字后面的箭头。这里按同一语义画：`回复 <谁>：<被引用的内容>`。
- */
-function Quote({ to, subject }: { to?: string; subject?: string }) {
-  const t = useT();
-  if (!to) return null;
-  return (
-    <div className="msg-quote">
-      <span className="msg-quote-k">{t("feed.replyTo")}</span>
-      <span className="msg-quote-name">@{to}</span>
-      {subject && <span className="msg-quote-sub">：{subject}</span>}
-    </div>
-  );
-}
-
-/**
  * 渠道徽标：外部 IM 来的消息挂在谁身上。
  *
  * 为什么是"品牌色胶囊 + 图标 + 名字"：
@@ -390,7 +372,6 @@ function ChannelBadge({ source }: { source: string }) {
   return (
     <span
       className="fv-chan"
-      style={{ background: `color-mix(in srgb, ${meta.color} 18%, var(--sheet))` }}
       title={key === "桌面端" ? label : `${label} · ${t("feed.viaChannel")}`}
     >
       <span className="fv-chan-ic" style={{ color: meta.color }}>
@@ -548,7 +529,7 @@ function groupOf(prev: FeedCard | undefined, cur: FeedCard, next: FeedCard | und
  * 系统消息不在这里——它们改成"居中系统提示行"（见下方 .feed-sys-*），
  * 错误（code）与需要用户点按钮的（action）永远单独可见，绝不折叠。
  */
-const QUIET_BADGES = new Set(["进度", "出站", "工具", "放行", "已拦截", "记忆", "提醒", "心跳"]);
+const QUIET_BADGES = new Set(["进度", "出站", "工具", "放行", "已拦截", "记忆", "提醒", "心跳", "组队"]);
 function isQuietCard(c: FeedCard): boolean {
   if (c.code || (c.action && c.action !== "none")) return false;
   if (c.report || c.artifacts?.length) return false;
@@ -749,6 +730,9 @@ const FeedRow = memo(function FeedRow({
 }) {
   const t = useT();
     if (c.kind === "user") {
+      // 桌面端不标渠道（"你 桌面端"是废话）；只有外部渠道才标，本机/手机才分得清
+      const src = c.author?.source;
+      const extChannel = src && src !== "desktop" && src !== "桌面端" ? src : undefined;
       return (
         <div className={`feed-item msg me ${GRP_CLASS[grp]}${cont ? " cont" : ""}`}>
           <MsgActions text={c.text} />
@@ -761,7 +745,7 @@ const FeedRow = memo(function FeedRow({
               <Who
                 name={t("feed.you")}
                 tone="user"
-                channel={c.author?.source ?? "desktop"}
+                channel={extChannel}
                 meta={c.meta || c.createdAt}
               />
             )}
@@ -788,8 +772,16 @@ const FeedRow = memo(function FeedRow({
             <Mentions mentions={c.mentions} text={c.text} />
             {c.thinking && <ThinkingBlock text={c.thinking} live={Boolean(c.streaming) && !(c.text ?? "").trim()} />}
             <div className={`chat-bubble feed-text ${GRP_CLASS[grp]}`}>
-              <RichText text={c.text ?? ""} streaming={c.streaming} />
-              {c.streaming && <span className="caret" />}
+              {/* 流式时用 RichText + 光标；说完若还很长，折叠成"展开全文"——
+                  群是对话不是文档（2026-11-25）：长回复默认只露前面一段。 */}
+              {c.streaming ? (
+                <>
+                  <RichText text={c.text ?? ""} streaming />
+                  <span className="caret" />
+                </>
+              ) : (
+                <FoldBody text={c.text ?? ""} />
+              )}
             </div>
           </div>
         </div>
@@ -844,19 +836,11 @@ const FeedRow = memo(function FeedRow({
       what = what.replace(/^[·\-—:：\s]+/, "");
       // 2026-11-22：剥完前缀若只剩内部任务号（task-xxxx-N），不摆给用户看——那是技术噪音。
       if (/^task-[a-z0-9]+-\d+$/i.test(what)) what = "";
-      const headTag = `${badge}${c.count && c.count > 1 ? ` ×${c.count}` : ""}`;
-      // 任务号 / 轮次 / 耗时是尾注，不进一行头：群聊头部只回答"谁、什么时候"。
-      // 任务号只在一组的第一条上出现，连续发言不重复同一张工单的编号。
-      const foot = [!cont ? c.jobId : undefined, c.meta].filter(Boolean).join(" · ");
+      // 任务号 / 轮次 / 耗时只进悬停提示，不当正文摆出来（2026-11-24 用户："去掉噪音"）。
       const hint = [speaker, what, c.jobId, c.meta].filter(Boolean).join(" · ");
-      // 对谁说话一律用 @角色：成员的回报 @风铃；风铃派单/定向 @被点名的成员
-      const mentionNames = (c.mentions ?? []).map((m) => (m.kind === "lynn" ? t("feed.toLynn") : m.name));
-      const to =
-        a.kind === "member" && (badge === "回报" || badge === "汇报")
-          ? t("feed.toLynn")
-          : mentionNames.length
-            ? mentionNames.join("、")
-            : undefined;
+      // 正文只有 @某人（或空）＝没有信息量：退回动作标题（what），别再铺一张几乎空白的大卡。
+      const bodyRaw = String(c.body ?? "").trim();
+      const bodyIsTrivial = bodyRaw === "" || /^(@[^\s@]+\s*)+$/.test(bodyRaw);
       return (
         <div
           className={`feed-item msg talk author-${a.kind} ${GRP_CLASS[grp]}${cont ? " cont" : ""}`}
@@ -876,29 +860,26 @@ const FeedRow = memo(function FeedRow({
                 name={speaker}
                 tone={a.kind === "member" ? "member" : a.kind === "lynn" ? "lynn" : "system"}
                 meta={c.createdAt}
-                role={a.role}
-                voice={a.voice}
                 hint={hint}
               />
             )}
             <div className={`chat-bubble talk feed-text ${GRP_CLASS[grp]}`}>
-              <span className="msg-stamp">{headTag}</span>
-              <Quote to={to} />
               {c.progress ? (
                 <ProgressBlock progress={c.progress} />
               ) : c.report ? (
                 <ReportBlock card={c} onPreview={onPreview} onRefMenu={onRefMenu} />
-              ) : a.kind === "member" && badge === "回报" && c.body ? (
+              ) : a.kind === "member" && badge === "回报" && c.body && !bodyIsTrivial ? (
                 <MemberReportBrief card={c} onPreview={onPreview} onRefMenu={onRefMenu} />
               ) : c.artifacts?.length ? (
                 <>
                   <ReportBlock card={c} onPreview={onPreview} onRefMenu={onRefMenu} />
-                  {c.body ? <FoldBody text={c.body} /> : null}
+                  {!bodyIsTrivial ? <FoldBody text={c.body ?? ""} /> : null}
                 </>
-              ) : c.body ? (
-                <FoldBody text={c.body} />
+              ) : !bodyIsTrivial ? (
+                <FoldBody text={c.body ?? ""} />
+              ) : what ? (
+                <span className="feed-text">{what}</span>
               ) : null}
-              {foot && <span className="msg-foot mono">{foot}</span>}
             </div>
           </div>
         </div>
@@ -907,8 +888,10 @@ const FeedRow = memo(function FeedRow({
     return (
       <details
         className={`feed-item tool${progress ? " progress" : ""}${live ? " live" : ""}${sameJob ? " same-job" : ""}`}
-       
-        open
+        data-badge={badge}
+        /* 2026-11-24：机器日志默认收起（未完成/崩溃等一大段报错不再糊在对话里），
+           进度/汇报仍默认展开；点摘要即可展开。 */
+        open={live || progress || badge === "汇报"}
       >
         <summary>
           <span className="feed-badge">
@@ -938,7 +921,7 @@ const FeedRow = memo(function FeedRow({
         ) : progress ? (
           <TrackLines text={c.body ?? ""} />
         ) : (
-          c.body && <FoldBody text={c.body} />
+          c.body && <FoldBody text={c.body ?? ""} />
         )}
       </details>
     );
@@ -1192,50 +1175,6 @@ function ArtifactChips({
   );
 }
 
-/** 回报标签的语气色：与四态语义对齐（完成=青绿 / 有保留=铜 / 受阻缺料=朱砂 / 没标=中性） */
-const REPORT_TONE: Record<MemberReportState | "plain", "ok" | "brass" | "seal" | "muted"> = {
-  done: "ok",
-  reserved: "brass",
-  blocked: "seal",
-  missing: "seal",
-  plain: "muted",
-};
-
-/**
- * 从回报正文里取「结论那一句」。
- *
- * 成员的书写约定是首行标状态（【完成】/【完成有保留】/…，见 shared/member-report.ts），
- * 但实测有人会写成【验收结论】【结果】这类自定义标记 —— 所以这里不认死四态：
- * 方括号里的字直接当标签，后面那句当结论。表格行、标题行、列表符号都跳过，
- * 因为它们属于"核对过程"，不是结论。
- */
-function reportHead(
-  body: string,
-  state: MemberReportState | "plain",
-): { tag: string; line: string } {
-  const first =
-    body
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .find((s) => Boolean(s) && !s.startsWith("|") && !s.startsWith("#")) ?? "";
-  const m = /^【([^】]{1,12})】\s*(.*)$/u.exec(first);
-  const tag = m?.[1] ?? (state === "plain" ? "" : MEMBER_REPORT_MARKERS[state].marker.replace(/[【】]/g, ""));
-  const text = (m ? m[2] : first)
-    .replace(/[*_`>#]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  return { tag, line: text.length > 160 ? `${text.slice(0, 160)}…` : text };
-}
-
-/**
- * 成员回报的「结论」视图（2026-11-20 用户拍板）。
- *
- * 原来回报卡把成员交回的整篇 markdown 铺进对话：一屏 1500 字、里面还有逐条核对表，
- * 真正要读的只有第一句结论。现在默认只画两样东西 ——
- *   ① 结论：状态标签 + 第一句（超 160 字截断）；
- *   ② 产物：点一下即内置预览。
- * 全文与核对过程留在「展开」里（默认收起），卷宗里也一直有。
- */
 /**
  * 推进式进度卡（P1-D，2026-11-22）：成员 update 回报的结构化四格。
  * 用户要的就是「已完成 / 下一步 / 预计 / 困难」——一行一眼看清，不是整段正文。
@@ -1279,32 +1218,31 @@ function MemberReportBrief({
 }) {
   const t = useT();
   const body = card.body ?? "";
-  const state = parseMemberReportState(body);
-  const head = reportHead(body, state);
   const hasFiles = Boolean(card.artifacts?.length);
   /**
-   * 成员回报只给"一句话总结 + 产物入口"（2026-11-22 用户拍板）：
-   * 回报是给人看结论的，不是把整篇表格贴进对话；具体数据在产物文档里，
-   * 点一下就能内置预览 —— 这里明确告诉接收对象"东西在这里，自己去看"。
-   * 不再提供"展开全文"（一屏 1500 字的核对表没人读，卷宗里一直有）。
+   * 群里只给重点（2026-11-25 用户："群里不是交接文档，是对话，详情从别处看"）：
+   * 回报卡只展示结论那一句（≤160 字）+ 产物入口；
+   * 完整回报写进 deliverables / 卷宗，不把整篇贴进对话。
    */
+  const summary = (() => {
+    const line =
+      body
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .find((s) => Boolean(s) && !s.startsWith("|") && !s.startsWith("#")) ?? "";
+    const text = line.replace(/[*_`>#]/g, "").replace(/\s+/g, " ").trim();
+    return text.length > 160 ? `${text.slice(0, 160)}…` : text;
+  })();
   return (
     <div className="feed-brief">
-      <div className="fb-line">
-        {head.tag && (
-          <span className="fb-tag" data-tone={REPORT_TONE[state]}>
-            {head.tag}
-          </span>
-        )}
-        <span className="fb-text">{head.line || t("feed.reportDone")}</span>
-      </div>
+      <span className="feed-text">{summary || t("feed.reportDone")}</span>
       {hasFiles ? (
         <div className="fb-attach">
           <span className="fb-attach-k">{t("feed.artifactHere")}</span>
           <ArtifactChips card={card} onPreview={onPreview} onRefMenu={onRefMenu} />
         </div>
       ) : (
-        <div className="fb-note">{t("feed.reportNoDoc")}</div>
+        <span className="fb-note">{t("feed.reportNoDoc")}</span>
       )}
     </div>
   );

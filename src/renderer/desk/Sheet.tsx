@@ -208,7 +208,7 @@ export function Sheet({
     // 所以不能说「说吧，要办什么」——先给一个明确的开场动作。
     return (
       <div className="sheet blank-sheet">
-        <div className="sheet-head">
+        <div className="sheet-head desk-head">
           <div className="sheet-eyebrow">
             <span>{t("sheet.lynn")}</span>
             <span style={{ opacity: 0.4 }}>/</span>
@@ -232,7 +232,7 @@ export function Sheet({
   if (!job) {
     return (
       <div className="sheet">
-        <div className="sheet-head">
+        <div className="sheet-head desk-head">
           {/* 眉标删掉（2026-11-13）：它和下面的标题说的是同一个名字，一个页面两个标题就是噪音。
               有群就报群名（此前永远写「还没有选中工单」，下面还压着常驻的「说吧，要办什么」——
               那本来是空态引导，有对话时还挂着，整栏看着像一个没开始过的页面）。 */}
@@ -293,7 +293,7 @@ export function Sheet({
 
   return (
     <div className="sheet">
-      <div className="sheet-head">
+      <div className="sheet-head desk-head">
         <div className="sheet-eyebrow">
           {/* D2 信息唯一归属：工单号只在 crumbs + titleblock，眉标不再报一遍；角色归右栏成员卡（同屏两遍就是噪音） */}
           <span className="team">{job.teamName ?? job.teamId}</span>

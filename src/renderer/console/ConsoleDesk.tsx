@@ -479,7 +479,6 @@ export function ConsoleDesk(props: ConsoleViewProps) {
               else onExit();
             }}
           />
-          <span className="cs-div" />
           <span className="cs-thread" title={desk.thread.title || "没有会话"}>
             {desk.thread.title || "没有会话"}
           </span>
@@ -524,7 +523,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
               ? `待办 ${pending.length + waiting.length}`
               : stuck.length
                 ? `卡点 ${stuck.length}`
-                : "侦听中"}
+                : "战果"}
           </button>
         </div>
         <div className="cs-top-r">
@@ -547,7 +546,6 @@ export function ConsoleDesk(props: ConsoleViewProps) {
               </span>
             )}
           </div>
-          <span className="cs-div" />
           {/* 操作区：抽屉入口与视图切换，功能相近的挨在一起 */}
           <div className="cs-actions">
             <button
@@ -574,7 +572,6 @@ export function ConsoleDesk(props: ConsoleViewProps) {
               流水
             </button>
           </div>
-          <span className="cs-div" />
           {/* 系统区：时钟 / 窗口键（回任务台已由顶栏切换器承担） */}
           <div className="cs-system">
             <Clock paused={!visible} />
@@ -598,9 +595,7 @@ export function ConsoleDesk(props: ConsoleViewProps) {
                     <span className="ring" />
                     <span className="sweep" />
                   </div>
-                  <div className="cs-idle-t">
-                    侦听中 <b>···</b>
-                  </div>
+                  <div className="cs-idle-t">{t("console.ordersEmpty")}</div>
                   <div className="cs-idle-s mono">最后信号 {hhmm(desk.queue[desk.queue.length - 1]?.at)}</div>
                 </div>
               ) : (

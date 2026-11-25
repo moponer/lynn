@@ -20,6 +20,23 @@ import "../styles/model-switcher.css";
  * 交互：点芯片展开菜单，选模型即切本对话；菜单里单列一行"跟随全局默认"。
  * 切换后只刷新自己的状态——模型库本身由设置页管，这里不提供增删改。
  */
+/**
+ * 显示「模型名」，而不是「供应商名」（2026-11-23 用户）。
+ *
+ * 历史原因：未命名模型落盘时会回落到 provider（供应商），
+ * 芯片上于是显示成 "MiniMax" / "DeepSeek" 这类供应商名，而不是真正的模型。
+ * 现在优先用 model（真正的模型名）；只有 label 是用户自起的别名
+ * （既不是供应商、也不等于模型名）时才用别名。
+ */
+function modelNameOf(m?: ModelEntryView): string {
+  if (!m) return "";
+  const label = (m.label ?? "").trim();
+  const model = (m.model ?? "").trim();
+  const provider = (m.provider ?? "").trim();
+  if (label && label !== provider && label !== model) return label;
+  return model || label || provider;
+}
+
 export function ModelSwitcher({ threadId }: { threadId?: string }) {
   const t = useT();
   const [models, setModels] = useState<ModelEntryView[]>([]);
@@ -75,7 +92,7 @@ export function ModelSwitcher({ threadId }: { threadId?: string }) {
         disabled={busy}
         title={
           current
-            ? `${current.label} · ${current.provider} / ${current.model}${explicit ? "（本对话指定）" : "（跟随全局默认）"}`
+            ? `${modelNameOf(current)} · ${current.provider}${explicit ? "（本对话指定）" : "（跟随全局默认）"}`
             : t("model.topNone")
         }
         onClick={() => {
@@ -85,7 +102,7 @@ export function ModelSwitcher({ threadId }: { threadId?: string }) {
         }}
       >
         <VendorBadge provider={current?.provider} label={current?.label} baseUrl={current?.baseUrl} size={16} />
-        <span className="model-chip-name">{current?.label ?? t("model.topNone")}</span>
+        <span className="model-chip-name">{modelNameOf(current) || t("model.topNone")}</span>
         {explicit && <span className="model-chip-tag">{t("model.topThread")}</span>}
         <Icon name="chev" size="xs" />
       </button>
@@ -106,7 +123,7 @@ export function ModelSwitcher({ threadId }: { threadId?: string }) {
             <span className="jobmenu-title">{t("model.topTitle")}</span>
           </div>
           <div className="jobmenu-sub mono">
-            {t("model.topCurrent", { name: current?.label ?? t("model.topNone") })}
+            {t("model.topCurrent", { name: modelNameOf(current) || t("model.topNone") })}
           </div>
           <div className="jobmenu-sep" />
           {models.length === 0 && <p className="sf-empty">{t("model.topEmpty")}</p>}
@@ -122,10 +139,14 @@ export function ModelSwitcher({ threadId }: { threadId?: string }) {
               {/* 名称与 id 分两行：id 是"这一行到底是哪个模型"的唯一凭据，不能挤在 10px 的 <small> 里 */}
               <span className="model-item-text">
                 <span className="jobmenu-title">
-                  {m.label}
+                  {modelNameOf(m)}
                   {m.isDefault && <em className="jobmenu-badge">{t("model.topDefault")}</em>}
                 </span>
-                <span className="mono model-item-meta">{m.provider} / {m.model}</span>
+                {/* 标题已是模型名时只补供应商；标题是自起别名时把真实模型号也带上，
+                    别丢「这一行到底是哪个模型」这个唯一凭据。 */}
+                <span className="mono model-item-meta">
+                  {modelNameOf(m) === (m.model ?? "").trim() ? m.provider : `${m.provider} / ${m.model}`}
+                </span>
               </span>
               {m.id === activeId && <Icon name="check" size="sm" />}
             </button>

@@ -900,6 +900,7 @@ export const ZH_STRINGS = {
 
   // ===== 全景台与通用补充（2026-11-18 设计系统重建时补齐）=====
   "console.orders": "来令",
+  "console.ordersEmpty": "还没有来令",
   "console.battle": "战局",
   "console.situation": "态势",
   "console.stream": "流水",
@@ -2249,6 +2250,7 @@ export const EN_STRINGS: Record<string, string> = {
 
   // ===== Console & shared (added 2026-11-18) =====
   "console.orders": "Orders",
+  "console.ordersEmpty": "No orders yet",
   "console.battle": "Missions",
   "console.situation": "Situation",
   "console.stream": "Stream",

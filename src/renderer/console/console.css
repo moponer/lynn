@@ -52,12 +52,6 @@
   color: var(--blue-text);
   flex: none;
 }
-.cs-div {
-  width: 1px;
-  height: 14px;
-  background: var(--rule);
-  flex: none;
-}
 .cs-thread {
   font-size: var(--fs-meta);
   color: var(--ink-2);
@@ -110,7 +104,8 @@
 .cs-top-r {
   display: flex;
   align-items: center;
-  gap: var(--sp-6);
+  /* 去掉竖分隔线后，分组靠更大的留白（2026-11-25） */
+  gap: var(--sp-9);
 }
 /* 顶栏三组：读数 / 操作 / 系统。分组靠留白与竖线，不靠颜色。 */
 .cs-readouts,
@@ -152,7 +147,6 @@
 .cs-readout.quiet b {
   color: var(--ink-3);
 }
-.cs-top-r .cs-div { height: 18px; opacity: .6; }
 .cs-tool {
   font-family: var(--f-mono);
   font-size: var(--fs-label);
