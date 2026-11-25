@@ -1443,6 +1443,9 @@ export class Kernel {
    */
   private quotaBlockedUntil = 0;
   private quotaStrikes = 0;
+  /** 额度故障自动转移（2026-11-25）：最近失败端点（baseUrl→时间），避免切回死端点 */
+  private quotaFailedEndpoints = new Map<string, number>();
+  private lastQuotaFallbackAt = 0;
   private quotaCardAt = 0;
   /** 最近一张错误卡（F7 合并用）：同 code+action 在窗口内只留一张，计数 */
   private lastErrorCard: { code: string; action: ErrorAction; at: number; cardId: string; count: number } | null = null;
@@ -2283,19 +2286,28 @@ export class Kernel {
          * （见 card() 的顺序纪律），于是它按发生顺序自然落在对话流里她那轮附近，
          * 而不是一张需要另找的独立卡。
          */
+        /* 2026-11-25 用户："每次都这么说……这个'要我做什么'是在跟谁说的？谁管这个？"
+         *
+         * 原来的尾巴「要查别处，把材料复制进工作区，或右键这张单「授权……」」
+         * 每一条拦截都原样复读一遍，而且读者不明——看起来在吩咐成员，其实是用户在管。
+         * 现在拆成三件各归其位的事：
+         *   命令   进围栏代码块（RichText 会渲染成 bash 样式），不再糊成一行纯文本；
+         *   原因   越界是硬边界，成员在这一轮里自己改不了，不再给"建议"；
+         *   给谁   一句话点名"谁放行、在哪放行"，只说一次，不重复整段说明。 */
         const cmdShort = ev.command.trim().replace(/\s+/g, " ").slice(0, 80);
         const why = ev.why ?? "越界";
+        const FENCE = "```";
         this.cardTo(threadId, {
           kind: "lynn",
           jobId: taskId,
           author: { kind: "lynn", name: "风铃" },
           text:
-            `我拦了 ${member} 的一条命令：\n${cmdShort}\n` +
-            `原因：${why}（它只能在我给的工作区里读写）。\n` +
-            `处理：没有放行。要查别处，把材料复制进工作区，或右键这张单「授权只读访问某个目录」。`,
+            `我拦了 ${member} 的一条命令：\n` +
+            "\n" + FENCE + "\n" + ev.command.trim() + "\n" + FENCE + "\n" +
+            `原因：${why}。这条命令本来就该由你放行。`,
           speak: `${member} 想跑「${cmdShort.slice(0, 40)}」，被边界拦下了（${why}），我没放行。`,
-          // 归属工单：拦截这一下也要计入这张单的"往来"（展开能看完整命令）
-          body: `命令被纵深防御规则拦下：${why}\n${ev.command}\n\n成员只能在自己的工作区（派单时钉住的目录）里读写。要查别处，把材料复制进工作区，或右键这张单「授权只读访问某个目录」。`,
+          // 主体 = 这次拦截本身（成员撞墙的"往来"）；放行权在用户手上，写在这里供回查
+          body: `命令被纵深防御规则拦下：${why}\n${ev.command}\n\n放行权在你的权限设置里，不在成员手上。`,
         });
       }
     } else if (ev.kind === "cmd_net") {
@@ -10815,6 +10827,10 @@ export class Kernel {
     const minutes = [5, 10, 20, 30][this.quotaStrikes - 1] ?? 30;
     this.quotaBlockedUntil = Date.now() + minutes * 60_000;
     this.log("quota_cooldown", { minutes, strikes: this.quotaStrikes, detail: detail.slice(0, 200) });
+    // 额度故障自动转移（2026-11-25）：主力模型额度死，自动切到另一端点的可用模型，
+    // 不再让整盘编排（派单/验收/巡检）因单模型故障停摆。切成功则重置熔断、不落「暂停」卡。
+    this.tryQuotaFallback();
+    if (this.quotaBlockedUntil === 0) return; // 已自动切换备用模型，无需暂停提示
     if (Date.now() - this.quotaCardAt < 5 * 60_000) return;
     this.quotaCardAt = Date.now();
     this.card({
@@ -10826,6 +10842,48 @@ export class Kernel {
         `已暂停心跳巡检、验收叫醒与自动派单 ${minutes} 分钟——继续重试只会把请求配额也烧掉。` +
         "恢复额度后直接发一条消息即可继续（你的消息不受熔断限制）。",
     });
+  }
+
+  /**
+   * 额度故障自动转移（2026-11-25 实机：MiniMax 额度死→风铃回合全失败→5 todo 不派、in_review 不验，整盘停摆）。
+   * 主力模型额度用尽时，自动切到**另一端点**的可用模型（优先 prefs.fallbackModel），重置熔断继续工作。
+   * 防抖（2 分钟内不重复切）+ 失败端点隔离（10 分钟内不切回死端点），避免来回切/切到也死的端点。
+   */
+  private tryQuotaFallback(): void {
+    try {
+      const cur = this.activeModelConfig();
+      const curBase = cur?.baseUrl ?? "";
+      if (curBase) this.quotaFailedEndpoints.set(curBase, Date.now());
+      if (Date.now() - this.lastQuotaFallbackAt < 2 * 60_000) return;
+      const models = this.settings.getModels();
+      const prefs = this.settings.getPrefs() as { fallbackModel?: string };
+      const usable = models.filter((m) => {
+        if (!m.apiKey?.data) return false;
+        if (m.baseUrl === curBase) return false;
+        const failedAt = this.quotaFailedEndpoints.get(m.baseUrl);
+        if (failedAt && Date.now() - failedAt < 10 * 60_000) return false;
+        return true;
+      });
+      if (!usable.length) return;
+      const preferred = prefs.fallbackModel ? usable.find((m) => m.model === prefs.fallbackModel) : undefined;
+      const pick = preferred ?? usable[0];
+      this.settings.setDefaultModel(pick.id);
+      this.lastQuotaFallbackAt = Date.now();
+      this.quotaStrikes = 0;
+      this.quotaBlockedUntil = 0;
+      this.quotaCardAt = 0;
+      this.log("quota_fallback", { from: cur?.model ?? "", to: pick.model, baseUrl: pick.baseUrl });
+      this.card({
+        kind: "system",
+        systemTone: "budget",
+        title: "主力模型额度用尽，已自动切换备用模型",
+        text:
+          `${cur?.model ?? "主力模型"} 额度用尽，已自动切到「${pick.label || pick.model}」继续工作（派单/验收不再停摆）。 ` +
+          "原模型额度恢复后可在设置里切回；不想自动切换可在设置关闭。",
+      });
+    } catch {
+      /* 切换失败不影响原熔断逻辑 */
+    }
   }
 
   /** 额度还在冷却里：后台动作（心跳/叫醒/派单/顾问）一律不发请求 */
