@@ -237,6 +237,8 @@ export interface MemberRunInput {
    * 没有它，成员会把已通过的部分推翻重做——既费轮次，也让"改了什么"无法核对。
    */
   focus?: string[];
+  /** 上一轮已确认事实（2026-11-25 续跑）：重派时据此避免重复勘察，不从零读起 */
+  facts?: MemberFact[];
   /** 轮次上限覆盖（派单时指定）；缺省用岗位档案 limits.maxTurns */
   maxTurns?: number;
   /**
@@ -787,6 +789,22 @@ export function memberTaskIntro(input: MemberRunInput): string {
         "- 已经通过的部分**不要推翻重做**：保持原样，把力气放在上面这几条。改完在回报里逐条说明改了什么、在哪能看出来。",
       ].join("\n"),
     );
+  }
+  // 事实账本续跑（2026-11-25）：重派时把上一轮已读区间/已写文件交给成员，
+  // 别从零重新勘察——这是「重派续跑而非中止重来」的落点，直接提速。
+  if (input.facts?.length) {
+    const reads = input.facts.filter((f) => f.kind === "read").slice(-12);
+    const writes = input.facts.filter((f) => f.kind === "write").slice(-8);
+    if (reads.length || writes.length) {
+      parts.push(
+        [
+          "【上一轮已确认的事实（接着做，别重复勘察）】",
+          ...reads.map((f) => `- 已读 ${f.path}（${f.detail}）——内容已知，需要时直接引用，不必再整篇读`),
+          ...writes.map((f) => `- 已写 ${f.path}（${f.detail}）——已在磁盘，别从零重写`),
+          "接着这些事实往下做；只有事实不够或已过期才重新核实。",
+        ].join("\n"),
+      );
+    }
   }
   /**
    * 结构化验收表（2026-11-24 契约 v2）：每条标准带稳定 id，成员逐条交判定。

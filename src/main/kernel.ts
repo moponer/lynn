@@ -5816,6 +5816,8 @@ export class Kernel {
       lessons: this.memberLessonsFor(profile, brief),
       // 打回后的重派：只重做这几条（2026-11-15），别把已通过的部分推翻
       focus: recNow?.reworkFocus?.items,
+      // 事实账本续跑（2026-11-25）：上一轮已读/已写交给成员，重派不从零勘察
+      facts: recNow?.run?.facts,
       signal: controller.signal,
       workdir,
       // GUI 验收（2026-11-20）：窗口授权按任务落盘，成员只能操作本任务绑定的那个窗口

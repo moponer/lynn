@@ -113,6 +113,23 @@ test("Kernel：重派交接优先用事实账本（路径+区间），不是动�
     assert.match(plan.brief, /第 172-421 行/, "交接要带具体区间");
     assert.match(plan.brief, /CONFIG-FACTS\.md/, "交接要带已有产物");
     assert.doesNotMatch(plan.brief, /读取 data\/profile\.yaml/, "不该再塞动作标签");
+test("续跑注入：memberTaskIntro 渲染上一轮已确认事实（别重复勘察）", async () => {
+  const { memberTaskIntro } = await import("../dist/main/member-runner.js");
+  const input = {
+    profile: profile(), brief: "【目标】勘察", deadline: "30 分钟", tools: ["read_file"],
+    facts: [
+      { kind: "read", path: "src/a.ts", detail: "第 1-200 行", at: 1 },
+      { kind: "write", path: "out.md", detail: "1200 字节", at: 2 },
+    ],
+  };
+  const intro = memberTaskIntro(input);
+  assert.match(intro, /上一轮已确认的事实/, "应有事实段");
+  assert.match(intro, /已读 src\/a.ts/, "应列已读区间");
+  assert.match(intro, /已写 out.md/, "应列已写文件");
+  assert.match(intro, /别重复勘察|不必再整篇读/, "应提示别重读");
+  const noFacts = memberTaskIntro({ ...input, facts: [] });
+  assert.doesNotMatch(noFacts, /上一轮已确认的事实/, "无事实不渲染该段");
+});
   } finally {
     await kernel.dispose();
   }
