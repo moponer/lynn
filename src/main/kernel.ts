@@ -5953,6 +5953,11 @@ export class Kernel {
       maxTurns: compileGate.limits.maxTurns,
       // 墙钟预算进成员：轮次之外的另一道约束，用来在 50% / 75% 时提醒"先落盘"
       budgetMinutes: compileGate.limits.wallClockMin,
+      // 墙钟硬截止（P1，2026-11-26）：短任务（<60min）默认硬杀；长任务默认只软提醒，
+      // settings.memberHardDeadline 可显式覆盖（true=长任务也硬杀 / false=全软）。
+      hardDeadline:
+        (this.settings.getPrefs() as { memberHardDeadline?: boolean }).memberHardDeadline ??
+        ((compileGate.limits.wallClockMin ?? 0) > 0 && (compileGate.limits.wallClockMin ?? 0) < 60),
       forbidden: recNow?.forbidden,
       priority: recNow?.priority,
       mode: recNow?.mode,
@@ -6199,6 +6204,8 @@ export class Kernel {
         taskId,
         dataRoot: this.dataRoot,
         journalPath: memberInput.journalPath,
+        hardDeadline: memberInput.hardDeadline,
+        graceMs: memberInput.graceMs,
         projectName: memberInput.projectName,
         scratchDir: memberInput.scratchDir,
         model: memberInput.model,
@@ -6316,6 +6323,8 @@ export class Kernel {
             this.setTaskRun(taskId, { type: "block", reason: "轮次/预算用尽未交回报", reportState: "plain" });
           } else if (result.status === "aborted") {
             this.setTaskRun(taskId, { type: "cancel" });
+          } else if (result.status === "timeout") {
+            this.setTaskRun(taskId, { type: "block", reason: "到硬截止未收尾", reportState: "plain" });
           } else if (result.status === "error") {
             this.setTaskRun(taskId, { type: "error", reason: result.error ?? "成员执行出错" });
           }
@@ -6362,8 +6371,8 @@ export class Kernel {
          */
         this.noteMemberOutcomeToPool(profile, taskId, result, maxTurns ?? profile.limits?.maxTurns ?? 0);
         // 失败计数（重派雪球熔断）+ 额度熔断：成员侧撞 429 时不再让风铃接着派
-        // 崩溃不算成员失败：journal 已保留阶段产出，按 crash 归因，别让它消耗重派额度
-        if (!result.crashed) this.noteTaskFailure(taskId, result.status);
+        // 崩溃/硬截止不算成员失败：journal 已保留阶段产出，按 crash/timeout 归因，别消耗重派额度
+        if (!result.crashed && result.status !== "timeout") this.noteTaskFailure(taskId, result.status);
         if (result.status === "error" && result.error && isQuotaMessage(result.error)) {
           this.noteQuotaExhausted(result.error);
         }
@@ -6458,6 +6467,32 @@ export class Kernel {
               `${member}这一轮停下了` +
               (produced.length ? `，已写出的 ${produced.length} 个文件都在工作区。` : "，还没写出文件。"),
           });
+          return;
+        }
+        if (result.status === "timeout") {
+          this.cardTo(runThreadId, {
+            kind: "tool", badge: "超时", jobId: taskId,
+            title: `${member} 到硬截止停下 · ${taskId}`,
+            meta: `${result.turns} 轮 · ${used}s${produced.length ? ` · 已写 ${produced.length} 个文件` : ""}`,
+            body: result.report,
+            speak:
+              `${member}到硬截止停下了「${(recNow?.title ?? taskId).replace(/\s+/g, " ").slice(0, 20)}」` +
+              (produced.length ? `，已写出 ${produced.length} 个文件` : "") +
+              "，最后结论已保留。",
+          });
+          try {
+            this.taskStore.transition(taskId, "blocked", {
+              blockedReason: "timeout",
+              note: `到硬截止（${result.turns} 轮）未收尾；已保留最后结论与已写文件`,
+            });
+          } catch {
+            /* 状态已经不在可迁移范围内就不强改 */
+          }
+          this.escalateBlockedToLynn(
+            taskId,
+            "到硬截止停下；已保留最后结论与已写文件，判断补做/重派（别从零勘察）",
+            runThreadId,
+          );
           return;
         }
         /**

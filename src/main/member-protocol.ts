@@ -61,6 +61,10 @@ export interface WorkerMemberInput {
   dataRoot?: string;
   /** 运行 journal（P1，2026-11-26）：每轮追加，worker 崩溃时宿主据此兜底 */
   journalPath?: string;
+  /** 墙钟硬截止（P1，2026-11-26）：短任务默认开；长任务默认只软提醒 */
+  hardDeadline?: boolean;
+  /** 硬截止后的收尾宽限（毫秒；缺省 90s） */
+  graceMs?: number;
   projectName?: string;
   scratchDir?: string;
   model: { baseUrl: string; apiKey: string; model: string };

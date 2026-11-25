@@ -165,6 +165,7 @@ const BLOCKED_LABEL: Record<string, string> = {
   crash: "执行进程崩了",
   member_stuck: "成员报缺料/受阻",
   model_error: "模型端点故障",
+  timeout: "到硬截止",
 };
 
 function clip(text: string | undefined, max: number): string {

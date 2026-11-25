@@ -478,3 +478,27 @@ test("runMemberTask：每轮追加 run journal（崩溃兜底能读到最后进�
   assert.ok(last.producedFiles.includes("report.md"), "崩溃兜底要能看到已写文件");
   assert.ok(last.usage.prompt > 0, "usage 要按轮记录");
 });
+
+test("runMemberTask：硬截止到点+宽限结束 → status timeout，保留最后结论", async () => {
+  const wd = tmpWorkdir();
+  const chat = async () => {
+    await new Promise((r) => setTimeout(r, 180));
+    return { content: "已读完材料，准备写报告", toolCalls: [], promptTokens: 10, completionTokens: 5 };
+  };
+  const r = await runMemberTask({
+    profile: profile({ limits: { maxTurns: 6, budgetTokens: 300000, wallClockMin: 20 } }),
+    brief: "超时任务",
+    deadline: "今天",
+    tools: ["write_file"],
+    workdir: wd,
+    budgetMinutes: 0.002, // 120ms，测试用
+    hardDeadline: true,
+    graceMs: 60,
+    model: { baseUrl: "http://x", apiKey: "k", model: "m" },
+    chatFn: chat,
+  });
+  assert.equal(r.status, "timeout");
+  assert.match(r.report, /超时/);
+  assert.match(r.report, /已读完材料/, "最后文本不能丢");
+  assert.equal(r.error, "timeout");
+});

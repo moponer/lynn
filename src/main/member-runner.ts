@@ -93,6 +93,23 @@ const FUNCTIONAL_ACCEPTANCE_GUIDE = [
 
 export type MemberChatFn = typeof streamChat;
 
+/** 合并多个 AbortSignal（任一触发即中止）；不依赖 AbortSignal.any 的 lib 版本 */
+function combineAbortSignals(...signals: Array<AbortSignal | undefined>): AbortSignal {
+  const controller = new AbortController();
+  const onAbort = () => {
+    if (!controller.signal.aborted) controller.abort();
+  };
+  for (const s of signals) {
+    if (!s) continue;
+    if (s.aborted) {
+      controller.abort();
+      break;
+    }
+    s.addEventListener("abort", onAbort, { once: true });
+  }
+  return controller.signal;
+}
+
 /**
  * 群内中途发言（2026-11-16）：成员不再"静默跑完、只交一次终局回报"。
  *
@@ -247,6 +264,13 @@ export interface MemberRunInput {
    * 到点才发现一个文件都没写。给中途提醒用（50% / 75% 各催一次"先落盘"）。
    */
   budgetMinutes?: number;
+  /**
+   * 硬截止（P1，2026-11-26）：true = 到点后进入收尾宽限，宽限结束仍未交回报就停。
+   * 缺省由 wallClockMin 推断：短任务（<60 分钟）默认开，长任务默认只软提醒。
+   */
+  hardDeadline?: boolean;
+  /** 硬截止后的收尾宽限（毫秒，默认 90s；测试可调小） */
+  graceMs?: number;
   /** 任务工作区：成员一切文件活动的边界（绝对路径） */
   workdir: string;
   /** 任务 id（GUI 窗口授权按任务隔离；缺省 = 不给 gui_* 工具） */
@@ -349,7 +373,7 @@ export interface MemberRunInput {
 }
 
 export interface MemberRunResult {
-  status: "reported" | "turn_limit" | "aborted" | "error";
+  status: "reported" | "turn_limit" | "aborted" | "error" | "timeout";
   report: string;
   evidence: string[];
   /** 交付物（与证据分开；验收后固化进卷宗，永久保留） */
@@ -895,6 +919,30 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
    * 注入点（测试/整链路）仍然优先。
    */
   const chat = input.chatFn ?? streamChatWithRetry;
+  /**
+   * 墙钟硬截止（P1，2026-11-26）：预算换算成绝对 deadlineAt；warn(T-20%) →
+   * urge(T-5%，禁新工具) → grace(90s) → 停。短任务默认硬截止，长任务默认只软提醒
+   * （hardDeadline 由内核按 wallClockMin 与 settings.memberHardDeadline 决定）。
+   */
+  const runStartedAt = input.runStartedAt ?? Date.now();
+  const wallClockMin = input.budgetMinutes ?? input.profile.limits?.wallClockMin ?? 0;
+  const budgetMs = Math.max(0, wallClockMin * 60_000);
+  const hardDeadline = input.hardDeadline ?? (wallClockMin > 0 && wallClockMin < 60);
+  const graceMs = Math.max(0, input.graceMs ?? 90_000);
+  const deadlineAt = runStartedAt + budgetMs;
+  const deadlineAbort = new AbortController();
+  // 用户停与硬截止共用一条信号：任一触发都能把正在跑的命令杀掉
+  const runSignal = combineAbortSignals(input.signal, deadlineAbort.signal);
+  /**
+   * grace 到点的兜底杀（P1）：循环大部分时间在 await 模型/工具；
+   * 只靠每轮开头检查的话，卡在一条长命令上会越过 grace。定时器到点 abort，
+   * run_command 会真的被杀；循环随后看到 deadlineAbort 已触发，返回 timeout。
+   * unref：不阻止进程退出；正常提前结束时它只是 abort 一个已经没人用的信号。
+   */
+  if (hardDeadline && budgetMs > 0) {
+    const killTimer = setTimeout(() => deadlineAbort.abort(), Math.max(0, deadlineAt + graceMs - Date.now()));
+    (killTimer as { unref?: () => void }).unref?.();
+  }
   const toolkit = new Toolkit(input.workdir, {
     onAudit: input.onAudit,
     onBeforeWrite: input.onBeforeWrite,
@@ -913,7 +961,7 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
     throttleNetwork: input.throttleNetwork,
     onSandboxDegraded: input.onSandboxDegraded,
     // 停机要能连正在跑的命令一起杀，否则最长等满 120s 超时
-    signal: () => input.signal,
+    signal: () => runSignal,
     writableRoots: input.writableRoots,
     onBeforeCommand: input.onBeforeCommand,
     // GUI 驱动只在“任务 + 数据根”都给了时才挂：没给的白名单里也不会有 gui_*。
@@ -1022,8 +1070,12 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
   let budgetClosing = false;
   /** 折叠提示只报一次：每轮都报会把「进度」卡刷满 */
   let foldedNoticed = false;
-  const runStartedAt = input.runStartedAt ?? Date.now();
-  const budgetMs = Math.max(0, (input.budgetMinutes ?? input.profile.limits?.wallClockMin ?? 0) * 60_000);
+  /** 硬截止状态（P1）：warn/urge/grace 各只触发一次；closingOnly 后不再执行工具 */
+  let warnNoticed = false;
+  let urgeNoticed = false;
+  let graceNoticed = false;
+  let closingOnly = false;
+  let lastAssistantText = "";
 
   /**
    * 交付物兜底（2026-11-16）：成员写了文件却忘了在 deliverables 里列，
@@ -1395,6 +1447,9 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
         ? "回报已收下（正文里的脏话已替换成※：说话可以冲、可以难听，别用脏字）。本轮执行结束。"
         : "回报已收下，本轮执行结束。";
     }
+    if (closingOnly) {
+      return "只剩收尾时间：不再执行工具，立刻用 submit_report 交回当前结论（未完成也交，写清做到哪）。";
+    }
     if (!(MEMBER_EXEC_TOOLS as readonly string[]).includes(name)) {
       // 只说"没有这个工具"会让它接着猜下一个名字（实测出现 read_dir 这种凭印象拼的名字）。
       // 把这次真实可用的名字摆出来，一轮就能改对。
@@ -1471,6 +1526,34 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
     }
   };
 
+  /** 硬截止到点的结果：保留最后结论与已写文件，别把跑过的活判成零 */
+  const buildTimeoutResult = (): MemberRunResult => {
+    const produced = writtenFiles.slice();
+    const lastText = lastAssistantText.trim();
+    const budgetLabel = budgetMs < 60_000 ? `${Math.round(budgetMs / 1000)} 秒` : `${Math.round(budgetMs / 60_000)} 分钟`;
+    return {
+      status: "timeout",
+      report: [
+        `【超时】已到硬截止（预算 ${budgetLabel}，收尾宽限 ${Math.round(graceMs / 1000)} 秒）。`,
+        lastText ? `最后确认的结论：${lastText.slice(0, 800)}` : "最后确认的结论：截止前没有产出文本。",
+        produced.length
+          ? `已写出文件（${produced.length}）：\n${produced.map((f) => `- ${f}`).join("\n")}`
+          : "已写出文件：无",
+        "工单未完成；以上内容留在工作区，可据此补做/重派。",
+      ].join("\n\n"),
+      evidence: [],
+      deliverables: deliverablesOut([]),
+      turns,
+      promptTokens,
+      completionTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+      producedFiles: produced,
+      facts: facts.slice(),
+      error: "timeout",
+    };
+  };
+
   try {
     /**
      * 预算收尾语义修正（2026-11-19 修 P1 C5）：
@@ -1479,7 +1562,50 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
      * 现在：budgetClosing 表示"本轮已进入收尾（已下达交回报指令）"，本轮照常跑（模型据此交回报），
      * 跑完若仍没交回报才判停。这样"预算到额给一轮收口机会"才真正成立。
      */
-    while (finalReport === null && turns < maxTurns && !budgetStop && !input.signal?.aborted) {
+    while (finalReport === null && turns < maxTurns && !budgetStop && !runSignal.aborted) {
+      /**
+       * 硬截止（P1，2026-11-26）：每轮开头查一次——warn(T-20%) 提醒收尾、
+       * urge(T-5%) 禁新工具、到点进 grace（只等最终回报）、grace 结束停。
+       */
+      if (hardDeadline) {
+        const now = Date.now();
+        const remaining = deadlineAt - now;
+        const left = remaining < 60_000 ? `${Math.max(1, Math.round(remaining / 1000))} 秒` : `${Math.max(1, Math.round(remaining / 60_000))} 分钟`;
+        if (now >= deadlineAt + graceMs) {
+          deadlineAbort.abort();
+          return buildTimeoutResult();
+        }
+        if (now >= deadlineAt) {
+          if (!graceNoticed) {
+            graceNoticed = true;
+            closingOnly = true;
+            messages.push({
+              role: "user",
+              content:
+                "已到硬截止：**不要再调用任何工具**，立刻用 submit_report 交回当前结论（只剩最后收尾宽限）。" +
+                "未完成也要交——写清做到哪一步、已确认什么、还差什么。",
+            });
+            input.onEvent?.({ kind: "note", text: "已到硬截止：只等最终回报" });
+          }
+        } else if (!urgeNoticed && remaining <= budgetMs * 0.05) {
+          urgeNoticed = true;
+          closingOnly = true;
+          messages.push({
+            role: "user",
+            content:
+              `只剩约 ${left}（5%）：**停掉新工具**，立刻用 submit_report 交回当前结论；未完成也要交。` +
+              "不要再开新的核实面，不要再跑长命令。",
+          });
+          input.onEvent?.({ kind: "note", text: "时间只剩 5%：只许交报告" });
+        } else if (!warnNoticed && remaining <= budgetMs * 0.2) {
+          warnNoticed = true;
+          messages.push({
+            role: "user",
+            content: `还剩约 ${left}（20%）：优先把已确认的写进文件并收尾，别再开新的核实面。`,
+          });
+          input.onEvent?.({ kind: "note", text: "时间还剩 20%：优先收尾" });
+        }
+      }
       // token 预算闸：到额就进入最后一轮收尾（下达交回报指令，本轮照跑）
       if (tokenBudget > 0 && promptTokens + completionTokens >= tokenBudget && !budgetClosing) {
         budgetClosing = true;
@@ -1624,11 +1750,13 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
            */
           tools,
           onDelta: () => {},
-          signal: input.signal,
+          signal: runSignal,
         });
       } catch (err) {
         // 用户停 / 群终止：立刻收口，不重试
         if (input.signal?.aborted) throw err;
+        // 硬截止宽限结束：转成 timeout 结果（保留最后文本与已写文件）
+        if (deadlineAbort.signal.aborted) return buildTimeoutResult();
         // 额度用尽（套餐上限/欠费）不是"这一轮运气不好"：重跑没有意义，如实结束整单
         if (isQuotaError(err)) throw err;
         const msg = err instanceof Error ? err.message : String(err);
@@ -1654,6 +1782,12 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
       completionTokens += result.completionTokens;
       cacheReadTokens += result.cacheRead ?? 0;
       cacheWriteTokens += result.cacheWrite ?? 0;
+      if (result.content?.trim()) lastAssistantText = result.content;
+      // 硬截止宽限已过：不再执行工具，直接把最后文本当"已确认"交回
+      if (hardDeadline && Date.now() >= deadlineAt + graceMs) {
+        deadlineAbort.abort();
+        return buildTimeoutResult();
+      }
       const turnUsage = {
         prompt: result.promptTokens,
         completion: result.completionTokens,
@@ -1698,7 +1832,7 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
         })),
       });
       for (const tc of result.toolCalls) {
-        if (input.signal?.aborted) break;
+        if (runSignal.aborted) break;
         const startedAt = Date.now();
         const outcome = await execTool(tc.name, tc.arguments);
         /**
@@ -1775,6 +1909,11 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
             }
           }
         }
+        if (finalReport === null && hardDeadline && Date.now() >= deadlineAt + graceMs) {
+          deadlineAbort.abort();
+          journalTurn(result.content ?? "", turnUsage);
+          return buildTimeoutResult();
+        }
         if (finalReport !== null) {
           journalTurn(result.content ?? "", turnUsage);
           return {
@@ -1837,6 +1976,7 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
             facts: facts.slice(),
       };
     }
+    if (hardDeadline && deadlineAbort.signal.aborted) return buildTimeoutResult();
     return {
       status: "turn_limit",
       report: budgetStop
@@ -1872,6 +2012,7 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
             facts: facts.slice(),
       };
     }
+    if (hardDeadline && deadlineAbort.signal.aborted) return buildTimeoutResult();
     return {
       status: "error",
       report: `成员执行出错：${err instanceof Error ? err.message : String(err)}`,
