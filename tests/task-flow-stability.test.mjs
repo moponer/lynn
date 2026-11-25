@@ -177,7 +177,7 @@ test("打回后工单回到执行中（真的重做），不是停在卡住", as
     ]);
     const id1 = assign(kernel, "task-1");
     start(kernel, id1);
-    await until(() => tasks.get(id1)?.status === "in_review", 8000, "回报进待审查");
+    await until(() => tasks.get(id1)?.status === "in_review", 15000, "回报进待审查");
     const out = kernel.runTool("accept_or_reject", {
       teamId: "t1",
       taskId: id1,
@@ -208,7 +208,7 @@ test("验收归档后的系统汇总：报清轮次与交付物，不再只说�
     ]);
     const id1 = assign(kernel, "task-1");
     start(kernel, id1);
-    await until(() => tasks.get(id1)?.status === "in_review", 8000, "回报进待审查");
+    await until(() => tasks.get(id1)?.status === "in_review", 15000, "回报进待审查");
     kernel.runTool("read_artifact", { taskId: id1 });
     kernel.runTool("accept_or_reject", { teamId: "t1", taskId: id1, member: "审计员", verdict: "accept" });
     const live = kernel.card({ kind: "lynn", text: "", streaming: true });

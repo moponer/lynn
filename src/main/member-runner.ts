@@ -1,12 +1,22 @@
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import * as path from "node:path";
 import { streamChat, streamChatWithRetry, isQuotaError, type ChatMessage, type ToolSchema } from "./llm";
 import { compactKeepRecent, compactThreshold, compactToolHistory, countUnfoldedTools } from "./history-compact";
 import type { MemberProfile } from "./team-store";
-import { Toolkit, TOOLKIT_SCHEMAS, resolveReadable, resolveWithin, type ToolkitOptions } from "./toolkit";
+import { Toolkit, TOOLKIT_SCHEMAS, resolveReadable, resolveWithin, type ToolkitOptions, type ToolResult } from "./toolkit";
 import { renderLessons, type Lesson } from "./member-pool";
 import { memberSurface, searchTools, TOOL_SEARCH_SCHEMA } from "./tool-search";
 import { ToolRegistry } from "./tool-registry";
 import { MEMBER_REPORT_HEAD_LINE, MEMBER_REPORT_MARKER_SLASH } from "../shared/member-report";
+import type { MemberPermissionDecision, MemberPermissionRequest } from "./permission-policy";
+import {
+  numberAcceptance,
+  renderAcceptanceTable,
+  validateAcceptanceChecks,
+  renderChecksBlock,
+  type AcceptanceCheck,
+} from "./acceptance-contract";
 import { scrubProfanity, voicePromptBlock } from "../shared/member-voice";
 
 /**
@@ -210,6 +220,11 @@ export interface MemberRunInput {
   /** 任务型态：execute = 要产物；explore = 要结论与依据（调研/选型，别硬凑产物） */
   mode?: "execute" | "explore";
   /**
+   * 本单完成标准（2026-11-24 契约 v2）：内核从工单 acceptance 传入。
+   * 成员据此逐条交 {checkId, pass, evidence}；【完成】必须全过且每条有证据。
+   */
+  acceptance?: string[];
+  /**
    * 这个岗位过去的经验（2026-11-17 P3-2 / 08 章 §3）：来自池子的 L2 层。
    * **只进首条 user，绝不进 system**——L2 天天在变，进 system 就等于每轮都付、
    * 而且每次都换前缀（缓存命中率与行为可复现性一起崩）。
@@ -291,7 +306,11 @@ export interface MemberRunInput {
    * 工具调用审计（2026-11-11）：只给内核按类别记日志用，不改变执行语义。
    * 实机「成员跑完未交付」时，只能看到没交回报，看不到它到底调没调工具、调成什么样。
    */
-  onToolCall?: (ev: { name: string; args: string; outcome: string; ok: boolean; ms: number }) => void;
+  onToolCall?: (ev: { name: string; args: string; outcome: string; ok: boolean; code?: string; ms: number }) => void;
+  /** 中途权限申请（2026-11-23）：风铃按工程边界判断无害后当场授权，本单继续 */
+  onPermissionRequest?: (
+    req: MemberPermissionRequest,
+  ) => Promise<MemberPermissionDecision> | MemberPermissionDecision;
   /** 写前通知（M1-12 检查点） */
   onBeforeWrite?: (rel: string, full: string, existed: boolean) => void;
   /**
@@ -339,7 +358,23 @@ export interface MemberRunResult {
    * 成员常常已经把东西写出来了，只是没走 submit_report；那不算零。
    */
   producedFiles: string[];
+  /**
+   * 事实账本（2026-11-24）：这一轮真正读过/写过的文件与区间。
+   * 重派交接用它告诉下一轮"哪些已经确认过"，而不是塞一串"读取 x.yaml"的动作标签。
+   */
+  facts?: MemberFact[];
+  /** 结构化核对表（A1/A2）：独立确认者的验收表从这里进 run.verification */
+  checks?: AcceptanceCheck[];
   error?: string;
+}
+
+/** 一条已确认事实：读过哪一段 / 写过哪个文件（重派时据此避免重复勘察） */
+export interface MemberFact {
+  kind: "read" | "write";
+  path: string;
+  /** read：第几行到第几行；write：字节数 */
+  detail: string;
+  at: number;
 }
 
 // ---------- 成员工具实现（官方 L1 工具集，见 toolkit.ts） ----------
@@ -352,13 +387,56 @@ export { resolveWithin };
 /** 骨架稿特征：这些词出现在回报正文且没有交付物时，判定为占位稿（2026-11-14） */
 const PLACEHOLDER = /\b(TODO|FIXME|TBD)\b|待补充|待完善|占位符|占位文本|待填/;
 
+/**
+ * 交付物里的"半成品"特征（2026-11-23）。
+ *
+ * task-mwt92qeu-d 的教训：成员先落了一版 49 行残稿（正文里明写"本文件为第一版落盘，
+ * 172–1235 行尚未读全"），随后完整版 write_file 报 EBUSY 没落盘，但回报声称"17 组已重写"。
+ * 系统只验"文件存在"，残稿就被收下了。这里把"文件里还有占位/中间稿"变成硬拒收。
+ */
+const DELIVERABLE_PLACEHOLDER =
+  /(^|\n)\s*(待补|待补充|待完善)|第一版落盘|中间稿|尚未读全|本文件为第一版|占位稿/i;
+
+/** 证据里哪些不是"路径"：命令行输出/URL/多行描述。它们不能交给 existsSync 判死。 */
+function isNonPathEvidence(e: string): boolean {
+  const s = String(e ?? "").trim();
+  if (!s) return true;
+  if (/^(命令行输出|命令输出|cmd:|command:|stdout:|stderr:|url:|result:)/i.test(s)) return true;
+  if (/^https?:\/\//i.test(s)) return true;
+  // 命令行输出通常是多行；路径不会带换行
+  if (/[\r\n]/.test(s)) return true;
+  return false;
+}
+
+/**
+ * 中途权限申请通道（2026-11-23 P0）：不属于执行工具，任何白名单都不能剥掉。
+ * 它不是"交回报"——风铃审核无害会当场授权，成员在同一轮/下一轮继续干。
+ */
+const REQUEST_PERMISSION_SCHEMA: ToolSchema = {
+  type: "function",
+  function: {
+    name: "request_permission",
+    description:
+      "中途申请读/写权限（不要用 submit_report 停手）。kind=read/write，target=绝对路径，reason=用途。风铃按工程边界判断：工作区/过程目录/项目同级相近目录会当场授权，其余拒绝并说明需要用户在界面授权。",
+    parameters: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["read", "write"], description: "要读还是要写" },
+        target: { type: "string", description: "绝对路径（文件或目录）" },
+        reason: { type: "string", description: "为什么需要（一句话，进审计）" },
+      },
+      required: ["kind", "target", "reason"],
+    },
+  },
+};
+
 /** 回报通道：不属于执行工具，任何白名单都不能把它剥掉（§4.10.5） */
 const SUBMIT_REPORT_SCHEMA: ToolSchema = {
   type: "function",
   function: {
     name: "submit_report",
     description:
-      `把这一单的结果交回给风铃：text 开头标状态（${MEMBER_REPORT_MARKER_SLASH}），写结论、交付了什么与未完成项；deliverables 列用户要带走的产物（会永久保留）；evidence 只做内部核对，可不填。中途进展用 post_message，不要拿它当回报。**交付物含代码时必须先跑 verify 拿到 PASS，否则会被拒收**。`,
+      `把这一单的结果交回给风铃：text 开头标状态（${MEMBER_REPORT_MARKER_SLASH}），写结论、交付了什么与未完成项；deliverables 列用户要带走的产物（会永久保留）；evidence 只做内部核对，可不填。中途进展用 post_message，不要拿它当回报。**text 是群里看的**：结论一句 + 关键 1-3 条 + 产物入口（≤5 句 / ≤120 字）；完整清单、表格、逐条核对写进 deliverables，群里不贴长文。**交付物含代码时必须先跑 verify 拿到 PASS，否则会被拒收**。`,
     parameters: {
       type: "object",
       properties: {
@@ -376,15 +454,17 @@ const SUBMIT_REPORT_SCHEMA: ToolSchema = {
         checks: {
           type: "array",
           description:
-            "对简报里「完成标准」的逐条核对（可选，但建议给）：每条形如 {name:'数字可对账', pass:true, evidence:'report.md 第 3 节'}。风铃验收先看这张表。",
+            "对「完成标准」的逐条核对：每条形如 {checkId:'A1', pass:true, evidence:'report.md 第 3 节'}。" +
+            "checkId 用简报里标准的编号（A1/A2…）；标【完成】必须每条都判过且给证据。没有编号的老单可用 {name, pass, evidence}。",
           items: {
             type: "object",
             properties: {
-              name: { type: "string", description: "对应哪一条完成标准" },
+              checkId: { type: "string", description: "标准编号（A1/A2…，见简报完成标准）" },
+              name: { type: "string", description: "（兼容老单）对应哪一条完成标准" },
               pass: { type: "boolean", description: "过了没有" },
-              evidence: { type: "string", description: "在哪能看出来（文件+段落）" },
+              evidence: { type: "string", description: "在哪能看出来（文件+段落/行号/命令输出）" },
             },
-            required: ["name", "pass"],
+            required: ["pass"],
           },
         },
       },
@@ -464,6 +544,7 @@ export function memberToolSchemas(allowed: string[], opts: { lazy?: boolean } = 
     ...(opts.lazy ? [TOOL_SEARCH_SCHEMA] : []),
     SUBMIT_REPORT_SCHEMA,
     POST_MESSAGE_SCHEMA,
+    REQUEST_PERMISSION_SCHEMA,
   ];
 }
 
@@ -517,6 +598,9 @@ export function memberSystemPrompt(input: MemberRunInput): string {
   const canOffice = input.tools.some((t) => t.startsWith("office_"));
   const canExt = has("app_api") || has("ssh_run");
   const canGui = has("gui_windows");
+  // 只读评审（reviewer-spec/quality/visual-judge）没有写工具：写导向段（工作区去向/先写后补/不许只读不写）
+  // 对它们是噪音——评审的活就是读+下结论。裁掉既减体积（修 reviewer-spec 超 2600 预算）又提准（不误导评审去写）。
+  const canWrite = input.tools.some((t) => ["write_file", "edit_file", "office_write_table", "office_write_docx"].includes(t));
   return [
     `你是「${p.name}」，岗位：${p.role}。你只对风铃（Lynn）负责，不直接面对用户。`,
     `你的单一目标：${p.goal}`,
@@ -588,18 +672,23 @@ export function memberSystemPrompt(input: MemberRunInput): string {
       ? [
           // 实机事故：用户要 Word，主代理说「没装 python-docx 就做不了」并反问路径。
           // 文档产出是成员能干的活：写脚本 + 跑命令，零依赖也能生成最小 docx。
-          "- 文档产出：**Word 优先 office_write_docx**（标题/段落/列表/表格，进程内零依赖）；复杂排版（图片/公式/目录域）才用脚本兜底——python-docx 属这类，先确认能 `import docx`，不能就如实说做不到，**不要手写 OOXML**。Excel 用 office_write_table。PDF 无现成生成工具：写脚本或先出 HTML/Word 再转。",
+          "- 文档产出：Word 用 office_write_docx（零依赖）；复杂排版才脚本兜底（先确认能 import docx，不能就说做不到，别手写 OOXML）。Excel 用 office_write_table。PDF 写脚本或先出 HTML/Word 再转。",
         ]
       : []),
-    "- **内容型产物不许交骨架**：每章至少 2~3 句实质内容。只给标题加一句概括＝骨架稿，会被打回；宁可少写两章也不要每章空的。拼正文时检查 undefined / 空字段——模板变量没取到值会原样印进文档。",
-    "",
-    "【工作区与文件去向】",
+    ...(canWrite || canOffice
+      ? ["- **内容型产物不许交骨架**：每章至少 2~3 句实质内容。只给标题加一句概括＝骨架稿，会被打回；宁可少写两章也不要每章空的。拼正文时检查 undefined / 空字段——模板变量没取到值会原样印进文档。"]
+      : []),
+    ...(canWrite ? ["", "【工作区与文件去向】"] : []),
     // 具体工作区/projectName/scratchDir/readRoots/writableRoots 不写进 system（2026-11-19 C2 缓存修复）：
     // 这些每单都不同，写进 system 会让缓存前缀每单作废。取值在首条 user 的【本次授权】里给。
     // system 只讲**跨任务不变**的纪律。
-    "- 写文件用工作区内相对路径；过程文件写进过程目录、交付物写进 deliverables/（具体路径见【本次授权】）。写永远只在工作区，只读根随单给。",
-    "- 不能写 `.git/` 与 `.lynn/`（工具层直接拒）。",
-    "- **删除类命令（del/rm/rmdir/move/改名/git clean/reset --hard）必须用户点头**：被拒就改成可撤销的覆盖写或在回报里说明，别换写法绕。",
+    ...(canWrite
+      ? [
+          "- 写文件用工作区内相对路径；过程文件写进过程目录、交付物写进 deliverables/（具体路径见【本次授权】）。写只落在工作区、过程目录与已授权的可写根；只读根不能写。",
+          "- 不能写 `.git/` 与 `.lynn/`（工具层直接拒）。",
+          "- **删除类命令（del/rm/rmdir/move/改名/git clean/reset --hard）必须用户点头**：被拒就改成可撤销的覆盖写或在回报里说明，别换写法绕。",
+        ]
+      : []),
     "",
     // 权限/地点边界（2026-11-15）：实机里成员读不到系统目录会反复换路径硬试，
     // 一条路失败十几次，最后交回一张"什么都找不到"的回报——空转的真正来源。
@@ -607,7 +696,7 @@ export function memberSystemPrompt(input: MemberRunInput): string {
     "【地点与权限边界（读不到就停手，不要换路径硬试）】",
     "- 读写地点就是工作区（写）与列出的只读根（读）；这两处之外**读不到**，工具层直接拒。",
     "- 读不到时不要换绝对路径、不要换命令绕（cd / 通配符 / 递归搜索都不行）：**最多试两种写法**，仍失败就停手。",
-    "- 停手回报：标【缺上下文】或【受阻】，写明「需要授权：<绝对路径>（用途：…）」——风铃会补授权或换材料。",
+    "- 缺权限先 request_permission；不行再标【缺上下文】/【受阻】，写「需要授权：<绝对路径>」。",
     "- **授权归风铃，不归你也不归用户**：她判风险后决定给不给。你不能自己扩权（换路径、改配置、调高限额、绕过工具层都不行），也没有「放手」级权限——删除、对外发送永远过闸。",
     "- 同一条命令、同一个路径失败 2 次就停手：重复同样的失败不算努力，只烧轮次。",
     "",
@@ -623,11 +712,15 @@ export function memberSystemPrompt(input: MemberRunInput): string {
      * 成员的真实失败模式是"先核实、后写"，轮次/时间耗尽时零落盘（前面所有阅读作废）。
      * 这段与运行时的"第 3 轮没落盘就催"配合使用。
      */
-    "【交付纪律（要产物，不是读完所有材料）】",
-    "- **先写后补**：确认第一批事实就先写进目标文件（骨架也算一版），之后覆盖更新。",
-    "- **不许只读不写**：整轮只做过 list_dir / read_file / grep 却报告「材料很全」，等于没交活。",
-    "- **有缺口也要交**：没写完的标「待补」并说明缺什么——有标注的成品比零落盘强。",
-    "",
+    ...(canWrite
+      ? [
+          "【交付纪律（要产物，不是读完所有材料）】",
+          "- **先写后补**：确认第一批事实就先写进目标文件（骨架也算一版），之后覆盖更新。",
+          "- **不许只读不写**：整轮只做过 list_dir / read_file / grep 却报告「材料很全」，等于没交活。",
+          "- **有缺口也要交**：没写完的标「待补」并说明缺什么——有标注的成品比零落盘强。",
+          "",
+        ]
+      : []),
     /**
      * 群内发言纪律（2026-11-16）：成员在一支真实的工作群里，而不是"黑盒跑完才开口"。
      * 但真实群聊的价值在"有信息量"，不在"话多"——所以同时给硬纪律（每单 8 条 / 每轮 1 条），
@@ -637,10 +730,11 @@ export function memberSystemPrompt(input: MemberRunInput): string {
     "- 用 post_message 说人话：做完一块说 update；想清楚了说 finding（结论+一句依据）；口径/材料/取舍拿不准说 question；前提不成立或前面结论错了说 risk（错在哪、改成怎么做）。",
     "- **有疑问先问再决定**：口径不清、两源冲突、要不要覆盖已有文件，先 question。答复在你下一轮开头送达——问完别停在那等，继续做不依赖它的部分。",
     "- **别刷屏**（一单 ≤8 条、每轮 ≤1 条）：只有状态真变了 / 结论真有了 / 真卡住了才说。命令输出、逐条阅读进度、下一步打算都不算——界面上已有进度卡。",
-    "- 像同事说话：一句结论+一句依据。不写「我正在努力推进」，也别把整段报告粘进群。**中途发言不替代 deliverables**，做完仍必须 submit_report。",
+    "- 像同事说话：一句结论+一句依据，**单条 ≤2 句 / ≤60 字**。不写「我正在努力推进」，也别把整段报告粘进群。**中途发言不替代 deliverables**，做完仍必须 submit_report。",
     "",
     "【回报纪律】",
     "- 完成后必须调用 submit_report；evidence 可选：有真实产物就列路径，没有就如实写「无附证据」。**别虚报**——没做完就写做到哪、卡在哪。",
+    "- **回报正文是群消息，不是交接文档**：结论一句 + 关键 1-3 条 + 产物入口（≤5 句 / ≤120 字）；完整清单/逐条核对写进 deliverables，群里只给入口。",
     "- " + MEMBER_REPORT_HEAD_LINE,
     "- 缺关键材料、目标矛盾、工具不够用：**第一轮就停手回报**，不要猜着做——烂交付不如不交付，停下不会怪你。",
     "- 交回报前自审三问：①完成标准逐条过了吗？②交付物与证据里的文件真的存在、是本次产出的吗？③有没有「应该没问题」但没验证的地方？有就改成【完成有保留】并写明。",
@@ -691,6 +785,21 @@ export function memberTaskIntro(input: MemberRunInput): string {
         "【本轮只重做这些未过项（上一轮打回的）】",
         ...input.focus.map((f) => `- ${f}`),
         "- 已经通过的部分**不要推翻重做**：保持原样，把力气放在上面这几条。改完在回报里逐条说明改了什么、在哪能看出来。",
+      ].join("\n"),
+    );
+  }
+  /**
+   * 结构化验收表（2026-11-24 契约 v2）：每条标准带稳定 id，成员逐条交判定。
+   * 放在首条 user（随单变，不进 system）；确认者拿同一张表核对。
+   */
+  const acceptanceItems = numberAcceptance(input.acceptance ?? []);
+  if (acceptanceItems.length) {
+    parts.push(
+      [
+        "【完成标准（逐条核对，回报时按 checkId 交判定）】",
+        renderAcceptanceTable(acceptanceItems),
+        "submit_report 的 checks 每条形如 {checkId:'A1', pass:true, evidence:'report.md 第 3 节'}。",
+        "标【完成】必须每条都判过且给证据；做不完就标【完成有保留】并写明哪条未过/缺证据。",
       ].join("\n"),
     );
   }
@@ -797,10 +906,13 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
    * 用哪几件工具、几轮、缺权限该在什么时候停手"——这些直接决定它会不会白跑一趟。
    */
   const rootsNow = (): string[] => (typeof input.readRoots === "function" ? input.readRoots() : input.readRoots) ?? [];
+  const writeRootsNow = (): string[] =>
+    (typeof input.writableRoots === "function" ? input.writableRoots() : input.writableRoots) ?? [];
   const initialRoots = rootsNow();
+  const writeScope = [...new Set([input.workdir, ...writeRootsNow()])];
   const authLines = [
     ...(input.projectName ? [`- 项目：${input.projectName}（回报和交付物里要让人看得出是哪个项目）`] : []),
-    `- 写入范围：${input.workdir}（只有这里可写；.git/ 与 .lynn/ 除外）`,
+    `- 写入范围：${writeScope.join("、")}（.git/ 与 .lynn/ 除外；过程目录与授权可写根都已包含）`,
     ...(input.scratchDir
       ? [`- 过程目录（下载/解压/测试输出/缓存）：${input.scratchDir}`]
       : []),
@@ -841,6 +953,22 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
    *  - 收尾时把"已写出的文件"如实交回，别让已经产出的东西随轮次一起归零。
    */
   const writtenFiles: string[] = [];
+  /**
+   * 事实账本（2026-11-24）：记录本轮读过的区间与写过的文件。
+   * 重派时内核把它拼进简报——下一轮知道"172–421 行已经读过"，不必再读一遍。
+   * 只记成功且语义明确的工具结果；上限 40 条，超出丢最早的（交接要的是最近确认的事实）。
+   */
+  const facts: MemberFact[] = [];
+  const pushFact = (f: MemberFact): void => {
+    facts.push(f);
+    if (facts.length > 40) facts.splice(0, facts.length - 40);
+  };
+  /**
+   * 非零退出的命令（command → code）：结构化工具结果的第一个消费方。
+   * 同一条命令后来跑成功就从这里删掉；到 submit_report 还留着，
+   * 说明它带着失败命令报【完成】——直接拒收，不让"脚本崩了却报完成"混过去。
+   */
+  const failedCommands = new Map<string, { command: string; code: string; at: number }>();
   /**
    * 验收闸状态（2026-11-23 P0）：本单是否跑过 verify、最近一次是否 PASS。
    * submit_report 对"代码交付物"做前置强制，避免改完代码没验证就报完成。
@@ -885,6 +1013,7 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
   let finalReport: string | null = null;
   let finalEvidence: string[] = [];
   let finalDeliverables: string[] = [];
+  let finalChecks: AcceptanceCheck[] = [];
   /**
    * 中途发言的硬闸（2026-11-16）：每单 8 条、每轮 1 条、同句不重复。
    * 这些数字不是审美，是"终止条件"——AutoGen 的群聊教训：没有上限的对话会一直说到预算烧完。
@@ -893,12 +1022,21 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
   let lastPostTurn = -1;
   const postedKeys = new Set<string>();
 
+  /**
+   * 最近一次工具的结构化结果（2026-11-23 P0）：execTool 仍返回字符串给模型，
+   * 但 ok/code 从这里拿，不再靠"开头是不是失败"猜。tool 循环每次调用前清空。
+   */
+  let lastStructured: ToolResult | null = null;
+
   const execTool = async (name: string, rawArgs: string): Promise<string> => {
+    lastStructured = null;
     let args: Record<string, unknown> = {};
     try {
       args = JSON.parse(rawArgs || "{}") as Record<string, unknown>;
     } catch {
-      return `工具参数不是合法 JSON：${rawArgs.slice(0, 200)}`;
+      const msg = `工具参数不是合法 JSON：${rawArgs.slice(0, 200)}`;
+      lastStructured = { ok: false, text: msg, code: "bad_args" };
+      return msg;
     }
     /**
      * 工具二级加载（2026-11-17 P4-2）：搜到的长尾工具从**下一轮**起可调。
@@ -977,18 +1115,74 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
       const note = scrubbed.hit ? "（脏话已替换成※：说话可以冲，别用脏字）" : "";
       return `${receipt?.trim() || "已记录。"}${note}`;
     }
+    if (name === "request_permission") {
+      const kindRaw = String(args.kind ?? "").trim();
+      const target = String(args.target ?? "").trim();
+      const reason = String(args.reason ?? "").trim();
+      if (kindRaw !== "read" && kindRaw !== "write") return "kind 只能是 read / write。";
+      if (!target) return "target 不能为空：给绝对路径。";
+      if (!reason) return "reason 不能为空：一句话说清为什么要这个权限。";
+      if (!input.onPermissionRequest) {
+        return "本单没有权限审批通道：把需要授权写进回报，让风铃在派单时补（不要换路径硬试）。";
+      }
+      const decision = await input.onPermissionRequest({ kind: kindRaw, target, reason });
+      const text = decision.allowed
+        ? `已授权：${decision.reason}。现在可以继续操作 ${target}。`
+        : `未授权：${decision.reason}`;
+      lastStructured = {
+        ok: decision.allowed,
+        text,
+        code: decision.allowed ? "permission_granted" : "permission_denied",
+      };
+      return text;
+    }
     if (name === "submit_report") {
       // 回报正文同样过一遍脏话替换（2026-11-20）：允许难听、不允许脏字。
       const scrubbed = scrubProfanity(String(args.text ?? "").trim());
       const text = scrubbed.text;
       const evidence = (Array.isArray(args.evidence) ? args.evidence : []).map(String).filter(Boolean);
       if (!text) return "回报正文不能为空。";
+      /**
+       * 失败命令闸（2026-11-23 P0）：带着非零退出的命令报【完成】，是"脚本崩了却报完成"
+       * 的典型形态（实机前端任务脚本 error 仍交回报）。结构化结果已经知道退出码，不必再猜。
+       * 允许的出路：修好重跑（同一命令成功会自动销账），或标【完成有保留】/【受阻】写明失败命令。
+       */
+      if (/^【完成】/.test(text.trimStart()) && failedCommands.size) {
+        const list = [...failedCommands.values()]
+          .slice(0, 5)
+          .map((f) => `\`${f.command.slice(0, 120)}\`（${f.code}）`)
+          .join("；");
+        return (
+          `拒收回报：本单有 ${failedCommands.size} 条命令非零退出（${list}），但你在报【完成】。\n` +
+          "先把失败的命令修好/重跑（同一条命令成功会自动销账）；确实修不了，就标【完成有保留】或【受阻】，" +
+          "写明命令、退出码、你试过什么。不要带着失败命令报完成。"
+        );
+      }
       // 证据必须在「工作区 ∪ 用户授权的只读根」里真实存在。
       // 审查类任务的材料本来就在只读根里，不能因为不在工作区就判"没证据"（2026-11-10 修）。
       const roots = typeof input.readRoots === "function" ? input.readRoots() : input.readRoots ?? [];
-      const missing = evidence.filter((e) => {
+      // 可写根也参与交付物/证据解析：write_file 能写进去的地方，submit_report 必须认得
+      const writeRoots = writeRootsNow();
+      const resolveReportPath = (e: string): string => {
         try {
-          return !fs.existsSync(resolveReadable(input.workdir, roots, e).full);
+          return resolveReadable(input.workdir, roots, e).full;
+        } catch {
+          for (const r of writeRoots) {
+            const full = path.resolve(r, e);
+            if (fs.existsSync(full)) return full;
+          }
+          throw new Error(`路径不在工作区/只读根/可写根：${e}`);
+        }
+      };
+      /**
+       * 证据校验（2026-11-23 修）：只有"看起来像路径"的证据才去 existsSync。
+       * 实机 task-mwt8pe6x-4 的 evidence 里写的是「命令行输出：node probe3.js …」，
+       * 被当路径判死 → 一份已落盘的 10KB 报告交不上来，最后轮次耗尽。
+       */
+      const missing = evidence.filter((e) => {
+        if (isNonPathEvidence(e)) return false;
+        try {
+          return !fs.existsSync(resolveReportPath(e));
         } catch {
           return true;
         }
@@ -1000,15 +1194,73 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
       // 关键任务的强制点在任务层 evidencePolicy（无证据不进审查），不在这里重复卡一次。
       // 交付物同样要真实存在；证据与交付物分开记，验收时只固化交付物
       const deliverables = (Array.isArray(args.deliverables) ? args.deliverables : []).map(String).filter(Boolean);
-      const missingDeliverables = deliverables.filter((e) => {
+      const resolvedDeliverables: Array<{ raw: string; full: string }> = [];
+      const missingDeliverables: string[] = [];
+      for (const e of deliverables) {
         try {
-          return !fs.existsSync(resolveReadable(input.workdir, roots, e).full);
+          const full = resolveReportPath(e);
+          if (!fs.existsSync(full)) missingDeliverables.push(e);
+          else resolvedDeliverables.push({ raw: e, full });
         } catch {
-          return true;
+          missingDeliverables.push(e);
         }
-      });
+      }
       if (missingDeliverables.length) {
         return `以下交付物不存在，不能提交：${missingDeliverables.join("、")}。先落盘再回报。`;
+      }
+      /**
+       * 交付物一致性闸（2026-11-23 P0）：光"文件存在"不够。
+       *  - 必须是本次 write_file/edit_file **成功写过**的（失败的写不算交付）；
+       *  - 磁盘内容必须还是写入时的内容（写入后又被外部改动 → 重写）；
+       *  - 文档里不能还剩"待补 / 第一版 / 中间稿"这类半成品标记（【受阻】除外）。
+       * 这三条正好覆盖 task-mwt92qeu-d：残稿是写的、完整版 EBUSY 没写成、回报却声称完成。
+       */
+      const stuckReport = /^【受阻】|^【缺上下文】/.test(text.trimStart());
+      if (!stuckReport && resolvedDeliverables.length) {
+        const written = new Map(toolkit.getWritten().map((w) => [path.resolve(w.path).toLowerCase(), w]));
+        for (const d of resolvedDeliverables) {
+          const rec = written.get(path.resolve(d.full).toLowerCase());
+          let st: fs.Stats;
+          try {
+            st = fs.statSync(d.full);
+          } catch {
+            return `拒收回报：交付物 ${d.raw} 在提交时读不到（可能刚被删/被占用）。重新落盘后再交。`;
+          }
+          if (!st.isFile()) continue;
+          if (rec) {
+            if (st.size !== rec.bytes) {
+              return (
+                `拒收回报：交付物 ${d.raw} 写入后又被改动（本次写入 ${rec.bytes} 字节，现在 ${st.size} 字节）。` +
+                "请用 write_file 重新落盘，再交回报。"
+              );
+            }
+            if (st.size <= 2_000_000) {
+              const buf = fs.readFileSync(d.full);
+              const nowHash = crypto.createHash("sha256").update(buf).digest("hex");
+              if (nowHash !== rec.hash) {
+                return `拒收回报：交付物 ${d.raw} 写入后内容被外部改过（hash 不一致）。重新 write_file 落盘后再交。`;
+              }
+            }
+          } else if (input.runStartedAt && st.mtimeMs + 1_000 < input.runStartedAt) {
+            // 没有本次写入记录，且修改时间早于本单开工：旧文件不能当交付
+            return (
+              `拒收回报：交付物 ${d.raw} 不是本次产出（修改时间早于本单开始），也没有本次写入记录。` +
+              "不要拿旧文件当交付；先 write_file 落盘，再交回报。"
+            );
+          }
+          if (st.size <= 2_000_000) {
+            const buf = fs.readFileSync(d.full);
+            if (!buf.includes(0)) {
+              const body = buf.toString("utf-8");
+              if (DELIVERABLE_PLACEHOLDER.test(body)) {
+                return (
+                  `拒收回报：交付物 ${d.raw} 里还有占位/半成品标记（待补 / 第一版 / 中间稿等）。` +
+                  "补完再交；确实做不完就标【受阻】并说明缺哪一段。"
+                );
+              }
+            }
+          }
+        }
       }
       /**
        * 验收前置闸（2026-11-23 P0）：交付物含代码（.ts/.tsx/.js/.jsx/.mjs/.cjs/.css/.vue/.py/.rs/.go）时，
@@ -1037,30 +1289,53 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
           "把内容补全、产出落盘后再交；确实做不完就标【受阻】写清卡在哪，别拿占位稿当完成。"
         );
       }
-      // 核对清单的形状校验（2026-11-14）：不合规整条拒，让它按格式重报，而不是收一份乱表
-      // 核对清单（2026-11-14）：把「完成标准逐条过了吗」变成结构化的表，风铃验收先看这张表，
-      // 而不是从一段自然语言里猜。形状固定且极简（name/pass/evidence），所以手写校验——
-      // 为此引入 schema 库不值当；不合规整条拒收，让它按格式重报一次。
-      const rawChecks = Array.isArray(args.checks) ? args.checks : [];
-      if (rawChecks.length > 20) return "核对清单最多 20 条，只留关键的。";
-      const checks: { name: string; pass: boolean; evidence?: string }[] = [];
-      for (const [i, c] of rawChecks.entries()) {
-        if (typeof c !== "object" || c === null || Array.isArray(c)) {
-          return `checks[${i}] 必须是对象 {name, pass, evidence?}。`;
+      /**
+       * 结构化验收表（2026-11-24 契约 v2）：完成标准带 id（A1/A2…），成员逐条交判定。
+       * 【完成】必须全过且每条有证据；【完成有保留】/【受阻】允许缺项/未过。
+       * 没有 acceptance 的老单仍走旧的 name/pass 形状校验（兼容）。
+       */
+      const acceptanceItems = numberAcceptance(input.acceptance ?? []);
+      const doneMark = /^【完成】/.test(text.trimStart());
+      const rawCheckArg = Array.isArray(args.checks) ? args.checks : [];
+      // 只有显式用了 checkId 的才算"契约 v2 表"；只用 name 的是存量兼容格式，
+      // 不按 A1/A2 严格卡（成员可能抄的是标准原文的改写，硬匹配会误杀）。
+      const usesCheckId = rawCheckArg.some(
+        (c) => c && typeof c === "object" && !Array.isArray(c) && String((c as Record<string, unknown>).checkId ?? "").trim() !== "",
+      );
+      let checksBlock = "";
+      if (acceptanceItems.length && rawCheckArg.length > 0 && usesCheckId) {
+        // 交了结构化核对表 → 严格按 A1/A2 校验（完成必须全过 + 每条有证据）
+        const v = validateAcceptanceChecks(rawCheckArg, acceptanceItems, doneMark);
+        if (!v.ok) return v.error ?? "核对清单不合规。";
+        finalChecks = v.checks;
+        checksBlock = v.checks.length ? renderChecksBlock(v.checks, acceptanceItems) : "";
+      } else if (rawCheckArg.length > 0) {
+        // 存量兼容：name/pass/evidence 形状校验，不要求对齐 A1/A2
+        if (rawCheckArg.length > 20) return "核对清单最多 20 条，只留关键的。";
+        const legacy: { name: string; pass: boolean; evidence?: string }[] = [];
+        for (const [i, c] of rawCheckArg.entries()) {
+          if (typeof c !== "object" || c === null || Array.isArray(c)) {
+            return `checks[${i}] 必须是对象 {name/checkId, pass, evidence?}。`;
+          }
+          const row = c as Record<string, unknown>;
+          const cname = String(row.checkId ?? row.name ?? "").trim();
+          const pass = row.pass;
+          const ev = String(row.evidence ?? "").trim();
+          if (!cname) return `checks[${i}] 缺 name/checkId（写清对的是哪条完成标准）。`;
+          if (typeof pass !== "boolean") return `checks[${i}].pass 必须是 true 或 false。`;
+          legacy.push({ name: cname, pass, ...(ev ? { evidence: ev } : {}) });
         }
-        const row = c as Record<string, unknown>;
-        const cname = String(row.name ?? "").trim();
-        const pass = row.pass;
-        const ev = String(row.evidence ?? "").trim();
-        if (!cname) return `checks[${i}] 缺 name（写清对的是哪条完成标准）。`;
-        if (typeof pass !== "boolean") return `checks[${i}].pass 必须是 true 或 false。`;
-        checks.push({ name: cname, pass, ...(ev ? { evidence: ev } : {}) });
+        checksBlock = legacy
+          .map((c) => `- ${c.pass ? "[过]" : "[未过]"} ${c.name}${c.evidence ? `（${c.evidence}）` : ""}`)
+          .join("\n");
+      } else if (acceptanceItems.length) {
+        /**
+         * 兼容口（2026-11-24）：没交 checks 的老流程不直接拒收——
+         * 否则所有存量成员/测试都会被新契约挡死。标准表已进首条 user，
+         * 新成员会按 A1/A2 交；没交的由独立确认者按同一张表核对。
+         */
       }
-      finalReport = checks.length
-        ? `${text}\n\n核对清单：\n${checks
-            .map((c) => `- ${c.pass ? "[过]" : "[未过]"} ${c.name}${c.evidence ? `（${c.evidence}）` : ""}`)
-            .join("\n")}`
-        : text;
+      finalReport = checksBlock ? `${text}\n\n核对清单：\n${checksBlock}` : text;
       finalEvidence = evidence;
       finalDeliverables = deliverables;
       return scrubbed.hit
@@ -1104,7 +1379,9 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
         }, 2_000);
         (timer as { unref?: () => void }).unref?.();
         try {
-          return await toolkit.execute(name, args);
+          const detail = await toolkit.executeDetailed(name, args);
+          lastStructured = detail;
+          return detail.text;
         } finally {
           clearInterval(timer);
         }
@@ -1124,14 +1401,20 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
       } else if (name === "verify") {
         const raw = String(out ?? "");
         verifyRanAt = Date.now();
-        verifyPassed = /VERIFY PASS/.test(raw);
+        // 结构化优先：verify 的 ok 就是 VERIFY PASS/FAIL，不再靠字符串二次判断
+        const structured = lastStructured as ToolResult | null;
+        verifyPassed = structured ? structured.ok : /VERIFY PASS/.test(raw);
         input.onEvent?.({ kind: "tool", text: verifyPassed ? "验收：PASS" : "验收：FAIL" });
       } else {
         input.onEvent?.({ kind: "tool", text: `${name}${head ? "：" + head.slice(0, 200) : ""}` });
       }
-      return clipToolOutput(out);
+      // read_file 已在工具层按字符预算切页（连续前缀 + 下一页 offset），
+      // 再走 12K 头尾腰斩会把中间段静默丢掉——2026-11-23 的 34,816 字符事故就出在这。
+      return name === "read_file" ? String(out) : clipToolOutput(String(out));
     } catch (err) {
-      return `工具执行失败：${err instanceof Error ? err.message : String(err)}`;
+      const msg = `工具执行失败：${err instanceof Error ? err.message : String(err)}`;
+      lastStructured = { ok: false, text: msg, code: "tool_error" };
+      return msg;
     }
   };
 
@@ -1356,28 +1639,69 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
         if (input.signal?.aborted) break;
         const startedAt = Date.now();
         const outcome = await execTool(tc.name, tc.arguments);
+        /**
+         * 失败命令记账（2026-11-23 P0）：run_command 的 ok 来自退出码。
+         * 同一命令后来跑成功就销账；到 submit_report 仍有账 → 不许报【完成】。
+         */
+        const structured = lastStructured as ToolResult | null;
+        /**
+         * 事实账本记账（2026-11-24）：read_file 记区间，write/edit 记产物。
+         * 只记成功的；"内容未变"的重复读不记（它没有新事实）。
+         */
+        if (structured?.ok) {
+          let fargs: Record<string, unknown> = {};
+          try {
+            fargs = JSON.parse(tc.arguments || "{}") as Record<string, unknown>;
+          } catch {
+            /* 参数坏了就不记 */
+          }
+          const fpath = String(fargs.path ?? "").trim();
+          if (tc.name === "read_file" && fpath && !String(outcome).startsWith("[内容未变]")) {
+            const m = /第 (\d+)-(\d+) 行 \/ 共 (\d+) 行/.exec(String(outcome));
+            pushFact({
+              kind: "read",
+              path: fpath,
+              detail: m ? `第 ${m[1]}-${m[2]} 行 / 共 ${m[3]} 行` : "全文",
+              at: Date.now(),
+            });
+          } else if ((tc.name === "write_file" || tc.name === "edit_file") && fpath) {
+            pushFact({ kind: "write", path: fpath, detail: String(outcome).split("\n")[0].slice(0, 120), at: Date.now() });
+          }
+        }
+        if (tc.name === "run_command" && structured) {
+          let cmd = "";
+          try {
+            cmd = String((JSON.parse(tc.arguments || "{}") as Record<string, unknown>).command ?? "").trim();
+          } catch {
+            /* 参数不是 JSON 时不计账（execTool 已经会返回 bad_args） */
+          }
+          if (cmd) {
+            if (structured.ok) failedCommands.delete(cmd);
+            else if (["command_failed", "command_timeout", "command_aborted"].includes(structured.code)) {
+              failedCommands.set(cmd, { command: cmd, code: structured.code, at: Date.now() });
+            }
+          }
+        }
         if (input.onToolCall) {
           const text = String(outcome ?? "");
           /**
-           * 工具结果的成功/失败判定（2026-11-19 修 C6）。
-           *
-           * 现实约束：工具返回的是**字符串**，没有结构化 ok 字段，只能看开头。
-           * 之前的名单漏了真实存在的失败前缀（命令超时 / 命令执行失败 / 命令已被停止 /
-           * 用户拒绝），这些会被误记成"成功"，而巡检的"撞墙"判断依赖这个计数。
-           * 这里把 toolkit / member-runner 里真实会出现的失败开头全列上（含 English 兜底）。
-           *
-           * 已知局限（诚实）：内容恰好以"失败"开头的**正常产出**会被误判失败。
-           * 要彻底解决得让工具返回 `{ok, text}` 结构化结果，属后续重构。
+           * 工具结果的成功/失败判定（2026-11-23 P0 结构化）：
+           * toolkit 工具走 `executeDetailed`，ok/code 由工具语义给出；
+           * 通道工具（submit_report/post_message/tool_search）仍返回字符串，
+           * 这里只对它们保留旧前缀兜底——不再用正则去猜 run_command/verify/office。
            */
-          const ok = !/^(?:已拒绝|用户拒绝|失败|错误|工具执行失败|工具超时|路径越界|未知工具|命令超时|命令执行失败|命令已被用户停止|命令已被用户终止|无法|不存在)/.test(
+          const channelOk = !/^(?:已拒绝|用户拒绝|失败|错误|工具执行失败|工具超时|路径越界|未知工具|命令超时|命令执行失败|命令已被用户停止|命令已被用户终止|无法|不存在|拒收|以下交付物不存在|工具参数不是合法 JSON|回报正文不能为空)/.test(
             text.trim(),
           );
+          const structured = lastStructured as ToolResult | null;
+          const ok = structured ? structured.ok : channelOk;
           try {
             input.onToolCall({
               name: tc.name,
               args: String(tc.arguments ?? ""),
               outcome: text,
               ok,
+              ...(structured ? { code: structured.code } : {}),
               ms: Date.now() - startedAt,
             });
           } catch {
@@ -1396,6 +1720,8 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
             cacheReadTokens,
             cacheWriteTokens,
             producedFiles: writtenFiles.slice(),
+            facts: facts.slice(),
+            checks: finalChecks,
           };
         }
         messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: outcome });
@@ -1422,6 +1748,8 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
         cacheReadTokens,
         cacheWriteTokens,
         producedFiles: writtenFiles.slice(),
+        facts: facts.slice(),
+        checks: finalChecks,
       };
     }
     if (input.signal?.aborted) {
@@ -1436,6 +1764,7 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
         cacheReadTokens,
         cacheWriteTokens,
         producedFiles: writtenFiles.slice(),
+            facts: facts.slice(),
       };
     }
     return {
@@ -1451,6 +1780,7 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
       cacheReadTokens,
       cacheWriteTokens,
       producedFiles: writtenFiles.slice(),
+            facts: facts.slice(),
       error: "turn_limit",
     };
   } catch (err) {
@@ -1469,6 +1799,7 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
         cacheReadTokens,
         cacheWriteTokens,
         producedFiles: writtenFiles.slice(),
+            facts: facts.slice(),
       };
     }
     return {
@@ -1482,6 +1813,7 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
       cacheReadTokens,
       cacheWriteTokens,
       producedFiles: writtenFiles.slice(),
+            facts: facts.slice(),
       error: err instanceof Error ? err.message : String(err),
     };
   }

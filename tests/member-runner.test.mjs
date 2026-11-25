@@ -82,8 +82,12 @@ test("memberToolSchemas：白名单过滤 + submit_report 不可剥 + 管理型�
     assert.ok(!MEMBER_EXEC_TOOLS.includes(m));
   }
   assert.deepEqual(names.filter((n) => n === "submit_report"), ["submit_report"]);
-  // 空白名单也能回报 + 在群里说话（2026-11-16：发言不是执行工具，不该被白名单剥掉）
-  assert.deepEqual(memberToolSchemas([]).map((s) => s.function.name), ["submit_report", "post_message"]);
+  // 空白名单也能回报 + 在群里说话 + 中途申请权限（通道不是执行工具，不该被白名单剥掉）
+  assert.deepEqual(memberToolSchemas([]).map((s) => s.function.name), [
+    "submit_report",
+    "post_message",
+    "request_permission",
+  ]);
 });
 
 // ---------- 系统提示词：岗位内容进 system，任务内容进首条 user ----------
@@ -314,6 +318,54 @@ test("runMemberTask：只读根里的文件可以作为证据（审查项目不�
   assert.deepEqual(r.evidence, [target]);
 });
 
+test("runMemberTask：交付物里还有「待补/第一版」→ 拒收；补全后才能交", async () => {
+  const wd = tmpWorkdir();
+  const chat = scriptedChat([
+    { toolCalls: [tc("1", "write_file", { path: "facts.md", content: "# 事实\n\n## 组名\n待补：172–1235 行尚未读全。\n" })] },
+    { toolCalls: [tc("2", "submit_report", { text: "【完成有保留】已落盘", deliverables: ["facts.md"] })] },
+    { toolCalls: [tc("3", "write_file", { path: "facts.md", content: "# 事实\n\n## 组名\n共 17 组，逐条列全。\n" })] },
+    { toolCalls: [tc("4", "submit_report", { text: "【完成】已补全", deliverables: ["facts.md"] })] },
+  ]);
+  const r = await runMemberTask({
+    profile: profile(),
+    brief: "补全事实清单",
+    deadline: "今天",
+    tools: ["write_file"],
+    workdir: wd,
+    model: { baseUrl: "http://x", apiKey: "k", model: "m" },
+    chatFn: chat,
+  });
+  assert.equal(r.status, "reported");
+  assert.ok(r.turns >= 4, "第一次带「待补」的交付必须被拒，补全后才收");
+  assert.ok(fs.readFileSync(path.join(wd, "facts.md"), "utf-8").includes("17 组"));
+});
+
+test("runMemberTask：命令行输出类证据不再被当路径判死", async () => {
+  const wd = tmpWorkdir();
+  const chat = scriptedChat([
+    { toolCalls: [tc("1", "write_file", { path: "survey.md", content: "# 勘察\n见命令行输出。" })] },
+    {
+      toolCalls: [
+        tc("2", "submit_report", {
+          text: "【完成】勘察完成",
+          evidence: ["命令行输出：node probe.js full tailwind.config.js → HTTP 200 lines=15"],
+          deliverables: ["survey.md"],
+        }),
+      ],
+    },
+  ]);
+  const r = await runMemberTask({
+    profile: profile(),
+    brief: "勘察",
+    deadline: "今天",
+    tools: ["write_file"],
+    workdir: wd,
+    model: { baseUrl: "http://x", apiKey: "k", model: "m" },
+    chatFn: chat,
+  });
+  assert.equal(r.status, "reported", "命令输出不是路径，不能因为 existsSync 失败就拒收");
+});
+
 test("runMemberTask：交付物与证据分开；交付物不存在同样拒收", async () => {
   const wd = tmpWorkdir();
   const chat = scriptedChat([
@@ -334,4 +386,64 @@ test("runMemberTask：交付物与证据分开；交付物不存在同样拒收"
   assert.equal(r.status, "reported");
   assert.deepEqual(r.evidence, ["report.md"]);
   assert.deepEqual(r.deliverables, ["交付/汇总.xlsx"], "交付物单独返回，交给卷宗固化");
+});
+
+test("runMemberTask：带非零退出命令报【完成】被拒；同命令重跑成功可销账", async () => {
+  const wd = tmpWorkdir();
+  const chat = scriptedChat([
+    {
+      toolCalls: [
+        tc("1", "run_command", {
+          command: 'node -e "process.exit(require(\'fs\').existsSync(\'ok.flag\')?0:3)"',
+        }),
+      ],
+    },
+    { toolCalls: [tc("2", "submit_report", { text: "【完成】跑完了", evidence: [] })] },
+    { toolCalls: [tc("3", "write_file", { path: "ok.flag", content: "x" })] },
+    {
+      toolCalls: [
+        tc("4", "run_command", {
+          command: 'node -e "process.exit(require(\'fs\').existsSync(\'ok.flag\')?0:3)"',
+        }),
+      ],
+    },
+    { toolCalls: [tc("5", "submit_report", { text: "【完成】这次过了", evidence: [] })] },
+  ]);
+  const r = await runMemberTask({
+    profile: profile({ tools: ["run_command", "write_file"] }),
+    brief: "先失败再修好",
+    deadline: "今天",
+    tools: ["run_command", "write_file"],
+    workdir: wd,
+    model: { baseUrl: "http://x", apiKey: "k", model: "m" },
+    chatFn: chat,
+  });
+  assert.equal(r.status, "reported");
+  assert.ok(r.turns >= 5, "第一次带失败命令的【完成】必须被拒，重跑成功后才收");
+  assert.ok(fs.existsSync(path.join(wd, "ok.flag")));
+});
+
+test("runMemberTask：工具失败由结构化 code 判定，不再靠开头正则", async () => {
+  const wd = tmpWorkdir();
+  const calls = [];
+  const chat = scriptedChat([
+    { toolCalls: [tc("1", "run_command", { command: 'node -e "process.exit(3)"' })] },
+    { toolCalls: [tc("2", "write_file", { path: "out.txt", content: "ok" })] },
+    { toolCalls: [tc("3", "submit_report", { text: "完成", evidence: ["out.txt"] })] },
+  ]);
+  const r = await runMemberTask({
+    profile: profile({ tools: ["run_command", "write_file"] }),
+    brief: "跑一个会失败的命令",
+    deadline: "今天",
+    tools: ["run_command", "write_file"],
+    workdir: wd,
+    model: { baseUrl: "http://x", apiKey: "k", model: "m" },
+    chatFn: chat,
+    onToolCall: (ev) => calls.push(ev),
+  });
+  assert.equal(r.status, "reported");
+  const failed = calls.find((c) => c.name === "run_command");
+  assert.ok(failed, "应记录 run_command");
+  assert.equal(failed.ok, false, "非零退出必须判失败");
+  assert.equal(failed.code, "command_failed", "code 应来自结构化结果");
 });

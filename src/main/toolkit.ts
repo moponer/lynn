@@ -3,6 +3,7 @@
 //   1) 一切路径都钉在 root 里（逃逸直接拒），root 由调用方给（任务工作区 / 项目工作区）；
 //   2) 同一文件的写串行（每文件一条 Promise 队列），并发写不会互相覆盖；
 //   3) 每次写都留 diff（供 M1-12 的 /undo 检查点与界面展示复用，不另写一套）。
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execa } from "execa";
@@ -26,6 +27,28 @@ export interface FileChange {
   /** 中间变化段的简版 diff（裁剪到 1200 字符） */
   diff: string;
   at: string;
+}
+
+/**
+ * 结构化工具结果（2026-11-23 P0）。
+ *
+ * 以前工具只返回一段字符串，成员循环靠"开头是不是失败"的正则猜成功/失败——
+ * 代码里自己写着「内容恰好以失败开头的正常产出会被误判」。这层把"结果是什么"
+ * 从自然语言里拿出来：`ok` 由工具语义决定，`code` 给状态机/审计用，`data` 放
+ * 退出码等机器可读字段，`text` 仍是给模型看的人话。
+ *
+ * 兼容策略：`execute()` 仍返回字符串（既有调用方/测试不动），新代码用
+ * `executeDetailed()` 拿结构化结果；工具实现可以先继续返回字符串，由
+ * `normalizeToolResult` 按工具名补齐语义。
+ */
+export interface ToolResult {
+  ok: boolean;
+  /** 给模型看的人话（与旧 execute 的返回值一致） */
+  text: string;
+  /** 机器可读状态：ok / command_failed / command_timeout / verify_fail / tool_error … */
+  code: string;
+  /** 结构化载荷（run_command 的 exitCode、office 的原始 JSON 等） */
+  data?: Record<string, unknown>;
 }
 
 export interface ToolkitOptions {
@@ -271,6 +294,15 @@ export function globToRegExp(pattern: string): RegExp {
 }
 
 const READ_CAP = 200_000;
+/**
+ * 单次 read_file 的字符预算（2026-11-23）。
+ *
+ * 此前 read_file 按行分页（默认 400 / 最多 2000 行），但成员运行时又把整条工具结果
+ * 压到 12,000 字符——两边各管一半，结果是"读 1120 行成功，中间 34,816 字符被静默丢掉"。
+ * 现在由 read_file 自己按字符预算切页：返回的永远是**连续前缀**，并明确给下一页 offset，
+ * 不再出现"成功但中间少了三万字符"的半截数据。成员运行时对 read_file 不再二次腰斩。
+ */
+const READ_CHAR_BUDGET = 12_000;
 /** 分页读的默认行数 / 单次上限（2026-11-14） */
 const READ_LINES = 400;
 const MAX_READ_LINES = 2_000;
@@ -311,6 +343,35 @@ export function resolveReadable(
   throw new Error(
     `路径越界：${target} 既不在工作区，也不是本单授权的只读目录。` +
       (readRoots.length ? `已授权只读：${readRoots.join("、")}` : "（本单没有只读授权；需要的话让用户右键这张单「授权只读目录」）"),
+  );
+}
+
+/**
+ * 写路径解析（2026-11-23）：工作区 → 直接用；用户/风铃授予的可写附加根 → 允许写
+ * （`outside = true`，返回实际命中的根，供敏感目录检查与审计使用）；其余拒绝。
+ *
+ * 这是"成员只写工作区"铁律的**唯一扩展点**：能写哪儿由调用方给的可写根决定，
+ * 不在工具层再写死一次。工作区外仍禁止 .git / 凭据目录（见 assertWritable）。
+ */
+export function resolveWritable(
+  root: string,
+  writableRoots: string[],
+  target: string,
+): { full: string; outside: boolean; root?: string } {
+  const base = path.resolve(root);
+  const full = target === "" || target === "." ? base : normalizeTargetPath(base, target);
+  if (insideBase(base, full)) return { full, outside: false, root: base };
+  let best: { full: string; outside: boolean; root: string } | null = null;
+  for (const r of writableRoots) {
+    const rb = path.resolve(r);
+    if (!insideBase(rb, full)) continue;
+    // 嵌套根时取最具体的那个，审计与敏感目录检查才落对根
+    if (!best || rb.length > best.root.length) best = { full, outside: true, root: rb };
+  }
+  if (best) return best;
+  throw new Error(
+    `路径越界：${target} 不在工作区，也不在本单授权的可写根。` +
+      (writableRoots.length ? `已授权可写：${writableRoots.join("、")}` : "（本单没有额外可写根；需要写工作区外时请向风铃申请写权限）"),
   );
 }
 
@@ -468,6 +529,13 @@ export class Toolkit {
   private readonly autoDeleteInWorkspace?: () => boolean;
   private readonly signalSource?: () => AbortSignal | undefined;
   private readonly throttleNetwork: boolean;
+  /**
+   * 沙箱写探针（2026-11-23 P0）：restricted/isolated 档第一次要跑命令时，
+   * 先测一次"能不能写工作区"。不能写就跳过沙箱直接用 execa——
+   * 宁可少一层写隔离，也不要让成员把四轮烧在 EPERM 上（实机 task-mwt8pe6x-4）。
+   */
+  private sandboxWriteProbed = false;
+  private sandboxWriteBlocked = false;
 
   constructor(root: string, opts: ToolkitOptions = {}) {
     this.root = path.resolve(root);
@@ -614,11 +682,28 @@ export class Toolkit {
     return this.readRootsSource().map((r) => path.resolve(r));
   }
 
-  /** 用户授予的可写附加根（命令 cwd 可以进去；文件写入仍只走工作区） */
+  /** 本单授权的可写附加根（文件工具与命令 cwd 都认它；敏感目录仍由 assertWritable 拦） */
   getWritableRoots(): string[] {
     return this.writableRootsSource()
       .map((r) => path.resolve(r))
       .filter((r) => r !== this.root);
+  }
+
+  /**
+   * 本实例成功写出的文件（2026-11-23）：submit_report 用它做"交付物真的落过盘"的核对。
+   * 只记成功的写；失败的写不能算交付——这正是 task-mwt92qeu-d 残稿被当交付的缺口。
+   */
+  private readonly written = new Map<string, { hash: string; bytes: number; at: number }>();
+
+  getWritten(): Array<{ path: string; hash: string; bytes: number; at: number }> {
+    return [...this.written.entries()].map(([p, v]) => ({ path: p, ...v }));
+  }
+
+  /** grep / glob 的展示路径：工作区内相对；只读根外给绝对路径（read_file 仍认它） */
+  private displayPath(full: string): string {
+    const rel = path.relative(this.root, full);
+    const norm = rel.replace(/\\/g, "/");
+    return rel.startsWith("..") || path.isAbsolute(rel) ? full.replace(/\\/g, "/") : norm;
   }
 
   /** 命令 cwd：默认工作区；显式传 cwd 时必须落在工作区或可写附加根里 */
@@ -694,7 +779,7 @@ export class Toolkit {
    * 工作区可读写，但**不写项目元数据**：`.git/`（版本库内部）与 `.lynn/`（风铃的项目配置/技能）
    * 不归成员改——改这两个等于改历史或改她自己的行为。
    */
-  private assertWritable(full: string): void {
+  private assertWritable(full: string, root = this.root): void {
     // 用真实路径判元数据目录（2026-11-15）：工作区里指向 .git/.lynn 的符号链接，
     // 词法首段是链接名，按词法判会漏——写进去等于改了版本库或风铃自己的配置。
     let real = full;
@@ -707,7 +792,7 @@ export class Toolkit {
         /* 父目录也不存在（还没创建）：退回词法路径，下面仍按首段判 */
       }
     }
-    const rel = path.relative(this.root, real);
+    const rel = path.relative(root, real);
     const parts = rel.split(/[\\/]+/).filter(Boolean);
     if (parts.length === 0) return;
     /**
@@ -765,6 +850,57 @@ export class Toolkit {
     return next;
   }
 
+  /**
+   * 原子写 + 写后校验（2026-11-23）。
+   *
+   * 实机 task-mwt92qeu-d：完整版 write_file 报 `EBUSY: resource busy or locked`，
+   * 成员没重试就报"已落盘"，系统只验"文件存在"，于是 49 行残稿被当交付。
+   * 这里做三件事：
+   *   1) 先写临时文件，再替换目标（避免半个文件/内容交错）；
+   *   2) EBUSY/EPERM/EACCES 退避重试（Windows 上杀毒/索引器/预览可能短暂占用）；
+   *   3) 写后回读比对，内容不一致直接报错，绝不返回"已写入"。
+   */
+  private async writeFileAtomic(full: string, content: string): Promise<void> {
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    const tmp = `${full}.tmp-${process.pid}-${Date.now()}`;
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        fs.writeFileSync(tmp, content, "utf-8");
+        try {
+          fs.renameSync(tmp, full);
+        } catch {
+          // Windows 上目标已存在时 rename 可能失败：copyFile 覆盖后删临时文件。
+          // 不是严格原子，但内容完整，且下面会回读校验。
+          fs.copyFileSync(tmp, full);
+          fs.rmSync(tmp, { force: true });
+        }
+        const back = fs.readFileSync(full, "utf-8");
+        if (back !== content) throw new Error(`写入后回读不一致：${full}`);
+        return;
+      } catch (err) {
+        lastErr = err;
+        try {
+          fs.rmSync(tmp, { force: true });
+        } catch {
+          /* 临时文件清不掉不影响主错误 */
+        }
+        const code = String((err as NodeJS.ErrnoException)?.code ?? "");
+        if (!["EBUSY", "EPERM", "EACCES", "ENOENT"].includes(code) || attempt === 3) break;
+        await new Promise((r) => setTimeout(r, 80 * 2 ** attempt));
+      }
+    }
+    throw new Error(`写入失败（${lastErr instanceof Error ? lastErr.message : String(lastErr)}）：${full}`);
+  }
+
+  /** 记录一次成功写：交付物核对与"写入后又被外部改动"检查用（文本/二进制都收） */
+  private markWritten(full: string, content: string | Buffer): { hash: string; bytes: number } {
+    const buf = Buffer.isBuffer(content) ? content : Buffer.from(content, "utf-8");
+    const hash = crypto.createHash("sha256").update(buf).digest("hex");
+    this.written.set(path.resolve(full), { hash, bytes: buf.length, at: Date.now() });
+    return { hash, bytes: buf.length };
+  }
+
   private record(rel: string, before: string, after: string): FileChange {
     const { diff, added, removed } = simpleDiff(before, after);
     const change: FileChange = { path: rel, added, removed, diff, at: new Date().toISOString() };
@@ -802,8 +938,9 @@ export class Toolkit {
     const start = Math.max(1, Math.trunc(Number(args.offset ?? 1)) || 1);
     const wantLimit = Math.trunc(Number(args.limit ?? READ_LINES)) || READ_LINES;
     const limit = Math.max(1, Math.min(MAX_READ_LINES, wantLimit));
-    // 小文件且没点名分页：保持原样返回（不动既有调用方的输出）
-    const small = !explicit && lines.length <= READ_LINES && text.length <= READ_CAP;
+    // 小文件且没点名分页：保持原样返回（不动既有调用方的输出）。
+    // 字符预算也算进来：12K 以内才算"小"，超出就走下面的按字符切页，避免整段返回后被外层腰斩。
+    const small = !explicit && lines.length <= READ_LINES && text.length <= READ_CHAR_BUDGET;
     const sig = small ? "full" : `${start}+${limit}`;
     // 同一实例里重复读同一段、文件也没改：正文已经在上文，只回一句（省一次整段上下文重放）
     const memo = this.readMemo.get(full);
@@ -821,15 +958,37 @@ export class Toolkit {
     if (start > lines.length) {
       return `${rel} 只有 ${lines.length} 行，offset=${start} 超出范围（要从 1 开始）。`;
     }
-    const slice = lines.slice(start - 1, start - 1 + limit);
-    const last = start + slice.length - 1;
-    const head = `[${rel} · 第 ${start}-${last} 行 / 共 ${lines.length} 行]`;
-    const tail = last < lines.length ? `\n…（未读完，继续读用 offset=${last + 1}）` : "";
-    let out = `${head}\n${slice.join("\n")}${tail}`;
-    // 单行本身几十万字（压缩过的 JSON、一行 CSV）时按字符兜底：行数分页拦不住它
-    if (out.length > READ_CAP) {
-      out = `${out.slice(0, READ_CAP)}\n…（已截断：这一行本身就超过 ${READ_CAP} 字符，用 offset 换一段或让上游拆行）`;
+    /**
+     * 按"行数 + 字符"双预算切页（2026-11-23）：返回的永远是连续前缀。
+     * 以前按行切、外层再按 12K 字符腰斩，1120 行读丢 34,816 字符——成员看到"成功"却少了中间段。
+     * 现在超出字符预算就停在这一行之前，并明确告诉它下一页 offset。
+     */
+    const maxLines = Math.min(limit, lines.length - start + 1);
+    const slice: string[] = [];
+    let used = 0;
+    let cutLine = false;
+    for (let i = 0; i < maxLines; i += 1) {
+      const line = lines[start - 1 + i];
+      const add = line.length + (slice.length ? 1 : 0);
+      if (slice.length > 0 && used + add > READ_CHAR_BUDGET) break;
+      if (slice.length === 0 && add > READ_CHAR_BUDGET) {
+        slice.push(line.slice(0, READ_CHAR_BUDGET));
+        used = READ_CHAR_BUDGET;
+        cutLine = true;
+        break;
+      }
+      slice.push(line);
+      used += add;
     }
+    const last = start + slice.length - 1;
+    const next = cutLine ? null : last < lines.length ? last + 1 : null;
+    const head = `[${rel} · 第 ${start}-${last} 行 / 共 ${lines.length} 行${next ? ` · 本段 ${used} 字符` : ""}]`;
+    const tail = cutLine
+      ? `\n…（已截断：第 ${start} 行本身超过 ${READ_CHAR_BUDGET} 字符，只给了前 ${READ_CHAR_BUDGET} 字符；用 grep 定位或让上游拆行）`
+      : next
+        ? `\n…（本段达到单次 ${READ_CHAR_BUDGET} 字符上限；继续读用 offset=${next}）`
+        : "";
+    const out = `${head}\n${slice.join("\n")}${tail}`;
     this.readMemo.set(full, { mtimeMs: stat.mtimeMs, size: stat.size, sig, n: this.readCount, lines: lines.length });
     return out;
   }
@@ -849,26 +1008,29 @@ export class Toolkit {
     }
   }
 
-  writeFile(args: Record<string, unknown>): Promise<string> {
+  async writeFile(args: Record<string, unknown>): Promise<string> {
     const rel = String(args.path ?? "");
     // 去 AI 味插件注入（可选）：产出文档/文案/注释在落盘前过一遍。
     // 只影响写出去的文件，不碰模型上下文；插件缺失时这行是恒等变换。
     const raw = String(args.content ?? "");
     const content = this.onWriteContent ? this.onWriteContent(rel, raw) : raw;
-    const full = resolveWithin(this.root, rel);
-    this.assertWritable(full);
-    return this.serialize(full, () => {
-      this.assertFresh(full, rel);
+    const target = resolveWritable(this.root, this.getWritableRoots(), rel);
+    const full = target.full;
+    // 工作区内保持相对路径展示；工作区外用绝对路径，审计与回报里看得出到底写了哪儿
+    const display = target.outside ? full : rel;
+    this.assertWritable(full, target.root ?? this.root);
+    return this.serialize(full, async () => {
+      this.assertFresh(full, display);
       const existed = fs.existsSync(full);
       const before = existed ? fs.readFileSync(full, "utf-8") : "";
-      this.onBeforeWrite?.(rel, full, existed);
-      fs.mkdirSync(path.dirname(full), { recursive: true });
-      fs.writeFileSync(full, content, "utf-8");
+      this.onBeforeWrite?.(display, full, existed);
+      await this.writeFileAtomic(full, content);
       this.markObserved(full);
       // 自己改过就必须重新读：残留的"内容未变"记忆会让它以为磁盘还是旧版
       this.readMemo.delete(full);
-      const c = this.record(rel, before, content);
-      return `已写入 ${rel}（${Buffer.byteLength(content, "utf-8")} 字节，+${c.added}/-${c.removed}）\n${c.diff}`;
+      const meta = this.markWritten(full, content);
+      const c = this.record(display, before, content);
+      return `已写入 ${display}（${meta.bytes} 字节，sha256=${meta.hash.slice(0, 16)}，+${c.added}/-${c.removed}）\n${c.diff}`;
     });
   }
 
@@ -883,44 +1045,50 @@ export class Toolkit {
     const newStr = String(args.new_string ?? "");
     const all = Boolean(args.replace_all);
     if (!oldStr) throw new Error("old_string 不能为空（整文件替换请用 write_file）");
-    const full = resolveWithin(this.root, rel);
-    this.assertWritable(full);
-    return this.serialize(full, () => {
-      if (!fs.existsSync(full)) throw new Error(`文件不存在：${rel}`);
-      this.assertFresh(full, rel);
+    const target = resolveWritable(this.root, this.getWritableRoots(), rel);
+    const full = target.full;
+    const display = target.outside ? full : rel;
+    this.assertWritable(full, target.root ?? this.root);
+    return this.serialize(full, async () => {
+      if (!fs.existsSync(full)) throw new Error(`文件不存在：${display}`);
+      this.assertFresh(full, display);
       const before = fs.readFileSync(full, "utf-8");
       if (!before.includes(oldStr)) throw new Error(`没找到要替换的原文（${oldStr.slice(0, 40)}…）。先 read_file 再改。`);
-      this.onBeforeWrite?.(rel, full, true);
+      this.onBeforeWrite?.(display, full, true);
       const after = all ? before.split(oldStr).join(newStr) : before.replace(oldStr, newStr);
-      fs.writeFileSync(full, after, "utf-8");
+      await this.writeFileAtomic(full, after);
       this.markObserved(full);
       this.readMemo.delete(full);
-      const c = this.record(rel, before, after);
-      return `已改 ${rel}（+${c.added}/-${c.removed}）\n${c.diff}`;
+      this.markWritten(full, after);
+      const c = this.record(display, before, after);
+      return `已改 ${display}（+${c.added}/-${c.removed}）\n${c.diff}`;
     });
   }
 
   /** unified diff 落盘：applyPatch 返回 false = 上下文不匹配（jsdiff 会做有限 fuzz，默认 2 行） */
   private applyPatchEdit(rel: string, patch: string): Promise<string> {
-    const full = resolveWithin(this.root, rel);
-    this.assertWritable(full);
-    return this.serialize(full, () => {
-      if (!fs.existsSync(full)) throw new Error(`文件不存在：${rel}（新建请用 write_file）`);
-      this.assertFresh(full, rel);
+    const target = resolveWritable(this.root, this.getWritableRoots(), rel);
+    const full = target.full;
+    const display = target.outside ? full : rel;
+    this.assertWritable(full, target.root ?? this.root);
+    return this.serialize(full, async () => {
+      if (!fs.existsSync(full)) throw new Error(`文件不存在：${display}（新建请用 write_file）`);
+      this.assertFresh(full, display);
       const before = fs.readFileSync(full, "utf-8");
       const after = applyPatch(before, patch, { fuzzFactor: 2 });
       if (after === false) {
         throw new Error(
-          `补丁的上下文对不上 ${rel}（文件可能已经被改过，或补丁里没有正确的 @@ 头与上下文行）。先 read_file 看清现状再重发。`,
+          `补丁的上下文对不上 ${display}（文件可能已经被改过，或补丁里没有正确的 @@ 头与上下文行）。先 read_file 看清现状再重发。`,
         );
       }
-      if (after === before) return `补丁没有产生任何改动：${rel}（检查 @@ 行号与内容是否一致）`;
-      this.onBeforeWrite?.(rel, full, true);
-      fs.writeFileSync(full, after, "utf-8");
+      if (after === before) return `补丁没有产生任何改动：${display}（检查 @@ 行号与内容是否一致）`;
+      this.onBeforeWrite?.(display, full, true);
+      await this.writeFileAtomic(full, after);
       this.markObserved(full);
       this.readMemo.delete(full);
-      const c = this.record(rel, before, after);
-      return `已打补丁 ${rel}（+${c.added}/-${c.removed}）\n${c.diff}`;
+      this.markWritten(full, after);
+      const c = this.record(display, before, after);
+      return `已打补丁 ${display}（+${c.added}/-${c.removed}）\n${c.diff}`;
     });
   }
 
@@ -950,14 +1118,14 @@ export class Toolkit {
     const pattern = String(args.pattern ?? "");
     if (!pattern) throw new Error("pattern 不能为空");
     const re = globToRegExp(pattern);
-    const out: string[] = [];
+    const out = new Set<string>();
     // 时间/条目双重上限（2026-11-16 实机「窗口未响应」）：这几个工具是**同步递归**扫盘，
     // 实测一次 glob 996~1004ms，主进程被占住，Windows 直接把窗口标成「未响应」。
     const deadline = Date.now() + SCAN_BUDGET_MS;
     let visited = 0;
     let truncated = false;
-    const walk = (dir: string, depth: number) => {
-      if (truncated || depth > 8 || out.length >= 400) return;
+    const walk = (dir: string, depth: number, walkRoot: string) => {
+      if (truncated || depth > 8 || out.size >= 400) return;
       if (Date.now() > deadline || visited > SCAN_MAX_ENTRIES) {
         truncated = true;
         return;
@@ -972,14 +1140,31 @@ export class Toolkit {
         visited += 1;
         if (e.isDirectory() && HEAVY_DIRS.has(e.name)) continue;
         const full = path.join(dir, e.name);
-        const rel = path.relative(this.root, full).replace(/\\/g, "/");
-        if (e.isDirectory()) walk(full, depth + 1);
-        else if (re.test(rel)) out.push(rel);
+        // pattern 相对各自根匹配；展示时工作区内用相对路径、只读根用绝对路径
+        const rel = path.relative(walkRoot, full).replace(/\\/g, "/");
+        if (e.isDirectory()) walk(full, depth + 1, walkRoot);
+        else if (re.test(rel)) out.add(this.displayPath(full));
       }
     };
-    walk(this.root, 0);
+    // 2026-11-23：glob 以前只走工作区，已授权的只读根完全搜不到。
+    // 现在工作区 + 只读根都走；同一根不重复扫，嵌套根由 Set 去重输出。
+    const walked: string[] = [];
+    for (const root of [this.root, ...this.getReadRoots()]) {
+      const rb = path.resolve(root);
+      if (walked.some((w) => insideBase(w, rb))) continue;
+      let st: fs.Stats;
+      try {
+        st = fs.statSync(rb);
+      } catch {
+        continue;
+      }
+      if (!st.isDirectory()) continue;
+      walked.push(rb);
+      walk(rb, 0, rb);
+    }
     const tail = truncated ? "\n（扫描达到时间/条目上限，结果可能不全：缩小到具体子目录，或用更精确的 pattern）" : "";
-    return out.length ? out.slice(0, 200).join("\n") + tail : "没有匹配的文件。" + tail;
+    const list = [...out];
+    return list.length ? list.slice(0, 200).join("\n") + tail : "没有匹配的文件。" + tail;
   }
 
   grep(args: Record<string, unknown>): string {
@@ -997,7 +1182,9 @@ export class Toolkit {
     const include = typeof args.include === "string" ? args.include.trim() : "";
     const incRe = include ? globToRegExp(include) : null;
     const scope = args.path === undefined || args.path === "" ? "." : String(args.path);
-    const base = resolveWithin(this.root, scope);
+    // 2026-11-23：grep 以前用 resolveWithin，只认工作区——已授权的只读根一律报"不在工作区内"。
+    // 成员明明有 read_file 权限、grep 却读不到，是这次配置任务 12624 行只能逐段硬读的直接原因。
+    const base = resolveReadable(this.root, this.getReadRoots(), scope).full;
     /** 命中上限：到顶就在结果末尾如实说"可能还有"，不能让成员以为只有这些 */
     const LIMIT = 120;
     const hits: string[] = [];
@@ -1009,7 +1196,7 @@ export class Toolkit {
         const text = buf.toString("utf-8");
         if (text.length > 2_000_000) return;
         text.split(/\r?\n/).forEach((line, i) => {
-          if (hits.length < LIMIT && re.test(line)) hits.push(`${path.relative(this.root, file).replace(/\\/g, "/")}:${i + 1}: ${line.slice(0, 200)}`);
+          if (hits.length < LIMIT && re.test(line)) hits.push(`${this.displayPath(file)}:${i + 1}: ${line.slice(0, 200)}`);
         });
       } catch {
         /* 跳过读不了的文件 */
@@ -1037,7 +1224,7 @@ export class Toolkit {
           if (e.isDirectory() && HEAVY_DIRS.has(e.name)) continue;
           const full = path.join(dir, e.name);
           if (e.isDirectory()) walk(full, depth + 1);
-          else if (!incRe || incRe.test(path.relative(this.root, full).replace(/\\/g, "/"))) scan(full);
+          else if (!incRe || incRe.test(path.relative(base, full).replace(/\\/g, "/"))) scan(full);
         }
       };
       walk(base, 0);
@@ -1069,6 +1256,44 @@ export class Toolkit {
         return null;
       }
     };
+  }
+
+  /**
+   * 沙箱写探针（2026-11-23 P0）：第一次跑命令前，用同一档沙箱写一个临时文件。
+   * 失败且是权限错误 → 本 Toolkit 后续命令跳过沙箱（execa 直跑），并回调 onSandboxDegraded。
+   * 只探一次；探测本身 1–2 秒，远便宜于成员四轮撞 EPERM。
+   */
+  private async probeSandboxWorkspaceWrite(sb: { mode: string; helperPath: string | null }): Promise<void> {
+    // 测试环境不跑真实沙箱探针：起子进程会污染以脚本驱动的用例
+    if (process.env.NODE_TEST_CONTEXT) return;
+    if (!this.sandbox || sb.mode === "off" || sb.mode === "jobonly" || !sb.helperPath) return;
+    const probe = `.lynn-wprobe-${process.pid}-${Date.now()}`;
+    const cmd = `node -e "const fs=require('fs');fs.writeFileSync('${probe}','x');fs.unlinkSync('${probe}')"`;
+    try {
+      const r = await this.sandbox.run(cmd, {
+        cwd: this.root,
+        timeoutMs: 15_000,
+        env: buildCommandEnv(process.env, { toolDirs: posixToolDirsCached() }) as Record<string, string>,
+        // 与真实命令同档：未授权网络的单会走 isolated，授权网络的单走 restricted
+        throttleNetwork: this.throttleNetwork,
+      });
+      if (!r.started || r.code === 0) return;
+      const detail = `${r.stderr ?? ""}\n${r.stdout ?? ""}`.trim();
+      if (/EPERM|EACCES|Permission denied|拒绝访问|权限/i.test(detail)) {
+        this.sandboxWriteBlocked = true;
+        this.onSandboxDegraded?.(
+          `工作区在 ${sb.mode} 沙箱下不可写（探针 exit=${r.code}），本单命令改为无沙箱执行（写隔离失效，功能优先）`,
+        );
+      }
+    } catch (err) {
+      this.onSandboxDegraded?.(`沙箱写探针异常：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      try {
+        fs.rmSync(path.join(this.root, probe), { force: true });
+      } catch {
+        /* 探针文件清不掉不影响主流程 */
+      }
+    }
   }
 
   async runCommand(args: Record<string, unknown>): Promise<string> {
@@ -1162,6 +1387,12 @@ export class Toolkit {
        */
       const sb = this.sandbox?.verdict();
       if (this.sandbox && sb && sb.mode !== "off" && sb.helperPath) {
+        if (!this.sandboxWriteProbed) {
+          this.sandboxWriteProbed = true;
+          await this.probeSandboxWorkspaceWrite(sb);
+        }
+      }
+      if (this.sandbox && sb && sb.mode !== "off" && sb.helperPath && !this.sandboxWriteBlocked) {
         const r = await this.sandbox.run(command, {
           cwd,
           timeoutMs: this.commandTimeoutMs,
@@ -1312,9 +1543,88 @@ export class Toolkit {
    * 因为测试与模型都依赖它。
    */
   async execute(name: string, args: Record<string, unknown>): Promise<string> {
+    // 兼容既有调用方/测试：execute 保持"出错就抛"的旧语义；
+    // 要结构化失败请用 executeDetailed（成员循环走那条路）。
     const impl = this.registry.get(name);
     if (!impl) throw new Error(`工作区里没有这个工具：${name}`);
     return impl.execute(args);
+  }
+
+  /**
+   * 结构化执行入口（2026-11-23 P0）：ok/code 由工具语义决定，不再让调用方猜字符串。
+   * 工具实现仍可返回字符串；这里按工具名补齐退出码、verify 结果、office 的 ok 字段。
+   */
+  async executeDetailed(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+    const impl = this.registry.get(name);
+    if (!impl) {
+      return { ok: false, text: `工作区里没有这个工具：${name}`, code: "unknown_tool" };
+    }
+    try {
+      const raw = await impl.execute(args);
+      return this.normalizeToolResult(name, String(raw ?? ""));
+    } catch (err) {
+      const text = `工具执行失败：${err instanceof Error ? err.message : String(err)}`;
+      return { ok: false, text, code: "tool_error", data: { error: text } };
+    }
+  }
+
+  /**
+   * 字符串结果 → 结构化结果。只对"语义明确的工具"做硬判定，其余保持成功；
+   * 这样不会因为一段正常产出恰好以"失败"开头就误判，也不会放过真正的非零退出。
+   */
+  private normalizeToolResult(name: string, text: string): ToolResult {
+    if (name === "run_command") {
+      const m = /exit code:\s*(-?\d+)/.exec(text);
+      if (m) {
+        const exitCode = Number(m[1]);
+        return {
+          ok: exitCode === 0,
+          text,
+          code: exitCode === 0 ? "ok" : "command_failed",
+          data: { exitCode },
+        };
+      }
+      if (/^已拒绝执行|^已拒绝/.test(text.trim())) return { ok: false, text, code: "command_blocked" };
+      if (/^命令超时|^命令已被用户停止|^命令已被用户终止/.test(text.trim())) {
+        return { ok: false, text, code: "command_aborted" };
+      }
+      if (/^命令执行失败/.test(text.trim())) return { ok: false, text, code: "tool_error" };
+      return { ok: true, text, code: "ok" };
+    }
+    if (name === "verify") {
+      const pass = text.startsWith("VERIFY PASS");
+      return { ok: pass, text, code: pass ? "verify_pass" : "verify_fail" };
+    }
+    if (name.startsWith("office_")) {
+      try {
+        const parsed = JSON.parse(text) as Record<string, unknown>;
+        if (typeof parsed.ok === "boolean") {
+          return { ok: parsed.ok, text, code: parsed.ok ? "ok" : "office_failed", data: parsed };
+        }
+        if (typeof parsed.error === "string" && parsed.error) {
+          return { ok: false, text, code: "office_failed", data: parsed };
+        }
+        return { ok: true, text, code: "ok", data: parsed };
+      } catch {
+        /* 不是 JSON：按默认成功处理 */
+      }
+    }
+    if (name === "grep" && text.trim() === "没有匹配行。") return { ok: true, text, code: "no_match" };
+    if (name === "glob" && text.trim().startsWith("没有匹配的文件")) return { ok: true, text, code: "no_match" };
+    /**
+     * 兜底：只为"动作型、还没结构化"的工具保留旧前缀判定。
+     *
+     * 不能对所有工具都跑这个正则：read_file/grep/browser_snapshot 返回的是**内容**，
+     * 一段日志恰好以"失败"开头是完全正常的，不能因此把读取判成工具失败。
+     * 新工具请返回 ToolResult 或在上面加分支，不要继续往这个正则里塞词。
+     */
+    const actionLike = /^(?:write_file|edit_file|app_api|ssh_run|kb_add|browser_|gui_)/;
+    const legacyFail =
+      /^(?:已拒绝|用户拒绝|失败|错误|工具执行失败|工具超时|路径越界|未知工具|命令超时|命令执行失败|命令已被用户停止|命令已被用户终止|无法|不存在|拒收|以下交付物不存在|工具参数不是合法 JSON|回报正文不能为空|未装配|未注入)/;
+    if (actionLike.test(name) && legacyFail.test(text.trim())) {
+      return { ok: false, text, code: "legacy_failure" };
+    }
+    return { ok: true, text, code: "ok" };
   }
 
   /**
@@ -1713,6 +2023,14 @@ export class Toolkit {
       headers: (args.headers as string[]) ?? [],
       rows: (args.rows as string[][]) ?? [],
     });
+    // office 桥直接落盘，不经过 writeFile；这里补记一次，交付物核对才认得它
+    if (w.ok) {
+      try {
+        this.markWritten(full, fs.readFileSync(full));
+      } catch {
+        /* 读不回也不影响写结果，交付物闸会按 mtime 兜底 */
+      }
+    }
     return JSON.stringify(w, null, 2);
   }
 
@@ -1742,6 +2060,7 @@ export class Toolkit {
       });
       fs.mkdirSync(path.dirname(full), { recursive: true });
       fs.writeFileSync(full, buf);
+      this.markWritten(full, buf);
       return `已写入 ${rel}（${buf.length} 字节，${blocks.length} 个内容块）。`;
     } catch (err) {
       return `生成 docx 失败：${err instanceof Error ? err.message : String(err)}`;

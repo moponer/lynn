@@ -36,6 +36,13 @@ const DEP_SIGNAL = /先[^。]{0,14}再|拿到[^。]{0,10}后|基于上一步|在
 const WRITE_HEAVY = /写一篇|写一整套|撰写全文|长文|报告全文|成稿|剧本|小说|方案全文/;
 /** 简单信号：单点诊断/抄录/查值/回答——命中就强烈倾向 small。 */
 const EASY_SIGNAL = /定到一个|定位|排查|根因|复现|抄出|抄下来|逐字|核对一个|查一个|一个值|回答一个|发一个|最小请求|确认一下|看一眼|读一下|解释一下|判断是|三选一|给一句结论/;
+/**
+ * 体量信号（2026-11-23）：机械简单但**量大**的活也是大预算。
+ * 实机 task-mwt8pdq5-3：brief 里明写 12624 行 / 695.9KB、"全量组名、不许省略"，
+ * 因为命中"抄出/逐字"被 EASY_SIGNAL 判成 small（8 轮 / 120K），读到第 2 轮就撞上限。
+ * 体量是客观的：只要出现四位数行数、几百 KB、全量/逐条/不许省略，就至少给 medium。
+ */
+const BULK_SIGNAL = /全量|逐条|完整清单|完整名单|不许省略|不得省略|逐字抄|全文抄|每段\s*\d+\s*行|\d{4,}\s*行|\d{3,}(?:\.\d+)?\s*KB/i;
 
 export function estimateTaskScale(brief: string, acceptance: readonly string[] = []): TaskScale {
   const text = String(brief ?? "");
@@ -53,9 +60,13 @@ export function estimateTaskScale(brief: string, acceptance: readonly string[] =
 
   // 2) 简单信号：单点诊断/抄录/查值/回答（命中且没有真难度信号 → 稳判 small）
   const easy = EASY_SIGNAL.test(text);
+  // 体量信号：机械简单但量大（12624 行 / 695.9KB / 全量逐条）不能按 small 给预算
+  const bulk = BULK_SIGNAL.test(text);
 
   // 3) 判定
   if (hard >= 2) return "large";
+  // 体量优先于"简单信号"：读 1 万行抄 100 条不是 8 轮能收的活。
+  if (bulk) return "medium";
   // 单点活：即便验收项分成很多条（"抄原文/找配置/发请求"其实是同一目标的细步），也是 small
   if (easy && !multiStep) return "small";
   if (hard === 1) return "medium";

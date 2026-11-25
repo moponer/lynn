@@ -135,6 +135,7 @@ async function start(input) {
       onToolCall: (ev) => send({ t: "toolcall", ev }),
       onBeforeWrite: (rel, full, existed) => send({ t: "beforewrite", rel, full, existed }),
       onMessage: (post) => rpc("message", [post]),
+      onPermissionRequest: (req) => rpc("permission.request", [req]),
       ...bridges,
     });
     send({ t: "done", result });

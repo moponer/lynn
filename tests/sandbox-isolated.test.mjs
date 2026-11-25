@@ -18,6 +18,29 @@ const exe = path.join(repo, "dist", "sandbox-exec.exe");
 const sbxDir = path.join(repo, ".sbx");
 const provisioned = process.platform === "win32" && fs.existsSync(exe) && fs.existsSync(path.join(sbxDir, "account.bin"));
 
+/**
+ * 这些用例要先往沙箱账户的 profile 写脚本，沙箱账户才读得到。
+ * 如果当前用户对该目录没有写权（provisioning 的 ACL 没放开），写脚本这一步就 EPERM。
+ * 这是环境问题，不是沙箱逻辑失败——明确跳过并打一行提示，别把红字当成产品回归。
+ */
+const SBX_HOME_PREP = "C:\\Users\\LynnSandbox";
+const sbxHomeWritable = (() => {
+  if (!provisioned) return false;
+  try {
+    fs.mkdirSync(SBX_HOME_PREP, { recursive: true });
+    const probe = path.join(SBX_HOME_PREP, ".lynn-wprobe");
+    fs.writeFileSync(probe, "x");
+    fs.rmSync(probe, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+if (provisioned && !sbxHomeWritable) {
+  console.warn("[sandbox-isolated] C:\\Users\\LynnSandbox 对当前用户不可写，isolated 用例跳过（需管理员修 provisioning ACL）");
+}
+const ready = provisioned && sbxHomeWritable;
+
 function sandboxPwd() {
   // DPAPI 解密（仅本机）——经 PowerShell ProtectedData
   const out = execFileSync("pwsh", ["-NoProfile", "-Command",
@@ -36,7 +59,7 @@ function ensureSbxScripts() {
     'const fs=require("fs");const ws=process.argv[2];const out=[];try{fs.writeFileSync(ws+"\\probe.txt","x");out.push("WS_WRITE_OK")}catch(e){out.push("WS_WRITE_DENIED "+e.code)};try{fs.writeFileSync("C:\\Windows\\lynn-sbx-probe.txt","x");out.push("WIN_WRITE_OK")}catch(e){out.push("WIN_WRITE_DENIED "+e.code)};console.log(out.join(" | "));');
 }
 
-(provisioned ? test : test.skip)("大 E：沙箱账户命令能跑但网络被真断", () => {
+(ready ? test : test.skip)("大 E：沙箱账户命令能跑但网络被真断", () => {
   const pwd = sandboxPwd();
   const home = "C:\\Users\\LynnSandbox";
   const script = path.join(home, "nettest.cjs");
@@ -49,7 +72,7 @@ function ensureSbxScripts() {
   const result = fs.existsSync(out) ? fs.readFileSync(out, "utf8") : "";
   assert.match(result, /NET_BLOCKED/, "沙箱账户网络应被防火墙规则真断: " + result);
 });
-(provisioned ? test : test.skip)("大 E production：runInSandbox 未授权网络走 isolated 真断网", async () => {
+(ready ? test : test.skip)("大 E production：runInSandbox 未授权网络走 isolated 真断网", async () => {
   assert.equal(isIsolatedProvisioned(repo), true, "provisioning 就绪");
   ensureSbxScripts();
   const node = process.execPath;
@@ -59,14 +82,14 @@ function ensureSbxScripts() {
   assert.match(r.stdout, /NET_BLOCKED/, "未授权网络应被 isolated 档真断: " + r.stdout + " | " + r.stderr);
 });
 
-(provisioned ? test : test.skip)("大 E production：授权网络（throttleNetwork=false）不走 isolated", async () => {
+(ready ? test : test.skip)("大 E production：授权网络（throttleNetwork=false）不走 isolated", async () => {
   ensureSbxScripts();
   const node = process.execPath;
   const cmd = '"' + node + '" "C:\\Users\\LynnSandbox\\netprint.cjs"';
   const r = await runInSandbox(cmd, { throttleNetwork: false, dataRoot: repo, timeoutMs: 30000 });
   assert.match(r.stdout, /NET_OK/, "授权网络应能联网: " + r.stdout + " | " + r.stderr);
 });
-(provisioned ? test : test.skip)("大 E 仅工作区写：工作区可写、系统盘拒（Codex WRITE_RESTRICTED）", async () => {
+(ready ? test : test.skip)("大 E 仅工作区写：工作区可写、系统盘拒（Codex WRITE_RESTRICTED）", async () => {
   ensureSbxScripts();
   const ws = path.join(repo, ".sbx", "wstest");
   fs.mkdirSync(ws, { recursive: true });

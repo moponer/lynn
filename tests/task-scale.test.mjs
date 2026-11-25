@@ -47,6 +47,17 @@ test("常规任务 → medium：有难度信号但不足 large，或验收项很
   assert.equal(scaleLimits("medium").budgetTokens, 200_000);
 });
 
+test("体量信号压过「抄出/逐字」：12624 行 / 695.9KB 的全量抄录至少 medium", () => {
+  const brief =
+    "【目标】逐条抄出 proxy-groups 全量组名，不许省略。\n" +
+    "【材料与位置】订阅本体 12624 行 / 695.9KB，read_file 单次上限 2000 行。\n" +
+    "【完成标准】组名清单条数 = 你声明的组数。";
+  assert.equal(estimateTaskScale(brief, ["组名全量", "条数对账"]), "medium");
+  assert.equal(scaleLimits("medium").maxTurns, 12);
+  // 真难度信号仍然优先判 large
+  assert.equal(estimateTaskScale(brief + "\n【目标】多个文件并行、端到端完整实现", []), "large");
+});
+
 test("关键任务信号强制证据：审计/对账/安全/可复跑", () => {
   assert.equal(requiresEvidence("【目标】做一次权限审计", []), true);
   assert.equal(requiresEvidence("【目标】把两份账对账", []), true);

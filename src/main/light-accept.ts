@@ -30,8 +30,13 @@ export function classifyAcceptanceMode(input: {
   deliverables?: readonly unknown[];
   evidence?: readonly unknown[];
 }): AcceptanceMode {
-  if (input.mode === "explore") return "conclusion";
+  /**
+   * 产物优先（2026-11-23 修）：以前先判 explore，导致"勘察型任务 + 交了文件"仍走结论型轻验收，
+   * 产物正文一眼不看。实机 task-mwt8pdq5-3 就是这样把"三节只做成一节半"的残稿自动归档的。
+   * 只要本次交了交付物，就必须按产物型走 read_artifact；explore 只影响"要不要硬凑产物"。
+   */
   if ((input.deliverables?.length ?? 0) > 0) return "artifact";
+  if (input.mode === "explore") return "conclusion";
   // 无产物文件：即使有证据（一般是命令输出），也是"结论型"——结论在回报正文里
   return "conclusion";
 }
@@ -80,26 +85,58 @@ function bodyOf(report: string): string {
  * 结论型轻验收。
  *
  * 判 accept 的条件（全部满足，且**只看最终目标，不额外加目标**）：
- *   ① 首行是【完成】/【完成有保留】（不是【受阻】/【缺上下文】）；
- *   ② 正文非空（≥ 一个字就算有结论，不要求长度华丽）；
+ *   ① 首行是【完成】（不是【完成有保留】/【受阻】/【缺上下文】）；
+ *   ② 正文非空，且没有"未完成/待补/未取到"这类自述保留；
  *   ③ 有 ≥1 条可信证据（verifiedCount>0 或 evidence 非空）。
+ *
+ * 判 needsLynn 的条件（不自动归档，交风铃/验收员看）：
+ *   · 【完成有保留】——成员自己声明有保留项；
+ *   · 【完成】但正文含未完成/待补/未取到等表述；
+ *   · 【受阻】/【缺上下文】——这不是验收，是"要不要补料/重派/关单"的决策。
  *
  * 判 reject 的条件（确有硬伤，且给可执行修正）：
  *   · 首行标了【完成】但正文为空 / 只有标记没有内容 → 这是"假交付"，必须打回；
  *   · 标了【完成】但 0 证据且 mustChecks 里明确要求"可核验" → 打回补证据。
- *
- * 其余（【受阻】/【缺上下文】）→ needsLynn（不是验收，是"要不要补料/重派/关单"的决策）。
  */
 export function lightAcceptVerdict(input: LightAcceptInput): LightAcceptResult {
   const marker = firstStateMarker(input.report);
   const body = bodyOf(input.report);
   const evidenceCount = Math.max(input.verifiedCount ?? 0, input.evidence.length);
-  const doneish = marker === "【完成】" || marker === "【完成有保留】";
+  const doneish = marker === "【完成】";
 
   if (marker === "【受阻】" || marker === "【缺上下文】") {
     return {
       verdict: "needsLynn",
       reason: marker === "【受阻】" ? "成员报受阻：这是补料/重派/关单的决策，不是验收" : "成员报缺上下文：需补材料或裁决",
+    };
+  }
+  /**
+   * 有保留 = 成员自己声明"没全做完/有疑虑"，不能代码自动归档（2026-11-23）。
+   * 实机 task-mwt8pdq5-3 的正文写着"三节只做成一节半"，却因为首行是【完成有保留】
+   * 被轻验收当完成放行。保留项必须由风铃/验收员看，不能靠"≥1 条证据"抹平。
+   */
+  if (marker === "【完成有保留】") {
+    if (!body) {
+      return {
+        verdict: "reject",
+        reason: "有保留标记但没有结论正文：按假交付打回",
+        reject: { what: "正文为空", expect: "写清交回了什么、保留项是什么", deadline: "本轮内重交" },
+      };
+    }
+    return {
+      verdict: "needsLynn",
+      reason: "成员自报【完成有保留】：保留项需要人/验收员判断，不自动归档",
+    };
+  }
+  /**
+   * 标了【完成】但正文自己写了"只做了/未完成/待补/尚未"：同样不能自动放行。
+   * 这比"看首行标记"更贴近真实语义——首行可以写完成，正文却在承认没做完。
+   */
+  const CAVEAT = /(未完成|没做完|只做了|只完成|部分完成|待补|待补充|尚未|没有取到|未取到|中间稿|骨架)/;
+  if (marker === "【完成】" && CAVEAT.test(body)) {
+    return {
+      verdict: "needsLynn",
+      reason: "回报标【完成】但正文含未完成/待补/未取到等保留表述：交人判断",
     };
   }
   // 没有首行标记也容忍：只要正文有实质内容，按"完成"处理（老格式/模型漏标不该卡）

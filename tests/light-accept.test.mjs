@@ -7,11 +7,13 @@ import {
   splitAcceptanceMust,
 } from "../dist/main/light-accept.js";
 
-test("classifyAcceptanceMode：有 deliverables=产物型；explore/无产物=结论型", () => {
+test("classifyAcceptanceMode：有 deliverables=产物型（explore 也不例外）；无产物=结论型", () => {
   assert.equal(classifyAcceptanceMode({ deliverables: [{ p: "a" }], evidence: [] }), "artifact");
-  assert.equal(classifyAcceptanceMode({ mode: "explore", deliverables: [{ p: "a" }] }), "conclusion");
+  // 2026-11-23：explore 且交了文件 → 仍按产物型，必须 read_artifact 看正文
+  assert.equal(classifyAcceptanceMode({ mode: "explore", deliverables: [{ p: "a" }] }), "artifact");
   // 只有证据（命令输出）、没有产物文件 → 结论型
   assert.equal(classifyAcceptanceMode({ deliverables: [], evidence: ["cmd out"] }), "conclusion");
+  assert.equal(classifyAcceptanceMode({ mode: "explore", deliverables: [], evidence: ["cmd out"] }), "conclusion");
   assert.equal(classifyAcceptanceMode({}), "conclusion");
 });
 
@@ -24,13 +26,22 @@ test("lightAcceptVerdict：完成 + 正文 + 1 条证据 → accept（一个可�
   assert.equal(r.verdict, "accept");
 });
 
-test("lightAcceptVerdict：【完成有保留】也按完成验收（有结论即可）", () => {
+test("lightAcceptVerdict：【完成有保留】不自动归档，交人/验收员看保留项", () => {
   const r = lightAcceptVerdict({
     report: "【完成有保留】结论 a；但 key 未取到。",
     evidence: ["note: 已按简报立即交回"],
     verifiedCount: 1,
   });
-  assert.equal(r.verdict, "accept");
+  assert.equal(r.verdict, "needsLynn");
+});
+
+test("lightAcceptVerdict：标【完成】但正文自述未完成/待补 → needsLynn", () => {
+  const r = lightAcceptVerdict({
+    report: "【完成】整体做完了，但第三节目录还没取到，待补。",
+    evidence: ["artifacts/x.txt"],
+    verifiedCount: 1,
+  });
+  assert.equal(r.verdict, "needsLynn");
 });
 
 test("lightAcceptVerdict：标完成但正文空 → reject（假交付）", () => {

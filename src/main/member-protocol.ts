@@ -52,6 +52,8 @@ export interface WorkerMemberInput {
   forbidden?: string[];
   priority?: string;
   mode?: "execute" | "explore";
+  /** 完成标准（契约 v2）：成员逐条交 checkId/pass/evidence */
+  acceptance?: string[];
   lessons?: unknown[];
   focus?: string[];
   workdir: string;
@@ -80,6 +82,7 @@ export interface WorkerMemberInput {
 export const MEMBER_RPC_METHODS = [
   "beforeCommand",
   "message",
+  "permission.request",
   "office.read",
   "office.write",
   "browser.navigate",

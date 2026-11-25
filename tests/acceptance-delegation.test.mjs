@@ -117,11 +117,22 @@ const start = (kernel, taskId) => {
 
 const workerScript = [
   { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 报告\n两条隐患" })] },
-  { toolCalls: [tc("2", "submit_report", { text: "审计完成：两条隐患", evidence: ["report.md"] })] },
+  { toolCalls: [tc("2", "submit_report", { text: "审计完成：两条隐患", evidence: ["report.md"], deliverables: ["report.md"] })] },
 ];
 const acceptorScript = [
   { toolCalls: [tc("3", "read_file", { path: "report.md" })] },
-  { toolCalls: [tc("4", "submit_report", { text: "【验收结论】通过：report.md 两条隐患齐全，逐项对完成标准一致" })] },
+  {
+    toolCalls: [
+      tc("4", "submit_report", {
+        text: "【验收结论】通过：report.md 两条隐患齐全，逐项对完成标准一致",
+        checks: [
+          { checkId: "A1", pass: true, evidence: "report.md 存在且已读正文" },
+          { checkId: "A2", pass: true, evidence: "report.md 两条隐患" },
+          { checkId: "A3", pass: true, evidence: "全文无占位符" },
+        ],
+      }),
+    ],
+  },
 ];
 
 /** 记录风铃被叫醒的（单，成员）——验收下沉的关键观测量 */
@@ -172,17 +183,91 @@ test("有验收员：执行成员回报后验收员开工，风铃不被执行�
   }
 });
 
-test("没验收员：回落老行为，执行成员回报直接叫醒风铃", async () => {
+test("没验收员 + small 单：回落老行为，执行成员回报直接叫醒风铃", async () => {
   const { kernel } = setup(false);
   try {
     await kernel.init();
     kernel.memberChatFn = scriptedChat(workerScript);
     const wakes = spyWake(kernel);
-    const id2 = assign(kernel, "task-2");
+    // small 单不补独立确认者（判据少，单独跑一轮比产出还贵）→ 走回落路径
+    const out = String(kernel.runTool("assign_task", {
+      teamId: "t1", taskId: "task-2", member: "执行员",
+      brief: "【目标】写一份报告\n【完成标准】输出 report.md 且结论清楚\n【材料与位置】工作区\n【限制】只读不改源",
+      deadline: "30 分钟", scale: "small",
+    }));
+    const m = out.match(/任务 ID：([A-Za-z0-9_-]+)/);
+    assert.ok(m, `派单要回报任务 ID：${out.slice(0, 160)}`);
+    const id2 = m[1];
     start(kernel, id2);
     await until(() => wakes.includes(`${id2}::执行员`), 8000, "风铃被执行成员回报叫醒（回落路径）");
     assert.equal(kernel.handle("session.snapshot").feed.some((c) => c.badge === "验收"), false, "不该有验收卡");
   } finally {
     await kernel.dispose();
+  }
+});
+
+test("有确认者：核对表没交不能验收；A1/A2 全过有证据才归档", async () => {
+  const { kernel, tasks } = setup(true);
+  try {
+    await kernel.init();
+    kernel.memberChatFn = scriptedChat([...workerScript, ...acceptorScript]);
+    const id = assign(kernel, "task-gate");
+    start(kernel, id);
+    await until(() => tasks.get(id)?.run?.verification?.length > 0, 10000, "确认者核对表落进 run");
+    // 先读正文（产物型硬闸），否则验收会先被 read_artifact 挡住
+    kernel.runTool("read_artifact", { taskId: id });
+    const saved = tasks.get(id).run;
+    assert.ok(saved?.verification?.length, "确认者的 A1/A2 应在 run.verification");
+    // 清空核对表 → 验收必须被挡
+    tasks.setRunState(id, { ...saved, verification: [] });
+    const blocked = String(kernel.runTool("accept_or_reject", { teamId: "t1", taskId: id, member: "执行员", verdict: "accept" }));
+    assert.match(blocked, /核对表|独立确认者/, `没有核对表时不能验收，实际：${blocked.slice(0, 200)}`);
+    assert.equal(tasks.get(id)?.status, "in_review", "被挡后仍停在待审");
+    // 恢复核对表 → 验收通过
+    tasks.setRunState(id, saved);
+    const ok = String(kernel.runTool("accept_or_reject", { teamId: "t1", taskId: id, member: "执行员", verdict: "accept" }));
+    assert.match(ok, /验收|归档|通过/, `有完整核对表应能归档，实际：${ok.slice(0, 200)}`);
+    assert.equal(tasks.get(id)?.status, "done");
+  } finally {
+    await kernel.dispose();
+  }
+});
+
+test("没验收员 + 产物型 medium 单：自动补独立确认者，作者不自证", async () => {
+  // 测试环境默认不自动补人（避免存量用例多跑一轮）；本用例显式打开
+  process.env.LYNN_TEST_CONFIRMER = "1";
+  const { kernel, teams } = setup(false);
+  try {
+    await kernel.init();
+    // 执行员交产物；确认者读正文后给【验收结论】
+    kernel.memberChatFn = scriptedChat([
+      ...workerScript,
+      { toolCalls: [tc("3", "read_file", { path: "report.md" })] },
+      {
+        toolCalls: [
+          tc("4", "submit_report", {
+            text: "【验收结论】通过：report.md 正文齐全，逐条对完成标准一致",
+            checks: [
+              { checkId: "A1", pass: true, evidence: "report.md 存在且已读正文" },
+              { checkId: "A2", pass: true, evidence: "report.md 正文结论清楚" },
+              { checkId: "A3", pass: true, evidence: "全文无占位符" },
+            ],
+          }),
+        ],
+      },
+    ]);
+    const wakes = spyWake(kernel);
+    const id3 = assign(kernel, "task-3"); // assign 默认 scale=medium
+    start(kernel, id3);
+    await until(() => kernel.handle("session.snapshot").feed.some((c) => c.badge === "验收"), 8000, "独立确认者开工卡");
+    const confirmer = teams.listMembers("t1").find((m) => m.name === "独立确认者");
+    assert.ok(confirmer, "应自动补一名独立确认者");
+    assert.equal(confirmer.acceptor, true, "确认者必须带 acceptor 标记");
+    assert.equal(confirmer.roleId, "reviewer-spec", "确认者用规格评审角色");
+    await until(() => wakes.includes(`${id3}::独立确认者`), 8000, "风铃被确认者结论叫醒");
+    assert.equal(wakes.includes(`${id3}::执行员`), false, "执行成员不该直接叫醒风铃（作者不自证）");
+  } finally {
+    await kernel.dispose();
+    delete process.env.LYNN_TEST_CONFIRMER;
   }
 });

@@ -34,7 +34,7 @@ test("Toolkit：只读授权目录可读、写入仍被拒、未授权照旧越�
     /路径越界/,
     "写永远只能在任务工作区",
   );
-  assert.throws(() => tk.writeFile({ path: path.join(root, "outside.md"), content: "x" }), /路径越界/);
+  await assert.rejects(() => tk.writeFile({ path: path.join(root, "outside.md"), content: "x" }), /路径越界/);
 });
 
 test("Kernel：grantRead 校验（盘符根/自家数据目录拒），写入工单并可撤销", async () => {

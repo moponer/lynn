@@ -4,6 +4,7 @@ import type { TaskStatus } from "../shared/contract";
 import type { Root } from "./roots";
 import type { EvidencePolicy, TaskScale } from "./task-scale";
 import type { StagePlan } from "./stage-plan";
+import type { TaskRunState } from "./run-state";
 
 /**
  * 工单实体（计划书 §4.8 / §4.10.4 / §4.10.5）。
@@ -131,7 +132,14 @@ export interface TaskRecord {
     | "reconcile"
     | "crash"
     /** 成员自己报【受阻】/【缺上下文】（2026-11-22）：待风铃补料/重派/关单，不是验收对象 */
-    | "member_stuck";
+    | "member_stuck"
+    /** 执行/模型端点故障（2026-11-25）：成员根本没跑起来（426/429/401），非成员能力问题，勿打回 */
+    | "model_error";
+  /**
+   * 执行层统一状态（2026-11-24）：phase/attempt/最近回报/事实账本/交付物。
+   * status 仍是业务权威；run 是"这次执行走到哪"的唯一投影，重派与重启恢复都读它。
+   */
+  run?: TaskRunState;
   /**
    * 证据策略（2026-11-11）：
    * - optional（缺省）：无证据也能进审查/归档，只标注「无证据回报」——避免小任务被证据卡死；
@@ -548,6 +556,13 @@ export class TaskStore {
   setDeliverables(id: string, items: DeliverableRef[]): TaskRecord {
     const rec = this.mustGet(id);
     rec.deliverables = items;
+    return this.commit(rec);
+  }
+
+  /** 写执行层统一状态（2026-11-24）：phase/attempt/最近回报/事实账本/交付物 */
+  setRunState(id: string, state: TaskRunState): TaskRecord {
+    const rec = this.mustGet(id);
+    rec.run = state;
     return this.commit(rec);
   }
 

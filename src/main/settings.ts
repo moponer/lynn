@@ -390,7 +390,9 @@ export class SettingsStore {
     const entry: StoredModelEntry = {
       ...cfg,
       id,
-      label: (input.label?.trim() || previous?.label || cfg.provider || cfg.model || "未命名模型").slice(0, 40),
+      // 未命名时取「模型名」而不是「供应商」（2026-11-23）：供应商名（MiniMax/DeepSeek）
+      // 当模型名显示在切换器上，用户根本看不出用的是哪个模型。
+      label: (input.label?.trim() || previous?.label || cfg.model || cfg.provider || "未命名模型").slice(0, 40),
       riskAcceptedAt: input.riskAcceptedAt ?? previous?.riskAcceptedAt,
     };
     if (idx >= 0) entries[idx] = entry;

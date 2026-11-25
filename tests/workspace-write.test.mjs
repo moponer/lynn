@@ -68,8 +68,9 @@ test("Toolkit：删除命令走审批；没有审批通道一律拒绝；.git/.l
   assert.match(await gated.runCommand({ command: "rm -rf build" }), /用户拒绝/);
   assert.deepEqual(asked, ["rm -rf build"]);
 
-  assert.throws(() => gated.writeFile({ path: ".git/config", content: "x" }), /拒绝写入/);
-  assert.throws(() => gated.writeFile({ path: ".lynn/mcp.json", content: "{}" }), /拒绝写入/);
+  // writeFile 是 async：路径/敏感目录错误以 rejected promise 形式出现，不再同步 throw
+  await assert.rejects(() => gated.writeFile({ path: ".git/config", content: "x" }), /拒绝写入/);
+  await assert.rejects(() => gated.writeFile({ path: ".lynn/mcp.json", content: "{}" }), /拒绝写入/);
   await gated.writeFile({ path: "src/a.ts", content: "export const a = 1;\n" });
   assert.ok(fs.existsSync(path.join(ws, "src", "a.ts")), "项目文件可以正常写");
 });

@@ -72,8 +72,8 @@ test("glob / grep：可授权、能发下来、在工作区里真能跑", async 
   const names = memberToolSchemas(["glob", "grep"]).map((s) => s.function.name);
   assert.deepEqual(
     names.sort(),
-    ["glob", "grep", "post_message", "submit_report"],
-    "白名单授权即发放；回报与群内发言通道不可剥",
+    ["glob", "grep", "post_message", "request_permission", "submit_report"],
+    "白名单授权即发放；回报/发言/权限申请通道不可剥",
   );
 
   const root = tmp();

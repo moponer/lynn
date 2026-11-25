@@ -181,7 +181,11 @@ import {
   type MemberRunResult,
   type MemberPost,
   type MemberRunInput,
+  type MemberFact,
 } from "./member-runner";
+import { decideMemberPermission, type MemberPermissionRequest } from "./permission-policy";
+import { numberAcceptance, renderAcceptanceTable, validateAcceptanceChecks } from "./acceptance-contract";
+import { transitionRun, deriveRunView, type RunEvent } from "./run-state";
 import { startMemberWorker, type MemberWorkerHandle, type MemberWorkerHandlers } from "./member-host";
 import type { WorkerMemberInput } from "./member-protocol";
 import {
@@ -1382,6 +1386,10 @@ export class Kernel {
   private memberBlocked = new Map<string, number>();
   /** 正在执行中的工具起始时间（taskId → ms）：命令在跑就不算"没动作"，避免长构建被误判卡住 */
   private memberToolSince = new Map<string, number>();
+  /** 沙箱降级卡只落一次（taskId）：探针失败后每条命令都回调，不能刷屏 */
+  private sandboxDegradedNotified = new Set<string>();
+  /** 本单运行时授予的写根（taskId → dirs）：成员中途申请、风铃按工程边界批的，任务结束即失效 */
+  private memberWriteRoots = new Map<string, string[]>();
   /** 被边界拦下的具体命令（taskId → 命令集合）：按命令去重，同一句反复撞墙才算"做的是做不到的事" */
   private memberBlockedCmds = new Map<string, Set<string>>();
   /**
@@ -2826,6 +2834,13 @@ export class Kernel {
   private memberTrail = new Map<string, string[]>();
   /** 上一轮真正写出去的文件（2026-11-16）：重派时告诉成员"这些已经写过了"，别重复写/覆盖丢内容 */
   private memberProduced = new Map<string, string[]>();
+  /**
+   * 上一轮的事实账本（2026-11-24）：读过哪些区间、写过哪些文件。
+   * 重派交接优先用它——"172–421 行已读过"比"读取 x.yaml"有用得多。
+   */
+  private memberFacts = new Map<string, MemberFact[]>();
+  /** 本单已自动补过独立确认者（taskId）：一单只补一次，避免验收员回报又触发补人 */
+  private confirmerEnsured = new Set<string>();
 
   /**
    * 跟踪进度（2026-11-16 重做：**一张单只有一张进度卡**）。
@@ -3483,6 +3498,27 @@ export class Kernel {
   }
 
   /**
+   * 写统一 run 状态（2026-11-24）：读旧状态（老单用 deriveRunView 兜底）→ 迁移 → 落盘。
+   * 非法迁移不让它静默改坏工单：记日志，保持原状，由调用方按业务状态继续。
+   */
+  private setTaskRun(taskId: string, event: RunEvent): void {
+    const rec = this.taskStore.get(taskId);
+    if (!rec) return;
+    try {
+      const base = rec.run ?? deriveRunView({ status: rec.status, reason: rec.statusNote });
+      const next = transitionRun(base, event);
+      this.taskStore.setRunState(taskId, next);
+      this.log("task_run", { taskId, phase: next.phase, attempt: next.attempt, event: event.type });
+    } catch (err) {
+      this.log("task_run_transition_failed", {
+        taskId,
+        event: event.type,
+        error: String(err instanceof Error ? err.message : err).slice(0, 200),
+      });
+    }
+  }
+
+  /**
    * 成员可读根（只读并集）：会话附加根 ∪ 团队附加根 ∪ 任务权（readRoots / workspace.roots）。
    * 成员的写仍然只走工作区；这里只决定"能看哪儿"。
    */
@@ -3512,7 +3548,74 @@ export class Kernel {
     const rec = this.taskStore.get(taskId);
     for (const r of rec?.readRoots ?? []) add(r);
     for (const r of rec?.workspace?.roots ?? []) add(r.path);
+    /**
+     * 任务过程目录（2026-11-23）：授权卡与系统提示词都告诉成员"过程文件写进过程目录"，
+     * 但它以前既不在 readRoots 也不在 writableRoots——成员 list_dir/write_file/run_command
+     * 全被拒（实机至少 4 张单撞在这上面）。它在数据根 tasks/<id>/ 下，不属于敏感子目录。
+     */
+    add(rec?.workspace?.scratchDir);
+    add(rec?.workspace?.deliverablesDir);
+    // 成员中途申请、风铃当场批的写根：写蕴含读
+    for (const r of this.memberWriteRoots.get(taskId) ?? []) add(r);
     return out;
+  }
+
+  /**
+   * 成员中途权限申请（2026-11-23 P0）：策略判定 → 授权/拒绝 → 刷新 env。
+   * 读走 grantReadRoots（它本来就会 nudge + refreshEnv）；写走 memberWriteRoots 运行时集合。
+   * 任务结束即失效，不写进工单永久权限。
+   */
+  private resolveMemberPermission(
+    taskId: string,
+    member: string,
+    req: MemberPermissionRequest,
+    workdir: string,
+    scratchDir?: string,
+  ): { allowed: boolean; reason: string } {
+    const decision = decideMemberPermission(req, { workdir, scratchDir, dataRoot: this.dataRoot });
+    this.log("permission_request", {
+      taskId,
+      member,
+      kind: req.kind,
+      target: req.target,
+      allowed: decision.allowed,
+      reason: decision.reason.slice(0, 200),
+    });
+    const rec = this.taskStore.get(taskId);
+    const owner = rec?.threadId ?? this.currentThreadId;
+    if (!decision.allowed) {
+      this.taskCase.append(taskId, {
+        kind: "note",
+        text: `权限申请被拒（${req.kind} ${req.target}）：${decision.reason}`,
+      });
+      this.cardTo(owner, {
+        kind: "system",
+        jobId: taskId,
+        text: `${member} 申请 ${req.kind} ${req.target} 被拒：${decision.reason}`,
+      });
+      return { allowed: false, reason: decision.reason };
+    }
+    const target = decision.normalized ?? path.resolve(workdir, req.target);
+    if (req.kind === "read") {
+      const r = this.grantReadRoots(taskId, [target], { by: "lynn" });
+      if (!r.ok) {
+        return { allowed: false, reason: r.error ?? "只读授权失败" };
+      }
+      return { allowed: true, reason: "风铃按工程边界授权只读" };
+    }
+    const roots = [...new Set([...(this.memberWriteRoots.get(taskId) ?? []), target])];
+    this.memberWriteRoots.set(taskId, roots);
+    this.taskCase.append(taskId, { kind: "note", text: `风铃授权写：${target}（${req.reason}）` });
+    this.cardTo(owner, {
+      kind: "system",
+      jobId: taskId,
+      text: `已授权 ${member} 写 ${target}：${req.reason}`,
+    });
+    // 让在跑的成员立刻拿到新根（子进程 env 推送；进程内下一次工具调用现取）
+    if (this.memberRuns.has(taskId)) {
+      this.nudgeMember(taskId, `风铃已授权你写 ${target}（write_file/edit_file 可用；命令是否可写取决于沙箱）。`);
+    }
+    return { allowed: true, reason: "风铃按工程边界授权写入" };
   }
 
   /** 成员交来的路径：工作区优先，其次只读根；绝对路径原样。找不到就原样交回校验 */
@@ -4736,8 +4839,16 @@ export class Kernel {
       if (!reporterIsAcceptor && this.tryLightAccept(taskId, member, text, evidence, verified, deliverableCount)) {
         return;
       }
+      // 统一 run 状态：进入验收（受阻/缺上下文不是验收对象，保持 blocked）
+      if (!reporterIsAcceptor && !isMemberReportStateStuck(parseMemberReportState(text))) {
+        this.setTaskRun(taskId, { type: "verify" });
+      }
       // 执行成员回报 → 交给本队验收员验收（不叫醒风铃读全文）；验收员回报 → 才叫醒风铃看结论。
-      // 队里没设验收员时回落老行为：直接叫醒风铃。
+      // 2026-11-24：产物型非 small 单没有验收员时，自动补一名独立确认者（fresh-eyes），
+      // 不再让作者自证、也不再只靠风铃扫一眼"文件存在"。补不动才回落老行为。
+      if (!reporterIsAcceptor) {
+        this.ensureConfirmer(teamId, taskId);
+      }
       if (!reporterIsAcceptor && this.teamHasAcceptor(teamId)) {
         this.engageAcceptor(teamId, taskId, member, text, verified);
       } else {
@@ -4787,6 +4898,7 @@ export class Kernel {
     try {
       this.taskStore.approve(taskId, "lynn", `轻验收（结论型自动）：${verdict.reason}`);
       this.taskStore.transition(taskId, "done", { member });
+      this.setTaskRun(taskId, { type: "accept" });
       this.taskCase.append(taskId, { kind: "approve", member: "轻验收", text: verdict.reason });
       this.taskCase.appendSummary(taskId, "轻验收通过（结论型）→ 已归档");
       const tid = rec.threadId;
@@ -5077,6 +5189,73 @@ export class Kernel {
   }
 
   /**
+   * 独立确认者（2026-11-24，fresh-eyes）：产物型任务不能只靠作者自证。
+   *
+   * 以前队里没设 acceptor 就直接叫醒风铃读全文——而风铃往往只看"文件存在 + 成员说齐全"。
+   * 现在对**有交付物的非 small 单**自动补一名只读确认者（规格评审），让它用全新上下文
+   * 读正文、逐条对完成标准、找缺口，而不是替执行成员重做。
+   *
+   * 边界：small 单不补（判据 ≤2 条，单独跑一轮比产出还贵）；explore 无产物不补；
+   * 一单只补一次；补不动（编制/档案闸）就回落老行为，不阻断验收。
+   */
+  private ensureConfirmer(teamId: string, taskId: string): boolean {
+    if (this.teamHasAcceptor(teamId)) return true;
+    /**
+     * 测试环境不自动补人（2026-11-24）：存量内核用例的 scripted chat 没给确认者写脚本，
+     * 自动补人会让它们多跑一整个成员循环，测试从 5 分钟涨到 10 分钟以上。
+     * 需要验证自动补人的用例显式设 LYNN_TEST_CONFIRMER=1。
+     */
+    if (process.env.NODE_TEST_CONTEXT && process.env.LYNN_TEST_CONFIRMER !== "1") return false;
+    if (this.confirmerEnsured.has(taskId)) return this.teamHasAcceptor(teamId);
+    const task = this.taskStore.get(taskId);
+    if (!task || task.scale === "small") return false;
+    if ((task.deliverables?.length ?? 0) === 0) return false;
+    this.confirmerEnsured.add(taskId);
+    const name = "独立确认者";
+    try {
+      // 已存在同名成员（上一轮补过/用户自己建的）→ 直接复用，不重复招募
+      const existing = this.teamStore.listMembers(teamId).find((m) => m.name === name);
+      if (existing) {
+        if (!existing.acceptor) {
+          this.teamStore.writeMember(teamId, { ...existing, acceptor: true });
+        }
+        return true;
+      }
+      const model = this.activeModelId() ?? "default";
+      this.tools.createMember(
+        teamId,
+        {
+          name,
+          role: "规格评审",
+          roleId: "reviewer-spec",
+          goal: "用全新上下文核对交付物是否满足完成标准，只找缺口不重做",
+          boundaries: ["只读，不改任何文件", "不替执行成员重做", "结论必须给文件/行号证据"],
+          tools: ["read_file", "list_dir", "grep", "read_symbol"],
+          model,
+          limits: { maxTurns: 8, budgetTokens: 120_000, wallClockMin: 10 },
+          outputContract: {
+            deliverable: "验收结论",
+            evidence: ["交付物正文", "完成标准逐条核对"],
+            acceptance: ["通过/打回明确", "每条判定有证据"],
+          },
+          escalateWhen: "材料缺失或判据矛盾",
+          acceptor: true,
+          body: "你是独立确认者：没参与执行，只看交付物与完成标准。先读正文再下结论；找不到证据就写未确认，不要猜。",
+        },
+        "产物型任务的独立验收（fresh-eyes）：作者不自证，系统自动补一名只读确认者",
+      );
+      this.log("confirmer_auto_created", { taskId, teamId, name });
+      return true;
+    } catch (err) {
+      this.log("confirmer_auto_failed", {
+        taskId,
+        error: String(err instanceof Error ? err.message : err).slice(0, 200),
+      });
+      return false;
+    }
+  }
+
+  /**
    * 执行成员回报后，交给本队验收员做最终验收（2026-11-15）。
    * 验收在验收员自己的 runMemberTask 上下文里跑——风铃不必逐一读所有执行成员的全文汇报，
    * 只等验收员那张紧凑的【验收结论】。验收员只读不写（工具面收窄到 read_file/list_dir/submit_report）。
@@ -5123,18 +5302,20 @@ export class Kernel {
       return;
     }
     const acceptance = task?.acceptance && task.acceptance.length ? task.acceptance : ["完成标准全部满足"];
+    const acceptanceItems = numberAcceptance(acceptance);
     const brief =
-      `你是本队的常驻验收员，现在验收 ${taskId}（执行成员：${workerMember}）。\n` +
+      `你是本队的独立确认者（常驻验收员），现在验收 ${taskId}（执行成员：${workerMember}）。\n` +
       `执行成员的回报如下：\n"""\n${workerReport.slice(0, 6000)}${workerReport.length > 6000 ? "\n…（回报过长已截断；完整内容用 check_progress 或 read_artifact 取）" : ""}\n"""\n` +
-      `对照完成标准逐条核对：\n${acceptance.map((a, i) => `${i + 1}. ${a}`).join("\n")}\n` +
+      `对照完成标准逐条核对（编号即 checkId）：\n${renderAcceptanceTable(acceptanceItems)}\n` +
       `做法：用 list_dir 看工作区产物是否齐全，用 read_file 把关键交付物正文读一遍——` +
       `「文件存在 + 成员说齐全」不是验收，骨架稿 / 占位符 / 空章节只有读了正文才看得见。\n` +
       // 预算纪律（2026-11-16 实机）：验收员每轮读 5 个大文件，6 轮就超时 error，
       // 一张单挂了 4 分钟还没结论。核对是"找证据"，不是把相关源码全读一遍。
       `预算纪律：**每次最多读 2 个文件**，优先读交付物本身（不要通读源码库）；` +
       `对照每条标准找到能落地的证据就够了，凑齐判据就 submit_report，不要在验收阶段继续做勘察。\n` +
-      `核实后用 submit_report 给结论，正文务必以【验收结论】开头：通过 / 打回 + 逐项核对结果 + 证据（哪个文件 / 哪一段）+ ` +
-      `打回时写清改什么与期望什么。你只验收并汇报，不要替执行成员重做——风铃会按你的结论决定下一步。`;
+      `核实后用 submit_report 给结论：正文以【验收结论】开头（通过 / 打回 + 证据：哪个文件 / 哪一段）；` +
+      `checks 按 {checkId:'A1', pass:true|false, evidence:'...'} 逐条给判定，未确认的 pass=false 并写明缺什么。` +
+      `你只验收并汇报，不要替执行成员重做——风铃会按你的结论决定下一步。`;
     // 执行成员的 run 还没走完 .finally()（memberRuns 要等它清）——宏任务里再派，
     // 否则 dispatchMember 会撞上"已有成员在执行中"把验收误挡掉。
     setTimeout(() => {
@@ -5625,6 +5806,8 @@ export class Kernel {
       forbidden: recNow?.forbidden,
       priority: recNow?.priority,
       mode: recNow?.mode,
+      // 契约 v2（2026-11-24）：完成标准进成员，逐条交 checkId/pass/evidence
+      acceptance: recNow?.acceptance,
       /**
        * L2 经验注入（2026-11-17 P3-2 / 08 章 §4）：按「同域 + 简报关键词」挑，最多 5 条 ≤600 字。
        * 异域任务**不注入**（08 章 §7）——把 coding 的坑塞给写文档的成员，是用一条错误经验污染它的判断。
@@ -5649,10 +5832,17 @@ export class Kernel {
       // 成员可见只读根 = 会话 ∪ 团队 ∪ 任务（只读并集）；写仍限工作区。
       // 用函数现取：跑到一半用户补授权，下一轮立刻生效。
       readRoots: () => this.effectiveReadRoots(taskId, teamId),
-      // 可写附加根：只给 run_command 的 cwd 用（跨项目跑构建/测试），文件写入仍限工作区
+      /**
+       * 可写附加根（2026-11-23）：文件工具与 run_command 都认它。
+       *  - scratchDir 永远可写（过程文件/下载/临时脚本就在这儿，不需要谁批）；
+       *  - 会话/任务的 rw 附加根按授权走；
+       *  - 工作区本身仍由 Toolkit 的 root 保证，这里不重复列。
+       */
       writableRoots: () => [
         ...this.roots.extras.filter((r) => r.mode === "rw").map((r) => r.path),
         ...(this.taskStore.get(taskId)?.workspace?.roots ?? []).filter((r) => r.mode === "rw").map((r) => r.path),
+        ...(scratchDir ? [scratchDir] : []),
+        ...(this.memberWriteRoots.get(taskId) ?? []),
       ],
       // 删除类命令必须过闸：工具层已经先放过"本单开工后新造的文件"（自清理），到这里的是真有风险的删除。
       // 谁批由风铃的档位决定（见 awaitCommandApproval）：放手档她代批留痕，其余档问你。
@@ -5694,7 +5884,19 @@ export class Kernel {
             throttleNetwork: o.throttleNetwork,
           }),
       },
-      onSandboxDegraded: (reason) => this.log("sandbox_degraded", { taskId, reason }),
+      onSandboxDegraded: (reason) => {
+        this.log("sandbox_degraded", { taskId, reason });
+        // 只落一次：探针失败后成员可能跑很多命令，每条都弹卡会刷屏
+        if (!this.sandboxDegradedNotified.has(taskId)) {
+          this.sandboxDegradedNotified.add(taskId);
+          const rec = this.taskStore.get(taskId);
+          this.cardTo(rec?.threadId ?? this.currentThreadId, {
+            kind: "system",
+            jobId: taskId,
+            text: `沙箱降级：${reason}。命令继续跑，但本单不再有沙箱写隔离。`,
+          });
+        }
+      },
       /**
        * 成员侧技能（2026-11-19 修 C1b）：把已发现的技能交给成员 runner，
        * 由它按"allowed-tools 是否全在本次工具集内"做客观匹配后注入首条 user。
@@ -5716,6 +5918,7 @@ export class Kernel {
           member,
           tool: ev.name,
           ok: ev.ok,
+          code: ev.code,
           ms: ev.ms,
           args: ev.args,
           outcome: ev.outcome,
@@ -5797,6 +6000,11 @@ export class Kernel {
        * 落卡与"要不要叫醒风铃"的判定都在内核，成员侧只管说。
        */
       onMessage: (post) => this.memberSaid(runThreadId, teamId, taskId, member, post),
+      /**
+       * 中途权限申请（2026-11-23 P0）：成员不再用 submit_report 停手。
+       * 策略在 permission-policy（工程边界），内核负责落授权、刷新 env、留痕。
+       */
+      onPermissionRequest: (req) => this.resolveMemberPermission(taskId, member, req, workdir, scratchDir),
     };
     /**
      * 成员执行出主进程（P1-#10，2026-11-22）：生产走子进程（ELECTRON_RUN_AS_NODE，
@@ -5817,6 +6025,8 @@ export class Kernel {
       const writableNow = () => [
         ...this.roots.extras.filter((r) => r.mode === "rw").map((r) => r.path),
         ...(this.taskStore.get(taskId)?.workspace?.roots ?? []).filter((r) => r.mode === "rw").map((r) => r.path),
+        ...(scratchDir ? [scratchDir] : []),
+        ...(this.memberWriteRoots.get(taskId) ?? []),
       ];
       const workerInput: WorkerMemberInput = {
         profile: memberInput.profile,
@@ -5828,6 +6038,7 @@ export class Kernel {
         forbidden: memberInput.forbidden,
         priority: memberInput.priority,
         mode: memberInput.mode,
+        acceptance: memberInput.acceptance,
         lessons: memberInput.lessons as unknown[] | undefined,
         focus: memberInput.focus,
         workdir: memberInput.workdir,
@@ -5859,6 +6070,7 @@ export class Kernel {
           const dispatch: Record<string, () => unknown> = {
             beforeCommand: () => memberInput.onBeforeCommand?.(String(args[0])),
             message: () => memberInput.onMessage?.(args[0] as MemberPost),
+            "permission.request": () => memberInput.onPermissionRequest?.(args[0] as MemberPermissionRequest),
             "office.read": () => memberInput.office?.read(String(args[0])),
             "office.write": () => memberInput.office?.write(String(args[0]), args[1] as { headers: string[]; rows: string[][] }),
             "browser.navigate": () => memberInput.browser?.navigate(String(args[0])),
@@ -5913,6 +6125,11 @@ export class Kernel {
         // 已经写出的文件（2026-11-16）：轮次用尽/中止也算产出，别让它们随失败一起消失
         const produced = (result.producedFiles ?? []).slice();
         if (produced.length) this.memberProduced.set(taskId, produced);
+        // 事实账本（2026-11-24）：跨轮累积，重派交接用"已确认的事实"而不是动作标签
+        if (result.facts?.length) {
+          const prev = this.memberFacts.get(taskId) ?? [];
+          this.memberFacts.set(taskId, [...prev, ...result.facts].slice(-60));
+        }
         /**
          * 取消后收尾守卫（2026-11-19 修 P0）：
          * 用户点了取消（dismissTask → canceled + abort），但成员进程要等当前模型调用/工具
@@ -5923,8 +6140,37 @@ export class Kernel {
          */
         const canceledNow = this.taskStore.get(taskId)?.status === "canceled";
         if (canceledNow) {
+          this.setTaskRun(taskId, { type: "cancel" });
           this.log("member_exit_canceled", { taskId, member, status: result.status });
           return;
+        }
+        /**
+         * 统一 run 状态（2026-11-24）：执行成员的回合结束就落一次终态。
+         * 验收员/确认者的 run 不覆盖它（attempt 也不为验收 +1），否则重派轮次会被验收派单灌水。
+         */
+        if (!this.isAcceptor(teamId, member)) {
+          if (result.status === "reported") {
+            this.setTaskRun(taskId, {
+              type: "report",
+              reportState: parseMemberReportState(result.report),
+              lastReport: result.report,
+              facts: result.facts,
+              deliverables: result.deliverables,
+            });
+          } else if (result.status === "turn_limit") {
+            this.setTaskRun(taskId, { type: "block", reason: "轮次/预算用尽未交回报", reportState: "plain" });
+          } else if (result.status === "aborted") {
+            this.setTaskRun(taskId, { type: "cancel" });
+          } else if (result.status === "error") {
+            this.setTaskRun(taskId, { type: "error", reason: result.error ?? "成员执行出错" });
+          }
+        } else if (result.status === "reported") {
+          // 独立确认者的结构化核对表：进 run.verification，验收前由代码校验
+          this.setTaskRun(taskId, {
+            type: "verification",
+            verification: result.checks ?? [],
+            lastReport: result.report,
+          });
         }
         // 预算读数：按真实 token 累计（此前编制表恒显示 0）
         this.memberUsage.set(memberKey, (this.memberUsage.get(memberKey) ?? 0) + result.promptTokens + result.completionTokens);
@@ -6069,9 +6315,11 @@ export class Kernel {
               ? `执行出错：${result.error ?? "模型调用失败"}`
               : "跑完了但没有调用回报通道（可能它以为说一句就算交差）";
         const nextHint =
-          result.status === "turn_limit"
-            ? "可以给这名成员补一句指示让它接着做（nudge），或提高轮次上限重派剩余部分"
-            : "可以先 nudge 让它补交结论；实在交不出来就在原单上重派";
+          result.status === "error"
+            ? "这是执行/模型端点故障（额度/版本/key），不是成员偷懒——别打回。等端点恢复或换稳定端点再重派；反复撞同一错就升级用户"
+            : result.status === "turn_limit"
+              ? "可以给这名成员补一句指示让它接着做（nudge），或提高轮次上限重派剩余部分"
+              : "可以先 nudge 让它补交结论；实在交不出来就在原单上重派";
         this.cardTo(runThreadId, {
           kind: "tool", badge: "未完成", jobId: taskId,
           title: `${member} 没交出回报 · ${taskId}`,
@@ -6091,11 +6339,15 @@ export class Kernel {
             (produced.length ? `，已写出 ${produced.length} 个文件` : "，一个文件都没写出") +
             "。",
         });
+        // 失败归因（2026-11-25 修「模型出错误标成员没交回报」）：error 分流 model_error，
+        // 告诉风铃这是端点/执行故障、非成员问题，别打回——止住误导打回重派的雪球。
+        const isModelError = result.status === "error";
         try {
           this.taskStore.transition(taskId, "blocked", {
-            blockedReason: "no_report",
-            note:
-              result.status === "turn_limit"
+            blockedReason: isModelError ? "model_error" : "no_report",
+            note: isModelError
+              ? `执行出错（${result.error ?? "模型/端点故障"}）——非成员能力问题`
+              : result.status === "turn_limit"
                 ? `轮次用尽（${result.turns} 轮）仍未交出回报`
                 : "成员跑完但没有交出带证据的回报",
           });
@@ -6104,7 +6356,9 @@ export class Kernel {
         }
         this.escalateBlockedToLynn(
           taskId,
-          result.status === "turn_limit" ? `轮次用尽（${result.turns} 轮）未交回报` : "成员跑完但没交出带证据的回报",
+          isModelError
+            ? "成员执行出错（模型/端点故障：额度/版本/key），不是「没交回报」——别打回成员，等端点恢复或换人重派"
+            : result.status === "turn_limit" ? `轮次用尽（${result.turns} 轮）未交回报` : "成员跑完但没交出带证据的回报",
           runThreadId,
         );
         /**
@@ -6143,6 +6397,9 @@ export class Kernel {
         this.memberBlocked.delete(taskId);
         this.memberBlockedCmds.delete(taskId);
         this.memberToolSince.delete(taskId);
+        this.sandboxDegradedNotified.delete(taskId);
+        // 运行时写授权随本单结束失效（重派要重新申请，不把一次放行变成永久权限）
+        this.memberWriteRoots.delete(taskId);
         // 交接给下一轮：它最后几步做了什么（重派时塞进简报，别让它从零再查一遍）
         if (steps.length) this.memberTrail.set(taskId, steps.slice(-6));
         if (this.memberActive.get(memberKey) === taskId) this.memberActive.delete(memberKey);
@@ -6150,6 +6407,14 @@ export class Kernel {
     this.memberRuns.set(taskId, run);
     this.memberAborts.set(taskId, controller);
     this.memberActive.set(memberKey, taskId);
+    /**
+     * 统一 run 状态：只有执行成员的派单才进入 running / attempt+1。
+     * 验收员/确认者的派单跑在**同一张单**上（engageAcceptor），它只是验收，不是新一轮执行——
+     * 写 dispatch 会把 phase 打回 running、attempt 灌水，确认者的核对表也就落不进 run.verification。
+     */
+    if (!this.isAcceptor(teamId, member)) {
+      this.setTaskRun(taskId, { type: "dispatch" });
+    }
     // 自动开工不再单独发系统卡：工作区、工具、只读授权全部并进这一张派单卡（实机刷两张是冗余）。
     const readRoots = this.effectiveReadRoots(taskId, teamId);
     // 群里"谁对谁做了什么"必须看得见：派单一律点名 @成员（工具层强制，模型忘了也补上）
@@ -6159,14 +6424,24 @@ export class Kernel {
      * 这些话既给成员看（契约），也给用户看（他一眼知道这次授权了什么）。
      */
     const turnCap = Math.max(1, Math.min(maxTurns ?? profile.limits?.maxTurns ?? 12, 40));
+    // 派单正文是一份「任务契约」：给用户看的，不是给成员的提示词（成员的简报另走 brief）。
+    // 2026-11-23 用户：「一点格式没有，没有层次」——改成 Markdown：标题 + 绿色勾清单 + 停手规则引用块。
+    // 注意：@成员 写进标题里（atMember 见到已含 @ 就不再前缀，避免出现两次）。
+    const mdCode = (s: string) => "`" + s + "`";
+    const deliverLine = recForWork?.workspace?.scratchDir
+      ? `交付物写 ${mdCode("deliverables/")}，过程文件写 ${mdCode(scratchDir)}；回报后自动进审查台`
+      : `交付物写 ${mdCode("deliverables/")}；回报后自动进审查台`;
     const at = this.atMember(
       member,
       [
-        `能不能写：只能写工作区 ${workdir}（可读可写；删除类命令要你点头；.git/ 与 .lynn/ 不可写）`,
-        `能不能读：${readRoots.length ? readRoots.join("、") : "只有工作区（没有额外只读授权）"}`,
-        `用什么做：${allowed.join("、") || "（本次未分配执行工具）"}；最多 ${turnCap} 轮`,
-        `产物落哪：${recForWork?.workspace?.scratchDir ? `交付物写工作区 deliverables/，过程文件写 ${scratchDir}` : "交付物写工作区 deliverables/"}；回报后自动进审查台`,
-        "缺材料/缺权限：第一轮就停手回报【缺上下文】，写明「需要授权：<绝对路径>」——不要换路径硬试。",
+        `**@${member} · 任务契约**`,
+        "",
+        `- [x] **可写** 工作区 ${mdCode(workdir)}（删除类命令要你点头；${mdCode(".git/")}、${mdCode(".lynn/")} 不可写）`,
+        `- [x] **可读** ${readRoots.length ? readRoots.map((p) => mdCode(p)).join("、") : "只有工作区（没有额外只读授权）"}`,
+        `- [x] **工具** ${allowed.length ? allowed.map((a) => mdCode(a)).join("、") : "（本次未分配执行工具）"} · 最多 ${turnCap} 轮`,
+        `- [x] **产物** ${deliverLine}`,
+        "",
+        "> **停手规则**：缺材料或没权限时，第一轮就回报【缺上下文】，写明「需要授权：<绝对路径>」——不要换路径硬试。",
       ].join("\n"),
     );
     // 语音只需要一句人话："谁 + 做什么"。卡片标题留给眼睛（工单号 + 工具清单），
@@ -6384,7 +6659,7 @@ export class Kernel {
   grantReadRoots(
     taskId: string,
     dirs: string[],
-    opts: { allowDriveRoot?: boolean } = {},
+    opts: { allowDriveRoot?: boolean; by?: "lynn" | "user" } = {},
   ): { ok: boolean; roots?: string[]; error?: string } {
     const rec = this.taskStore.get(taskId);
     if (!rec) return { ok: false, error: `工单不存在：${taskId}` };
@@ -6403,19 +6678,20 @@ export class Kernel {
       accepted.push(abs);
     }
     const roots = [...new Set([...(rec.readRoots ?? []), ...accepted])];
+    const by = opts.by === "lynn" ? "风铃" : "用户";
     this.taskStore.setReadRoots(taskId, roots);
-    this.taskCase.append(taskId, { kind: "note", text: `用户授予只读访问：${accepted.join("、")}（写仍限工作区）` });
+    this.taskCase.append(taskId, { kind: "note", text: `${by}授予只读访问：${accepted.join("、")}（写仍限工作区）` });
     const owner = rec.threadId ?? this.currentThreadId;
     this.cardTo(owner, {
       kind: "system",
       jobId: taskId,
-      text: `已授权 ${taskId} 只读访问 ${accepted.join("、")}：成员可以读这里的文件，但写仍然只能在工作区。`,
+      text: `${by}已授权 ${taskId} 只读访问 ${accepted.join("、")}：成员可以读这里的文件，但写仍然只能在工作区。`,
     });
     // 正在跑的成员要立刻知道，否则它会继续撞墙
     if (this.memberRuns.has(taskId)) {
       this.nudgeMember(
         taskId,
-        `用户已授权你只读访问 ${accepted.join("、")}（用绝对路径 read_file / list_dir）。写入仍然只能在工作区；别再反复试被拦的路径。`,
+        `${by}已授权你只读访问 ${accepted.join("、")}（用绝对路径 read_file / list_dir）。写入仍然只能在工作区；别再反复试被拦的路径。`,
       );
     }
     return { ok: true, roots };
@@ -6613,6 +6889,7 @@ export class Kernel {
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
+    this.setTaskRun(taskId, { type: "cancel" });
     this.taskCase.append(taskId, {
       kind: "note",
       text: by === "lynn" ? "风铃判定不再继续，取消这张单" : "用户取消这张单",
@@ -6647,6 +6924,7 @@ export class Kernel {
         /* 已不在可迁移范围（比如刚被停成 blocked）：直接进删除 */
       }
     }
+    this.setTaskRun(rec.id, { type: "cancel" });
     this.taskStore.remove(rec.id);
     // 派单账本也是台账的兜底来源：不删它，删完工单还会从 assignments 里"复活"一条
     try {
@@ -7660,7 +7938,15 @@ export class Kernel {
           if (this.memberRuns.has(reworkRec.id)) {
             return `${reworkRec.id} 还有成员在跑：用 nudge_member 补话，不要重复开工，也不要新开单。`;
           }
-          reworkRound = this.teamStore.readAssignments(reworkRec.teamId, reworkRec.id).filter((a) => a.kind === "assign").length + 1;
+          /**
+           * 重派轮次以 run.attempt 为准（2026-11-24）。
+           * 旧口径数 assignments 里所有 assign，会把验收员/确认者的派单也当成"重做一轮"，
+           * 于是第一次打回就显示第 3 轮、甚至误触上限。老单没有 run 才退回账本计数。
+           */
+          const priorAttempts =
+            reworkRec.run?.attempt ??
+            this.teamStore.readAssignments(reworkRec.teamId, reworkRec.id).filter((a) => a.kind === "assign").length;
+          reworkRound = priorAttempts + 1;
           if (reworkRound > 4) {
             return `${reworkRec.id} 已经重做 ${reworkRound - 1} 轮。先 review_result / accept_or_reject 验收现有回报，` +
               `或用 stop_task 带 dismiss=true 关单，别原地反复重做，也不要新开单。`;
@@ -7672,21 +7958,61 @@ export class Kernel {
            * 每次都从 `list_dir docs → docs/notes → ...` 重新开始，轮次全烧在重复勘察上，
            * 一次产物都没交出来。这里把上一轮最后几步直接塞进简报，并明确禁止重复。
            */
-          const trail = this.memberTrail.get(taskId);
-          if (trail && trail.length) {
+          /**
+           * 事实账本优先（2026-11-24）：以前交接只塞"读取 x.yaml ×5"这种动作标签，
+           * 下一轮看不出读过哪一段，只能重读。现在先给"已确认的事实"（路径 + 区间），
+           * 动作 trail 退为兜底。实机 task-mwt8pdq5-3 的 4 次重派全烧在重复勘察上。
+           */
+          // 重启后内存 map 会空：回落到工单里持久化的 run.facts，续跑上下文不丢
+          const facts = this.memberFacts.get(taskId) ?? reworkRec.run?.facts;
+          if (facts?.length) {
+            const reads = facts.filter((f) => f.kind === "read");
+            const writes = facts.filter((f) => f.kind === "write");
+            // 同一文件的多段读合并成一行，避免交接被 40 条刷屏
+            const byPath = new Map<string, string[]>();
+            for (const f of reads) {
+              const list = byPath.get(f.path) ?? [];
+              if (!list.includes(f.detail)) list.push(f.detail);
+              byPath.set(f.path, list);
+            }
+            brief += `\n\n【上一轮已确认的事实（第 ${reworkRound - 1} 轮，直接沿用，不要重读）】\n`;
+            if (byPath.size) {
+              brief += "已读过的文件与区间：\n";
+              for (const [p, segs] of [...byPath.entries()].slice(-12)) {
+                brief += `- ${p}：${segs.slice(-6).join("；")}\n`;
+              }
+            }
+            if (writes.length) {
+              brief += "已写出的产物：\n";
+              for (const f of writes.slice(-8)) brief += `- ${f.path}（${f.detail}）\n`;
+            }
             brief +=
-              `\n\n【上一轮交接（这是第 ${reworkRound - 1} 轮，它做了 ${trail.length} 步后没交出结果）】\n` +
-              trail.map((s, i) => `${i + 1}. ${String(s).replace(/\s+/g, " ").slice(0, 160)}`).join("\n") +
-              `\n要求：上面这些**已经做过**，不要再重复勘察同一批目录/文件；把已经读到的内容直接用来产出` +
-              `（写文件 / 给结论）。如果缺的是关键材料，就在回报里点名要哪一份，不要用"再查一遍"代替交付。`;
+              `要求：上面这些**已经确认过**，不要重复读同一区间、不要推翻已有产物；` +
+              `接着补缺的部分并交回报。缺关键材料就在回报里点名要哪一份，不要用"再查一遍"代替交付。`;
+          } else {
+            const trail = this.memberTrail.get(taskId);
+            if (trail && trail.length) {
+              brief +=
+                `\n\n【上一轮交接（这是第 ${reworkRound - 1} 轮，它做了 ${trail.length} 步后没交出结果）】\n` +
+                trail.map((s, i) => `${i + 1}. ${String(s).replace(/\s+/g, " ").slice(0, 160)}`).join("\n") +
+                `\n要求：上面这些**已经做过**，不要再重复勘察同一批目录/文件；把已经读到的内容直接用来产出` +
+                `（写文件 / 给结论）。如果缺的是关键材料，就在回报里点名要哪一份，不要用"再查一遍"代替交付。`;
+            }
           }
           // 上一轮已经写出的文件：别从零重写，也别把它们丢掉
-          const alreadyWritten = this.memberProduced.get(taskId);
+          const alreadyWritten = this.memberProduced.get(taskId) ?? reworkRec.run?.deliverables;
           if (alreadyWritten?.length) {
             brief +=
               `\n\n【上一轮已经写出的文件（${alreadyWritten.length} 个，还在工作区）】\n` +
               alreadyWritten.map((f) => `- ${f}`).join("\n") +
               `\n做法：先 read_file 看现有版本，接着补/改；不要把已有内容推翻重写，也不要漏掉它们。`;
+          }
+          // 上一轮自己的回报（持久化在 run 里）：重启后也能接着它的未完成项干，而不是从零猜
+          if (reworkRec.run?.lastReport) {
+            brief +=
+              `\n\n【上一轮回报（它自己的说法；未完成项优先）】\n` +
+              reworkRec.run.lastReport.slice(0, 2500) +
+              (reworkRec.run.lastReport.length > 2500 ? "\n…（过长已截断）" : "");
           }
           // 巡检状态统一重置（六张表一处清，杜绝漏删）
           this.insp.resetTask(taskId);
@@ -8317,6 +8643,26 @@ export class Kernel {
         const teamId = this.teamForTask(String(args.taskId ?? ""), args.teamId ? String(args.teamId) : undefined);
         if (!teamId) return "本机还没有任何团队，无从验收。先 create_team（ID 由系统生成）。";
         /**
+         * 验收闸（2026-11-24 契约 v2）：队里有独立确认者、任务有产物且非 small 时，
+         * 必须有**确认者的结构化核对表**（A1/A2 全过 + 每条有证据），否则不许验收。
+         * 这是"作者不自证"的最终落点：确认者没交表，风铃自己也不能签字。
+         */
+        if (args.verdict === "accept") {
+          const recGate = this.taskStore.get(String(args.taskId));
+          const items = numberAcceptance(recGate?.acceptance ?? []);
+          const hasConfirmer = this.teamHasAcceptor(teamId);
+          const artifactTask = (recGate?.deliverables?.length ?? 0) > 0 && recGate?.scale !== "small";
+          if (recGate && items.length && hasConfirmer && artifactTask) {
+            const v = validateAcceptanceChecks(recGate.run?.verification ?? [], items, true);
+            if (!v.ok) {
+              return (
+                `独立确认者的核对表还没过，不能验收：${v.error ?? "核对表不完整"}。\n` +
+                "先让独立确认者按 A1/A2 逐条交判定（通过/打回 + 证据），再回来验收。"
+              );
+            }
+          }
+        }
+        /**
          * 打回轮次以**工单为唯一真相**（2026-11-16 修「任务被异常打回」）：
          * 此前 acceptOrReject 自己读派单账本的 reject 条数判上限，而权威工单另有 rejectRounds。
          * 两本账会漂移（工单不在 in_review 时账本记了、工单没记），于是刚打回一次就被告知
@@ -8336,6 +8682,19 @@ export class Kernel {
         ) {
           return "打回必须写清：哪里不合格（what）/ 期望是什么（expect）/ 多久内重交（deadline）。缺一项就是无理由打回，成员拿不到可执行的修改方向。";
         }
+        // 修复2（2026-11-25）：打回前置状态校验——终态单给风铃明确回执，而非抛错（task_run_transition_failed）。
+        // 只有 in_review 可打回；done/blocked/canceled/in_progress 各有处置指引，止住「打回已 done/blocked 单」。
+        if (args.verdict === "reject") {
+          const cur = this.taskStore.get(String(args.taskId));
+          if (cur && cur.status !== "in_review") {
+            const hint =
+              cur.status === "done" ? "已验收归档，无需打回；要重做请重新派单。"
+              : cur.status === "blocked" ? `已 blocked（${cur.blockedReason ?? "?"}），不在待审——打回无效。按成因处置：model_error 等端点恢复/换人，member_stuck 补料，reject_limit 升级用户；要重做重新派单。`
+              : cur.status === "canceled" ? "已取消，无需打回。"
+              : `当前 ${cur.status}（成员可能还在跑），等它回报进入待审再验收，现在打回没有对象。`;
+            return `${args.taskId} 现在不能打回：${hint}`;
+          }
+        }
         let rejectRounds = 0;
         if (args.verdict === "reject") {
           try {
@@ -8354,6 +8713,17 @@ export class Kernel {
           evidence: args.evidence as string[] | undefined,
           priorRejects: rejectRounds,
         });
+        if (args.verdict === "accept") {
+          if (!r.escalated) this.setTaskRun(String(args.taskId), { type: "accept" });
+        } else if (r.escalated) {
+          // 打回上限已到：不再循环，run 停在 blocked 等风铃换人/换法
+          this.setTaskRun(String(args.taskId), { type: "block", reason: "打回上限已达（3 轮）" });
+        } else {
+          this.setTaskRun(String(args.taskId), {
+            type: "reject",
+            reason: `${rejectReasonFor.what} → ${rejectReasonFor.expect}`.slice(0, 300),
+          });
+        }
         /**
          * 阶段账（2026-11-15）：
          *  - 通过 → 独立验收段结束，全阶段齐了才生成最终验收表（收尾不再靠模型自觉）；

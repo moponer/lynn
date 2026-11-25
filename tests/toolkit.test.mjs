@@ -92,6 +92,93 @@ test("glob 与 grep 在边界内工作", async () => {
   assert.equal(t.grep({ pattern: "不存在的词" }), "没有匹配行。");
 });
 
+test("可写附加根：write_file/edit_file 能落到授权根；没授权的仍拒", async () => {
+  const root = tmp();
+  const extra = tmp();
+  const t = new Toolkit(root, { writableRoots: [extra] });
+  const target = path.join(extra, "out.txt");
+  const w = await t.writeFile({ path: target, content: "hello" });
+  assert.match(w, /已写入/);
+  assert.equal(fs.readFileSync(target, "utf-8"), "hello");
+  assert.ok(
+    t.getWritten().some((x) => x.path.toLowerCase() === path.resolve(target).toLowerCase()),
+    "成功写入必须进 written 登记（交付物核对靠它）",
+  );
+  const e = await t.editFile({ path: target, old_string: "hello", new_string: "hello2" });
+  assert.match(e, /已改/);
+  assert.equal(fs.readFileSync(target, "utf-8"), "hello2");
+  await assert.rejects(() => t.writeFile({ path: path.join(tmp(), "no.txt"), content: "x" }), /路径越界/);
+});
+
+test("grep/glob 认已授权的只读根（不再只认工作区）", () => {
+  const root = tmp();
+  const ro = tmp();
+  fs.writeFileSync(path.join(ro, "a.ts"), "const needle = 1;\n");
+  const t = new Toolkit(root, { readRoots: [ro] });
+  assert.match(t.grep({ pattern: "needle", path: ro }), /a\.ts:1:/);
+  assert.match(t.glob({ pattern: "**/*.ts" }), /a\.ts/);
+});
+
+test("read_file 按字符预算切页：返回连续前缀 + 下一页 offset，不腰斩中间", async () => {
+  const root = tmp();
+  const t = new Toolkit(root);
+  const lines = Array.from({ length: 300 }, (_, i) => `L${i} ` + "x".repeat(100));
+  fs.writeFileSync(path.join(root, "big2.txt"), lines.join("\n"));
+  const out = await t.readFile({ path: "big2.txt" });
+  assert.ok(out.length < 13_000, "单页不能超过字符预算太多");
+  assert.match(out, /继续读用 offset=\d+/);
+  assert.ok(!out.includes("L299 "), "不能把整段 300 行都塞回来");
+  assert.ok(!out.includes("…（中间"), "不允许出现「中间被省略」的半截数据");
+});
+
+test("executeDetailed：run_command 用退出码判定 ok，不靠字符串前缀", async () => {
+  const root = tmp();
+  const t = new Toolkit(root);
+  const ok = await t.executeDetailed("run_command", { command: 'node -e "process.exit(0)"' });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.code, "ok");
+  assert.equal(ok.data.exitCode, 0);
+
+  const bad = await t.executeDetailed("run_command", { command: 'node -e "process.exit(7)"' });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.code, "command_failed");
+  assert.equal(bad.data.exitCode, 7);
+
+  const blocked = await t.executeDetailed("run_command", { command: "rm -rf /" });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.code, "command_blocked");
+
+  const unknown = await t.executeDetailed("nope", {});
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.code, "unknown_tool");
+
+  // 退出码 0 时，输出恰好以"失败"开头也不能误判
+  fs.writeFileSync(path.join(root, "say.js"), 'console.log("失败：这是正常输出")', "utf-8");
+  const weird = await t.executeDetailed("run_command", { command: "node say.js" });
+  assert.equal(weird.ok, true);
+  assert.equal(weird.data.exitCode, 0);
+
+  // 读取内容以"失败"开头同样不是工具失败
+  fs.writeFileSync(path.join(root, "log.txt"), "失败：磁盘满了\n", "utf-8");
+  const readLog = await t.executeDetailed("read_file", { path: "log.txt" });
+  assert.equal(readLog.ok, true);
+  assert.match(readLog.text, /磁盘满了/);
+});
+
+test("executeDetailed：verify 的 PASS/FAIL 是结构化 code", async () => {
+  const root = tmp();
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ scripts: { typecheck: 'node -e "process.exit(0)"' } }),
+    "utf-8",
+  );
+  const t = new Toolkit(root);
+  const r = await t.executeDetailed("verify", { check: "typecheck" });
+  assert.equal(r.ok, true);
+  assert.equal(r.code, "verify_pass");
+  assert.match(r.text, /VERIFY PASS/);
+});
+
 test("危险命令直接拒执行（不靠提示词）", async () => {
   const root = tmp();
   const t = new Toolkit(root);

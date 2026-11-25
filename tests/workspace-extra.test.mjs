@@ -20,7 +20,7 @@ test("findPathEscape：已授权的可写根不算越界；未授权仍然拦", 
   assert.equal(findPathEscape(`type "${file}"`, root, [rw]), null, "授权后可读");
 });
 
-test("run_command cwd：可写根可以跑；未授权的 cwd 拒；文件写入仍只限工作区", async () => {
+test("run_command cwd 与文件写入：可写根都放行；未授权根仍拒", async () => {
   const root = tmp();
   const rw = tmp("lynn-extra-rw2-");
   fs.writeFileSync(path.join(rw, "marker.txt"), "x", "utf-8");
@@ -33,14 +33,17 @@ test("run_command cwd：可写根可以跑；未授权的 cwd 拒；文件写入
   const denied = await t.runCommand({ command: "echo hi", cwd: tmp("lynn-extra-out-") });
   assert.match(denied, /cwd 越界/);
 
-  let wrote = false;
-  try {
-    await t.execute("write_file", { path: path.join(rw, "new.txt"), content: "x" });
-    wrote = true;
-  } catch (err) {
-    assert.match(String(err), /越界|只能访问工作区/, "可写根不放开文件写入");
-  }
-  assert.equal(wrote, false);
+  // 2026-11-23：可写根不再只给命令 cwd 用——write_file/edit_file 也认它。
+  const w = await t.execute("write_file", { path: path.join(rw, "new.txt"), content: "x" });
+  assert.match(w, /已写入/);
+  assert.ok(fs.existsSync(path.join(rw, "new.txt")), "可写根里的文件应该真的落盘");
+
+  // 没授权的根仍然拒（写边界没有整体放开）
+  const outside = tmp("lynn-extra-out2-");
+  await assert.rejects(
+    () => t.execute("write_file", { path: path.join(outside, "x.txt"), content: "x" }),
+    /越界/,
+  );
 });
 
 test("审查快照：工作区复制进任务沙箱，原项目不动，记录切 sandbox", async () => {

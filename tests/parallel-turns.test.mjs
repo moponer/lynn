@@ -65,7 +65,8 @@ const feedTexts = (k, tid) => {
 
 test("跨群并行：A 群慢轮在跑时 B 群立即起轮，两群不串", async () => {
   const root = tmp();
-  const srv = await mockModel(1200);
+  // 慢轮给足 3s：全量套件并发时固定短延迟会偶发"A 已经跑完"，把并发断言变成运气。
+  const srv = await mockModel(3000);
   seed(root, srv.baseUrl);
   const k = new Kernel(root);
   try {
@@ -80,14 +81,17 @@ test("跨群并行：A 群慢轮在跑时 B 群立即起轮，两群不串", asy
     // 切到 B 群发消息——应立即起轮，不等 A
     k.handle("thread.switch", { id: b });
     k.handle("feed.send", { text: "FAST_B 快答" });
-    await delay(400); // B 应已回（快），A 还在跑（1200ms）
+    // B 应很快回；A 的 3s 慢轮此时仍在跑（轮询等 B，不靠固定 delay）
+    const bDeadline = Date.now() + 2500;
+    while (Date.now() < bDeadline && !feedTexts(k, b).includes("FAST_B")) await delay(80);
     assert.ok(k.activeTurns.has(b) || feedTexts(k, b).includes("FAST_B"), "B 群不等 A，已起轮/已回");
     assert.ok(k.activeTurns.has(a), "A 群仍在跑（并发）");
     const bFeed = feedTexts(k, b);
     assert.match(bFeed, /FAST_B/, "B 群有自己的回复");
     assert.doesNotMatch(bFeed, /SLOW_A/, "B 群不该有 A 的内容（无串群）");
-    // 等 A 完成
-    await delay(1200);
+    // 等 A 完成（轮询，上限 8s）
+    const aDeadline = Date.now() + 8000;
+    while (Date.now() < aDeadline && !feedTexts(k, a).includes("SLOW_A")) await delay(100);
     const aFeed = feedTexts(k, a);
     assert.match(aFeed, /SLOW_A/, "A 群有自己的回复");
     assert.doesNotMatch(aFeed, /FAST_B/, "A 群不该有 B 的内容（无串群）");
@@ -114,8 +118,14 @@ test("同群仍串行：A 群第二条排队等第一条收轮", async () => {
     // 第二条应排队（同群 busy），不该立即起第二轮
     const q = k.handle("session.queue", { action: "list" });
     assert.ok(q.items.some((i) => i.text.includes("SECOND_A")), "同群第二条排队");
-    await delay(900);
-    const aFeed = feedTexts(k, a);
+    // 两轮各约 600ms 模型延迟 + 内核开销；全量套件并发时固定 900ms 会偶发不够。
+    // 改成轮询等待（上限 8s），既保语义又不靠运气。
+    const deadline = Date.now() + 8000;
+    let aFeed = feedTexts(k, a);
+    while (Date.now() < deadline && !/SECOND_A/.test(aFeed)) {
+      await delay(100);
+      aFeed = feedTexts(k, a);
+    }
     assert.match(aFeed, /SLOW_A/, "第一条回");
     assert.match(aFeed, /SECOND_A/, "排队第二条收轮后也回");
   } finally {

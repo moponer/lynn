@@ -38,12 +38,15 @@ test("超过 400 行自动分页：头写清区间，尾给下一页", async () 
   assert.ok(!out.includes("line 401"), "不该越过这一页");
 });
 
-test("limit 被钳到 2000 行上限", async () => {
+test("limit 被行数/字符双预算钳住：给出连续前缀 + 下一页 offset", async () => {
   const root = tmp();
   fs.writeFileSync(path.join(root, "huge.txt"), lines(2500));
   const tk = new Toolkit(root);
   const out = await tk.execute("read_file", { path: "huge.txt", limit: 9000 });
-  assert.match(out, /第 1-2000 行 \/ 共 2500 行/);
+  // 2026-11-23：除 2000 行上限外还有 12K 字符预算；短行能给到 2000 行，长行会提前切页。
+  assert.match(out, /第 1-\d+ 行 \/ 共 2500 行/);
+  assert.match(out, /继续读用 offset=\d+/);
+  assert.ok(!out.includes("line 2500"), "不该把整份文件一次塞回来");
 });
 
 test("offset 超范围：如实说共几行，不返回空内容假装读到了", async () => {

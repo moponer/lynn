@@ -55,7 +55,7 @@ test("FeedView：你 / 风铃 / 系统 / 工具 / 成员进度 五种卡都能�
   }
 });
 
-test("FeedView：渠道用带图标的胶囊，桌面端/飞书各一份，不再重复「你」", () => {
+test("FeedView：只有外部渠道标胶囊，桌面端不再挂「桌面端」", () => {
   const cards = [
     { id: "d1", kind: "user", text: "本地输入的", author: { kind: "user" } },
     { id: "f1", kind: "user", text: "手机上发的", author: { kind: "user", source: "飞书" } },
@@ -64,9 +64,9 @@ test("FeedView：渠道用带图标的胶囊，桌面端/飞书各一份，不�
   const text = textOf(html);
   // SSR 测试没有 i18n Provider，useT 返回 key；断言 key 而不是中文
   assert.equal(countOf(text, "feed.you"), 2, `「你」应只在每条消息出现一次：${text.slice(0, 160)}`);
-  assert.ok(text.includes("feed.channelDesktop"), "本地消息要标桌面端");
+  assert.ok(!text.includes("feed.channelDesktop"), "2026-11-25：桌面端不再挂渠道胶囊（本地默认渠道是废话）");
   assert.ok(text.includes("im.feishuTitle"), "飞书消息要标渠道名");
-  assert.equal((html.match(/class="fv-chan"/g) || []).length, 2, "两条消息各有一个渠道胶囊");
+  assert.equal((html.match(/class="fv-chan"/g) || []).length, 1, "只有外部渠道才有胶囊");
   assert.equal((html.match(/class="fv-me"/g) || []).length, 2, "「你」应使用头像图标而不是文字方块");
 });
 
@@ -85,7 +85,9 @@ test("群聊分组：同一位成员连说三条（进展 / 结论 / 疑问）�
   }));
   const html = render(feedMod.FeedView, { cards });
   assert.equal(countOf(html, 'class="fv-who member"'), 1, "三条连续发言只应有一行头");
-  assert.equal(countOf(html, 'class="msg-stamp"'), 3, "每条的语义印章都要保留，不能因分组丢失");
+  // 2026-11-24：印章 / 引用 / 尾注全部去掉（发言不再像报告）；分组仍不能吞正文。
+  assert.equal(countOf(html, 'class="msg-stamp"'), 0, "已去掉语义印章");
+  assert.equal(countOf(html, "chat-bubble talk feed-text"), 3, "三条正文各自仍在");
   assert.equal((html.match(/class="mcard-avatar"/g) || []).length, 3, "头像槽仍在（后两条交给 CSS 隐藏）");
 });
 

@@ -115,13 +115,13 @@ test("骨架稿拦截：正文有占位符且没有交付物 → 拒收，补全
 
 test("文档里正常讨论 TODO 不算骨架稿（有交付物就放行）", async () => {
   const wd = tmpWorkdir();
-  fs.writeFileSync(path.join(wd, "guide.md"), "# 规范\n禁止在提交里留 TODO");
   const chat = scriptedChat([
-    { toolCalls: [tc("1", "submit_report", { text: "规范写好了：明确禁止留 TODO", evidence: ["guide.md"], deliverables: ["guide.md"] })] },
+    { toolCalls: [tc("1", "write_file", { path: "guide.md", content: "# 规范\n禁止在提交里留 TODO" })] },
+    { toolCalls: [tc("2", "submit_report", { text: "规范写好了：明确禁止留 TODO", evidence: ["guide.md"], deliverables: ["guide.md"] })] },
   ]);
   const r = await run(wd, chat);
   assert.equal(r.status, "reported");
-  assert.equal(r.turns, 1);
+  assert.equal(r.turns, 2);
 });
 
 test("不给 checks 也不拦（可选字段，不能把普通回报挡在门外）", async () => {
