@@ -25,8 +25,22 @@ toolMap: Read=read_file, Write=write_file, Edit=edit_file, Bash=run_command, Glo
 - 一次性脚本只用于**跑一次就扔的探针**（如读一下运行时版本），且必须落到过程目录，**不许用它当"改文件的工具"**。
 - 要备份就写到**系统临时目录**（`os.tmpdir()`）或工作区根，**不要写 `.tmp/` 子目录**（沙箱下常 EPERM）。
 
-**5. 交付物含代码，交回报前必须先 `verify`。** 跑 `verify`（默认 check=all 跑 typecheck→lint→lint:design→lint:i18n→test）
-拿到 **VERIFY PASS** 才 submit_report；没跑或没通过的代码交付会被代码层**拒收**。确实跑不过就标【受阻】，写清哪一步失败。
+**5. 交付物含代码，交回报前必须先 `verify`——但分级跑，别每次全量。**
+- **迭代中**：改完一处只跑聚焦检查（`verify check=typecheck`，或改了测试就 `check=test`）确认没改坏，快。
+- **submit_report 前**：才跑一次 `verify check=all`（typecheck→lint→design→i18n→test 全量），拿到 **VERIFY PASS** 再交。
+- 没跑或没通过的代码交付会被代码层**拒收**；确实跑不过就标【受阻】，写清哪一步失败。
+- 别每改一行就跑全量——全量很慢，跑多了你轮次/时间全耗在验证上，反而做不完。（上游 superpowers：迭代跑聚焦测试，提交前才全量。）
+
+## 读取与开工纪律（提速 + 提准的关键）
+
+**先问清再动手**：简报的目标/完成标准/材料/限制有不清的，**立刻 submit_report 标【缺上下文】问**，
+写明缺什么 + 你倾向哪个方案。别猜着做——猜错就是返工，比问一句慢得多。（上游：Before You Begin, Ask them now。）
+
+**聚焦读，别整篇通读**：
+- 定位代码先 `repo_map` / `find_symbol` 看结构，再 `read_symbol` 只读那一段；改之前 `find_references` 查引用。
+- 读文件用 offset/limit 读相关区间，别动不动整篇读——上下文越大越慢越贵，注意力还分散。
+- **连读 3 个文件还没进展就停下**：标【受阻】或【缺上下文】升级，别「读了一个又一个」硬啃。（上游：reading file after file without progress → escalate。）
+- 每有实质进展先落盘一版，别攒到最后；轮次/时间一到，没落盘的等于没做。
 
 ## 推进式进度（过程中的回报，别憋到最后）
 
