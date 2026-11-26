@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>风铃主界面 · 浅色原型 A</title>
+<style>
+/* ============ 设计令牌 ============ */
+:root{
+  --bg:#F3F4F1;          /* 微冷灰白，不是奶油白 */
+  --panel:#FFFFFF;
+  --rail:#ECEEE9;
+  --ink:#1C201C;
+  --ink-2:#5C635C;
+  --ink-3:#8C938B;
+  --line:#E4E7E1;
+  --song:#2F5D48;        /* 主色·松绿 */
+  --song-soft:#E7EFE9;   /* 用户气泡 */
+  --alert:#B4573C;       /* 待拍板·赤陶 */
+  --alert-soft:#FAF0EB;
+  --radius:12px;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:var(--font);background:var(--bg);color:var(--ink);font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased}
+button{font-family:inherit;cursor:pointer;border:0;background:none;color:inherit}
+.app{display:flex;height:100vh;overflow:hidden}
+
+/* ============ 左栏·会话 ============ */
+.rail{width:252px;flex:none;background:var(--rail);border-right:1px solid var(--line);display:flex;flex-direction:column}
+.rail-head{padding:18px 16px 12px}
+.rail-title{font-size:15px;font-weight:600;letter-spacing:.01em}
+.rail-search{margin-top:12px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;color:var(--ink-3)}
+.thread-list{padding:4px 8px;overflow:auto;flex:1}
+.thread{padding:10px;border-radius:9px;cursor:pointer;margin-bottom:2px}
+.thread:hover{background:rgba(0,0,0,.025)}
+.thread.on{background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.thread-t{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.thread-b{font-size:11.5px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.thread-m{display:flex;justify-content:space-between;align-items:center;margin-top:5px}
+.thread-tag{font-size:10.5px;color:var(--song);background:var(--song-soft);padding:1px 6px;border-radius:20px}
+.thread-time{font-size:10.5px;color:var(--ink-3)}
+
+/* ============ 主区 ============ */
+.main{flex:1;display:flex;flex-direction:column;min-width:0}
+.top{height:58px;flex:none;background:var(--panel);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 22px}
+.top-title{font-size:15px;font-weight:600}
+.top-meta{display:flex;align-items:center;gap:14px}
+.status{font-size:12px;color:var(--ink-2)}
+.status b{color:var(--song);font-weight:600}
+.top-btn{font-size:12px;color:var(--ink-2);padding:5px 10px;border:1px solid var(--line);border-radius:7px}
+.top-btn:hover{background:var(--bg)}
+
+/* ============ 消息流 ============ */
+.stream{flex:1;overflow:auto;padding:26px 32px 36px}
+.stream-inner{max-width:760px;margin:0 auto}
+.day{text-align:center;font-size:11px;color:var(--ink-3);margin:6px 0 22px}
+.msg{display:flex;gap:11px;margin-bottom:20px;align-items:flex-start}
+.msg.mine{flex-direction:row-reverse}
+.avatar{width:32px;height:32px;flex:none;border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;color:#fff}
+.av-song{background:var(--song)}
+.av-user{background:#7A8B84}
+.av-member{background:#9A8F7D}
+.msg-body{max-width:78%;min-width:0}
+.msg-head{display:flex;align-items:baseline;gap:8px;margin-bottom:5px}
+.msg.mine .msg-head{flex-direction:row-reverse}
+.msg-name{font-size:12.5px;font-weight:600;color:var(--ink-2)}
+.msg-time{font-size:10.5px;color:var(--ink-3)}
+.bubble{background:var(--panel);border:1px solid var(--line);border-radius:3px 12px 12px 12px;padding:10px 14px;display:inline-block;box-shadow:0 1px 2px rgba(0,0,0,.02)}
+.msg.mine .bubble{background:var(--song-soft);border-color:transparent;border-radius:12px 3px 12px 12px}
+.bubble p{margin:0}
+.msg-song .bubble{border-left:2px solid var(--song)}
+.kw{font-weight:600;color:var(--ink)}
+
+/* 成员消息：无气泡，像飞书工作消息 */
+.msg-member .msg-body{max-width:84%}
+.msg-member .plain{padding:2px 0}
+.msg-member .lead{color:var(--ink-2)}
+.more-inline{font-size:12px;color:var(--song);margin-left:6px}
+.artifact{display:inline-flex;align-items:center;gap:6px;margin-top:9px;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:5px 10px;font-size:12px;color:var(--ink-2)}
+.artifact:hover{background:#fff}
+.meta-line{font-size:11px;color:var(--ink-3);margin-top:6px}
+
+/* 派单/巡检：机器事实退到背景 */
+.machine{max-width:600px;margin:18px auto;border-top:1px solid var(--line);padding-top:14px}
+.machine-row{display:flex;align-items:center;gap:10px;font-size:11.5px;color:var(--ink-3)}
+.machine-row .dot{width:6px;height:6px;border-radius:50%;background:var(--song);flex:none}
+.machine-row .txt{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.machine-row .toggle{font-size:11px;color:var(--song)}
+.machine-detail{display:none;margin-top:10px;background:#fff;border:1px solid var(--line);border-radius:9px;padding:12px 14px;font-size:12px;color:var(--ink-2)}
+.machine-detail.open{display:block}
+.machine-detail dl{display:grid;grid-template-columns:76px 1fr;gap:6px 12px}
+.machine-detail dt{color:var(--ink-3)}
+.machine-detail dd{color:var(--ink)}
+
+/* ============ 底部 ============ */
+.compose{flex:none;background:var(--panel);border-top:1px solid var(--line);padding:10px 24px 18px}
+.pending{display:flex;align-items:center;gap:12px;background:var(--alert-soft);border-left:3px solid var(--alert);border-radius:7px;padding:9px 13px;margin:0 auto 12px;max-width:760px}
+.pending-mark{font-size:11px;font-weight:600;color:var(--alert);flex:none}
+.pending-text{flex:1;font-size:12.5px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pending-go{font-size:12px;color:var(--alert);font-weight:600;padding:4px 10px;border-radius:6px}
+.pending-go:hover{background:rgba(180,87,60,.08)}
+.inputbox{max-width:760px;margin:0 auto;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:11px 14px;min-height:44px;display:flex;align-items:center;gap:10px}
+.inputbox .ph{color:var(--ink-3);font-size:13px}
+.inputbox .send{margin-left:auto;font-size:12px;color:#fff;background:var(--song);padding:5px 14px;border-radius:7px}
+
+/* ============ 设计说明抽屉 ============ */
+.note-mask{position:fixed;inset:0;background:rgba(28,32,28,.28);display:none;z-index:30}
+.note{position:fixed;top:0;right:0;bottom:0;width:400px;background:#fff;z-index:31;box-shadow:-8px 0 30px rgba(0,0,0,.08);padding:28px;overflow:auto;transform:translateX(100%);transition:transform .22s}
+.note.open{transform:translateX(0)}
+.note-mask.open{display:block}
+.note h2{font-size:17px;margin-bottom:4px}
+.note .sub{font-size:12px;color:var(--ink-3);margin-bottom:22px}
+.note h3{font-size:13px;margin:20px 0 6px;color:var(--song)}
+.note p{font-size:12.5px;color:var(--ink-2);margin-bottom:8px}
+.note .pair{background:var(--bg);border-radius:8px;padding:10px 12px;margin-bottom:8px}
+.note .pair b{font-size:12px;color:var(--ink)}
+.note .pair span{font-size:11.5px;color:var(--ink-2)}
+.note ul{margin:8px 0 0 18px;font-size:12px;color:var(--ink-2)}
+.note li{margin-bottom:4px}
+.close-x{float:right;font-size:18px;color:var(--ink-3)}
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 左栏 -->
+  <aside class="rail">
+    <div class="rail-head">
+      <div class="rail-title">风铃</div>
+      <div class="rail-search">搜索会话</div>
+    </div>
+    <div class="thread-list">
+      <div class="thread on">
+        <div class="thread-t">桌面客户端改造</div>
+        <div class="thread-b">风铃：下一步排两张单——主进程控制面…</div>
+        <div class="thread-m"><span class="thread-tag">在办 2</span><span class="thread-time">19:31</span></div>
+      </div>
+      <div class="thread">
+        <div class="thread-t">代理节点排查</div>
+        <div class="thread-b">配置调查员：现状底稿已落盘…</div>
+        <div class="thread-m"><span class="thread-time">昨天</span></div>
+      </div>
+      <div class="thread">
+        <div class="thread-t">周报整理</div>
+        <div class="thread-b">风铃：已归档，随时可查</div>
+        <div class="thread-m"><span class="thread-time">11-24</span></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 主区 -->
+  <main class="main">
+    <header class="top">
+      <div class="top-title">桌面客户端改造</div>
+      <div class="top-meta">
+        <span class="status">在办 <b>2</b> · 跑 <b>2</b></span>
+        <button class="top-btn" onclick="openNote()">设计说明</button>
+      </div>
+    </header>
+
+    <section class="stream">
+      <div class="stream-inner">
+        <div class="day">今天 19:28</div>
+
+        <!-- 用户 -->
+        <div class="msg mine">
+          <div class="avatar av-user">我</div>
+          <div class="msg-body">
+            <div class="msg-head"><span class="msg-name">你</span><span class="msg-time">19:28</span></div>
+            <div class="bubble"><p>项目前端不行，一看就是网页，我要桌面端。</p></div>
+          </div>
+        </div>
+
+        <!-- 风铃 -->
+        <div class="msg msg-song">
+          <div class="avatar av-song">铃</div>
+          <div class="msg-body">
+            <div class="msg-head"><span class="msg-name">风铃</span><span class="msg-time">19:28</span></div>
+            <div class="bubble">
+              <p>好。先摸清现状，再定方案——这次做<span class="kw">真桌面端</span>，不是套壳网页。</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 机器事实：派单 -->
+        <div class="machine">
+          <div class="machine-row">
+            <span class="dot"></span>
+            <span class="txt">派给 独立确认者 · 只读取证 · 8 轮 · 3 个只读工具</span>
+            <button class="toggle" onclick="toggle(this)">展开</button>
+          </div>
+          <div class="machine-detail">
+            <dl>
+              <dt>目标</dt><dd>摸清 desktop-client 与网络体检器的真实现状</dd>
+              <dt>材料</dt><dd>F:\proxy\desktop-client · F:\proxy\网络体检器.html</dd>
+              <dt>限制</dt><dd>只读，不改文件；缺料第一轮就回报</dd>
+            </dl>
+          </div>
+        </div>
+
+        <!-- 成员 -->
+        <div class="msg msg-member">
+          <div class="avatar av-member">前</div>
+          <div class="msg-body">
+            <div class="msg-head"><span class="msg-name">前端现状分析</span><span class="msg-time">19:31</span></div>
+            <div class="plain lead">
+              【完成有保留】<span class="kw">desktop-client 是 Electron 空壳</span>：只接了 4 个 IPC，系统代理、TUN、模式切换、托盘全缺，npm start 起不来。事实底稿已落盘，未核对项标了「待补」。<button class="more-inline" onclick="expandMember(this)">展开全文</button>
+            </div>
+            <div class="member-full" style="display:none;color:var(--ink-2);font-size:12.5px;margin-top:8px">
+              一~七节为已核对事实，八~九节待补。确认 desktop-client 是 Electron 空壳：只接了 4 个 IPC 通道（version/config/proxies/delay），系统代理、TUN、三模式切换、节点/批量测速/托盘全缺，且 node_modules 是空的——npm start 现在起不来。这张单的事实部分可用，未核对的项它自己标了「待补」。
+            </div>
+            <div class="artifact">📎 现状底稿.md</div>
+            <div class="meta-line">8 轮 · 约 20K tokens</div>
+          </div>
+        </div>
+
+        <!-- 机器事实：巡检 -->
+        <div class="machine">
+          <div class="machine-row">
+            <span class="dot" style="background:var(--ink-3)"></span>
+            <span class="txt">心跳巡检 · 1 单待审查 · 机器事实已就位</span>
+            <button class="toggle" onclick="toggle(this)">展开</button>
+          </div>
+          <div class="machine-detail">待审查：task-mwxh1983-1「现状底稿：desktop-client 与体检页真实现状」。机器已核验证据 7 条，等待风铃判断处置。</div>
+        </div>
+
+        <!-- 风铃：只说判断+下一步 -->
+        <div class="msg msg-song">
+          <div class="avatar av-song">铃</div>
+          <div class="msg-body">
+            <div class="msg-head"><span class="msg-name">风铃</span><span class="msg-time">19:31</span></div>
+            <div class="bubble">
+              <p>底稿我读了：确认是空壳，缺口并入实现阶段。下一步排<span class="kw">两张单</span>——主进程控制面、渲染层分屏。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 底部 -->
+    <footer class="compose">
+      <div class="pending">
+        <span class="pending-mark">待你拍板 1 件</span>
+        <span class="pending-text">验收「前端现状分析」· 是否按底稿进入实现阶段</span>
+        <button class="pending-go" onclick="alert('原型：跳到验收卡')">去处理 →</button>
+      </div>
+      <div class="inputbox">
+        <span class="ph">说点什么…</span>
+        <button class="send">发送</button>
+      </div>
+    </footer>
+  </main>
+</div>
+
+<!-- 设计说明 -->
+<div class="note-mask" id="mask" onclick="closeNote()"></div>
+<aside class="note" id="note">
+  <button class="close-x" onclick="closeNote()">×</button>
+  <h2>浅色原型 A · 设计说明</h2>
+  <div class="sub">目标：像正常聊天一样渲染，干净、有重点。对应你指出的四个问题。</div>
+
+  <h3>1. 去公式化</h3>
+  <div class="pair"><b>你现在看到的</b><br><span>「@独立确认者 · 任务契约」抬头 + 四段简报 + 展开全文（429 字）占满一屏。</span></div>
+  <div class="pair"><b>原型改成</b><br><span>派单压成一条细线「派给 独立确认者 · 8 轮 · 3 工具」，点开才看四段。人话消息只有头像 + 名字 + 气泡。</span></div>
+
+  <h3>2. 有重点</h3>
+  <div class="pair"><b>待拍板独立出来</b><br><span>钉在输入框正上方，赤陶色左边框 + 一句说明 + 「去处理」。不再混在消息流里等你翻。</span></div>
+  <div class="pair"><b>结论加粗</b><br><span>成员回报里的关键判断（「是 Electron 空壳」）加粗，扫一眼就知道结论。</span></div>
+
+  <h3>3. 减量</h3>
+  <div class="pair"><b>机器事实退到背景</b><br><span>派单、巡检默认折叠成一行灰字。它们重要但不该占对话的主视觉。</span></div>
+  <div class="pair"><b>长文默认收起</b><br><span>成员回报先显示结论 2 行，「展开全文」才看细节。</span></div>
+  <div class="pair"><b>风铃不复读</b><br><span>风铃只说自己的判断 + 下一步，不把成员的长文再抄一遍（截图里那段重复被删掉）。</span></div>
+
+  <h3>4. 视觉</h3>
+  <ul>
+    <li>微冷灰白底（不是奶油白），松绿做主色，赤陶只给待拍板</li>
+    <li>用户气泡淡绿、风铃白底带左侧绿线、成员无气泡——三种身份一眼可分</li>
+    <li>避开 AI 套路：没有满屏圆角卡+阴影，没有 ALL-CAPS 小标题，没有 middle dot 堆砌</li>
+  </ul>
+
+  <h3>还可以调</h3>
+  <ul>
+    <li>要不要把左栏收窄/隐藏，给对话更多宽度</li>
+    <li>成员消息要不要也用气泡（现在是无气泡，像飞书工作消息）</li>
+    <li>待拍板条的位置（现在输入框上方，也可以钉在顶部）</li>
+    <li>要不要深色版本</li>
+  </ul>
+</aside>
+
+<script>
+function toggle(btn){
+  const d=btn.closest('.machine').querySelector('.machine-detail');
+  const open=d.classList.toggle('open');
+  btn.textContent=open?'收起':'展开';
+}
+function expandMember(btn){
+  const full=btn.parentElement.querySelector('.member-full');
+  const open=full.style.display==='none';
+  full.style.display=open?'block':'none';
+  btn.textContent=open?'收起':'展开全文';
+}
+function openNote(){document.getElementById('note').classList.add('open');document.getElementById('mask').classList.add('open')}
+function closeNote(){document.getElementById('note').classList.remove('open');document.getElementById('mask').classList.remove('open')}
+</script>
+</body>
+</html>

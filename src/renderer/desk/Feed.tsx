@@ -225,6 +225,77 @@ function FoldBody({ text }: { text: string }) {
 }
 
 /**
+ * 派单卡的人话摘要（原型 B，2026-11-26）。
+ *
+ * 派单 body 是四段内部契约（【目标】【完成标准】【材料与位置】【限制】），
+ * 展开后整篇铺在群里，像交接文档不像对话。这里只取【目标】第一句，
+ * 拼成"让 X 去 Y"——和 speak 同口径。完整简报仍在 task.brief 与卷宗里。
+ */
+function DispatchBrief({ body, title }: { body: string; title: string }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const raw = String(body ?? "").trim();
+  // 从【目标】段取第一句
+  const m = /【目标】\s*([\s\S]*?)(?=【|$)/.exec(raw);
+  const goal = (m?.[1] ?? "")
+    .split(/(?<=[。！？\n])/)[0]
+    .replace(/[*_`>#]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
+  const who = String(title ?? "")
+    .replace(/^\s*@?([^\s·]+)/, "$1")
+    .split("·")[0]
+    .trim();
+  const line = goal ? `让 ${who || "成员"} ${goal}` : `交给 ${who || "成员"} 处理`;
+  return (
+    <div className="dispatch-brief">
+      <div className="feed-text">↳ {line}</div>
+      <button type="button" className="feed-more" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        {open ? t("feed.foldLess") : t("feed.dispatchFull")}
+      </button>
+      {open && (
+        <div className="feed-body md-wrap">
+          <RichText text={raw} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 风铃说话的精简呈现（原型 B，2026-11-26）。
+ *
+ * 用户："群是对话，不是交接文档。" 风铃的话此前走 FoldBody，只有 >420 字才折叠，
+ * 于是 200 字的一段分析铺满屏，还常常复述成员刚说过的内容。
+ * 这里只露**结论前两句**（到句号/分号为止，≤140 字），其余收进"展开"。
+ * 完整正文仍在 card.text 里（复制、卷宗、回放都不受影响），只是不占对话的主视觉。
+ */
+function LynnBrief({ text }: { text: string }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const raw = String(text ?? "").trim();
+  if (!raw || raw.length <= 120) return <FoldBody text={raw} />;
+
+  // 取前两句（中文句号/分号/换行），不切断词
+  const parts = raw.split(/(?<=[。！？；\n])/).filter((s) => s.trim());
+  const head = (parts.length > 1 ? parts.slice(0, 2).join("") : raw).trim().slice(0, 140);
+  const trimmed = head.length < raw.length;
+  return (
+    <div className={`lynn-brief${open ? " open" : ""}`}>
+      <div className="feed-body md-wrap">
+        <RichText text={open ? raw : head} />
+      </div>
+      {trimmed && (
+        <button type="button" className="feed-more" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+          {open ? t("feed.foldLess") : t("feed.foldMore", { n: raw.length })}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
  * 谁在说话：**一行**说完（2026-11-13）。
  *
  * 用户的对照是对的：飞书群、微信群一条消息只有「名字 + 时间」一行头，然后是正文。
@@ -792,7 +863,7 @@ const FeedRow = memo(function FeedRow({
                   <span className="caret" />
                 </>
               ) : (
-                <FoldBody text={c.text ?? ""} />
+                <LynnBrief text={c.text ?? ""} />
               )}
             </div>
           </div>
@@ -932,6 +1003,10 @@ const FeedRow = memo(function FeedRow({
           <ReportBlock card={c} onPreview={onPreview} onRefMenu={onRefMenu} />
         ) : progress ? (
           <TrackLines text={c.body ?? ""} />
+        ) : badge === "派单" && c.body ? (
+          // 派单卡（原型 B）：四段简报是内部契约，不该铺在群里。
+          // 展开只给一句人话："让 谁 去 做什么"，全文仍在卷宗/task.brief 里。
+          <DispatchBrief body={c.body ?? ""} title={String(c.title ?? "")} />
         ) : (
           c.body && <FoldBody text={c.body ?? ""} />
         )}
