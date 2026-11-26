@@ -5833,9 +5833,10 @@ export class Kernel {
     }
     const decision = verdict.action === "allow" ? "allow" : verdict.code;
     if (mode === "shadow") {
+      // 注意：log() 的 kind 参数是事件类型（会覆盖 data.kind），所以意图类型单独放 intentKind
       this.log("policy_shadow", {
         v: POLICY_VERSION,
-        kind: intent.kind,
+        intentKind: intent.kind,
         taskId: intent.taskId ?? "",
         decision,
         wouldDeny: verdict.action !== "allow",
@@ -5843,7 +5844,12 @@ export class Kernel {
       return null;
     }
     // enforce
-    this.log("policy_enforced", { v: POLICY_VERSION, kind: intent.kind, taskId: intent.taskId ?? "", decision });
+    this.log("policy_enforced", {
+      v: POLICY_VERSION,
+      intentKind: intent.kind,
+      taskId: intent.taskId ?? "",
+      decision,
+    });
     if (verdict.action === "allow") return null;
     if (verdict.action === "transform") {
       // 改写：让模型按原单重派（这里只回话，真正重派由模型下一轮按提示做）
