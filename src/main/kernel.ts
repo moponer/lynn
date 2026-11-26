@@ -78,6 +78,7 @@ import { detectTrailingRepetition, stripTrailingRepetition } from "./repetition"
 import { estimateTaskScale, requiresEvidence, scaleLimits, type EvidencePolicy, type TaskScale } from "./task-scale";
 import { classifyAcceptanceMode, lightAcceptVerdict, splitAcceptanceMust } from "./light-accept";
 import { humanizeStep } from "./step-humanize";
+import { checkDispatchContract } from "./dispatch-contract";
 import {
   createStagePlan,
   finalizeStagePlan,
@@ -5801,6 +5802,8 @@ export class Kernel {
     changes?: string[];
     scale?: Intent["scale"];
     threadId?: string;
+    /** 这张新单要做什么（R3 判"是不是同一件事"用；缺省则 R3 不猜着拦） */
+    title?: string;
   }): string | null {
     const mode = (this.settings.getPrefs() as { orchestratorGate?: "off" | "shadow" | "enforce" }).orchestratorGate ?? "shadow";
     if (mode === "off") return null;
@@ -5827,6 +5830,7 @@ export class Kernel {
       kind: input.kind,
       ...(input.taskId ? { taskId: input.taskId } : {}),
       ...(input.member ? { member: input.member } : {}),
+      ...(input.title ? { title: input.title } : {}),
       ...(input.changes?.length ? { changes: input.changes } : {}),
       ...(input.scale ? { scale: input.scale } : {}),
     };
@@ -6105,17 +6109,25 @@ export class Kernel {
         message: `本次给 ${member} 的工具里没有一件可执行（${assigned.join("、") || "空"}）：改工具清单，或这张单不需要成员。`,
       };
     }
-    // 实现单写工具守卫（2026-11-25 实机：实现单派给只读调查员，逼成员用 PowerShell 写文件→转圈）。
-    // 要落文件的实现单，成员必须有 write_file/edit_file；否则当场退回指引，别让成员用命令写文件空转。
-    const taskModeNow = this.taskStore.get(taskId)?.mode;
-    const needsFileWrite = /落文件|写文件|写入文件|落盘|新建.{0,8}文件|产出.{0,8}文件|创建.{0,8}文件|做出.{0,12}工程|工程骨架|实现.{0,8}功能|写.{0,6}代码/.test(brief);
-    const hasWriteTool = allowed.includes("write_file") || allowed.includes("edit_file");
-    if (taskModeNow !== "explore" && needsFileWrite && !hasWriteTool) {
-      return {
-        ok: false,
-        message: `这是要落文件的实现单，但成员「${member}」没有写工具（write_file/edit_file）。别让成员用 run_command 写文件——多行/中文穿过 shell 几乎必坏，会反复转圈。请给该成员 tools 补 write_file/edit_file，或招募 implementer 成员接实现单；只读调查员（researcher）只做勘察，不接实现单。`,
-      };
-    }
+    /**
+     * 派单契约校验（2026-11-26 复盘第一项）。
+     *
+     * 2026-11-25 的守卫只看简报窄词（落文件/写入文件/落盘），漏掉了
+     * 「报告写入本单 sandbox 卷宗，文件名为 kernel-audit.md」这种说法——
+     * 实机结果：只读成员被要求落盘，它如实回报「无写文件工具未能落盘」，
+     * 风铃打回重派，410 秒后 turn_limit → blocked，零交付物。
+     *
+     * 现在判据换成"契约是否要求文件产物"（简报+验收+产物清单合看），
+     * 纯函数在 ./dispatch-contract，判据有单测钉住。
+     */
+    const recAcceptance = this.taskStore.get(taskId)?.acceptance;
+    const contract = checkDispatchContract({
+      brief,
+      acceptance: recAcceptance,
+      tools: allowed,
+      mode: this.taskStore.get(taskId)?.mode,
+    });
+    if (!contract.ok) return { ok: false, message: contract.message };
     // M3-07：带 draftId 的派单（插件工程师），工作区即草稿区——产物只能写进草稿，
     // 不可能落进生效目录（plugin-host 扫描跳过 `_` 前缀目录，草稿永不自动生效）
     // 成员的读写工作区：插件工坊=草稿区；否则用派单时钉住的会话项目目录（可读写），老单补记后同样落在项目目录
@@ -6983,17 +6995,25 @@ export class Kernel {
     const deliverLine = recForWork?.workspace?.scratchDir
       ? `交付物写 ${mdCode("deliverables/")}，过程文件写 ${mdCode(scratchDir)}；回报后自动进审查台`
       : `交付物写 ${mdCode("deliverables/")}；回报后自动进审查台`;
+    /**
+     * 授权明细（给用户核对的依据，默认折叠在派单卡下面）。
+     *
+     * 2026-11-26 用户两次否掉旧样式：「一点格式没有，没有层次」→ 后来改成
+     * 绿色勾选框清单又「这个卡片还是不对，包括绿色也不对」。
+     * 结论：**派生出来的绿色勾不是信息**——它把四条平平无奇的授权写成了待办清单的样子。
+     * 现在用最朴素的"标签 + 值"，靠缩进分层，不靠颜色和勾选。
+     */
     const at = this.atMember(
       member,
       [
-        `**@${member} · 任务契约**`,
+        `**${member}** · 本次授权`,
         "",
-        `- [x] **可写** 工作区 ${mdCode(workdir)}（删除类命令要你点头；${mdCode(".git/")}、${mdCode(".lynn/")} 不可写）`,
-        `- [x] **可读** ${readRoots.length ? readRoots.map((p) => mdCode(p)).join("、") : "只有工作区（没有额外只读授权）"}`,
-        `- [x] **工具** ${allowed.length ? allowed.map((a) => mdCode(a)).join("、") : "（本次未分配执行工具）"} · 最多 ${turnCap} 轮`,
-        `- [x] **产物** ${deliverLine}`,
+        `- 可写：${mdCode(workdir)}（删除类命令要你点头；${mdCode(".git/")}、${mdCode(".lynn/")} 不可写）`,
+        `- 可读：${readRoots.length ? readRoots.map((p) => mdCode(p)).join("、") : "只有工作区（没有额外只读授权）"}`,
+        `- 工具：${allowed.length ? allowed.map((a) => mdCode(a)).join("、") : "（本次未分配执行工具）"} · 最多 ${turnCap} 轮`,
+        `- 产物：${deliverLine}`,
         "",
-        "> **停手规则**：缺材料或没权限时，第一轮就回报【缺上下文】，写明「需要授权：<绝对路径>」——不要换路径硬试。",
+        "> 缺材料或没权限时，第一轮就回报【缺上下文】并写明「需要授权：<绝对路径>」，不要换路径硬试。",
       ].join("\n"),
     );
     // 语音只需要一句人话："谁 + 做什么"。卡片标题留给眼睛（工单号 + 工具清单），
@@ -8138,14 +8158,29 @@ export class Kernel {
       return;
     }
     if (heartbeatIsEmpty(facts)) return;
+    /**
+     * 成员在生产就别叫醒（2026-11-26 复盘第二项）：
+     * 有人刚写过 step（5 分钟内），说明活正在往前推，巡检没有可判断的东西。
+     * 静默超过 5 分钟 → 可能卡住，才值得叫醒；成员交回则由 member_exit 的
+     * 验收叫醒直连路径负责，不靠这条心跳。
+     */
+    const PROGRESS_QUIET_MS = 5 * 60_000;
+    const nowMs = Date.now();
+    const memberProducing = [...this.memberRuns.keys()].some((taskId) => {
+      // 有命令正在跑（长构建）也算在产出，别把长任务误判成卡住
+      if (this.memberToolSince.has(taskId)) return true;
+      const stepAt = this.memberStepAt.get(taskId);
+      return typeof stepAt === "number" && nowMs - stepAt < PROGRESS_QUIET_MS;
+    });
     const decision = heartbeatWakeDecision({
-      now: Date.now(),
+      now: nowMs,
       busy: this.busy,
       sig: heartbeatSignature(facts),
       state: this.wakeGate,
       minGapMs: prefs.heartbeatWakeMinMs ?? 20_000,
       cooldownMs: 30 * 60_000,
       perHour: prefs.heartbeatWakePerHour ?? 12,
+      memberProducing,
     });
     this.wakeGate = decision.next;
     if (!decision.wake) {
@@ -8319,10 +8354,20 @@ export class Kernel {
          * 影子模式下这里永远返回 null（只记 policy_shadow），不影响既有行为。
          */
         const gateRework = typeof args.reworkTaskId === "string" ? args.reworkTaskId.trim() : "";
+        /**
+         * R3 需要「这张新单在做什么」才能判它与在办单是不是同一件事（2026-11-26）。
+         * 取简报【目标】首段（与台账目标同一口径）；取不到就退回简报开头。
+         * 没有标题时 R3 不猜着拦——宁可放行并行，也不要凭"本群有活单"一刀切。
+         */
+        const gateGoal = (String(brief ?? "").match(/【目标】\s*([\s\S]{1,200}?)(?=\n【|$)/)?.[1] ?? brief ?? "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 120);
         const gateBlocked = this.gateIntent({
           kind: gateRework ? "rework" : "dispatch",
           ...(gateRework ? { taskId: gateRework } : {}),
           member,
+          ...(gateGoal ? { title: gateGoal } : {}),
           ...(Array.isArray(args.changes) ? { changes: (args.changes as unknown[]).map(String) } : {}),
           scale: this.scaleSignalOf(args as Record<string, unknown>, brief),
         });
@@ -11498,16 +11543,24 @@ export class Kernel {
   }
 
   /**
-   * 额度故障自动转移（2026-11-25 实机：MiniMax 额度死→风铃回合全失败→5 todo 不派、in_review 不验，整盘停摆）。
-   * 主力模型额度用尽时，自动切到**另一端点**的可用模型（优先 prefs.fallbackModel），重置熔断继续工作。
-   * 防抖（2 分钟内不重复切）+ 失败端点隔离（10 分钟内不切回死端点），避免来回切/切到也死的端点。
+   * 端点故障自动转移（原「额度故障自动转移」，2026-11-25；2026-11-26 扩展到连接类故障）。
+   *
+   * 2026-11-25 实机：MiniMax 额度死 → 风铃回合全失败 → 5 todo 不派、in_review 不验，整盘停摆。
+   * 2026-11-26 实机（复盘第一窗口）：主力端点 `ECONNREFUSED` + 502，用户轮直接死，
+   * 用户只能自己打一句「继续」才恢复——那 4 分钟纯属人肉兜底。
+   *
+   * 判据不变：换到**另一端点**的可用模型，重置熔断；防抖（2 分钟）+ 失败端点隔离（10 分钟）。
+   * 区别只在触发动机（额度 / 连不上）与提示文案——连不上时说的是"端点不可用"，不是"额度用尽"，
+   * 不能让用户以为要去充值。
+   *
+   * @returns 是否真的切换了（调用方据此决定错误卡怎么说）
    */
-  private tryQuotaFallback(): void {
+  private tryQuotaFallback(reason: "quota" | "connection" = "quota"): boolean {
     try {
       const cur = this.activeModelConfig();
       const curBase = cur?.baseUrl ?? "";
       if (curBase) this.quotaFailedEndpoints.set(curBase, Date.now());
-      if (Date.now() - this.lastQuotaFallbackAt < 2 * 60_000) return;
+      if (Date.now() - this.lastQuotaFallbackAt < 2 * 60_000) return false;
       const models = this.settings.getModels();
       const prefs = this.settings.getPrefs() as { fallbackModel?: string };
       const usable = models.filter((m) => {
@@ -11517,7 +11570,7 @@ export class Kernel {
         if (failedAt && Date.now() - failedAt < 10 * 60_000) return false;
         return true;
       });
-      if (!usable.length) return;
+      if (!usable.length) return false;
       const preferred = prefs.fallbackModel ? usable.find((m) => m.model === prefs.fallbackModel) : undefined;
       const pick = preferred ?? usable[0];
       this.settings.setDefaultModel(pick.id);
@@ -11525,17 +11578,20 @@ export class Kernel {
       this.quotaStrikes = 0;
       this.quotaBlockedUntil = 0;
       this.quotaCardAt = 0;
-      this.log("quota_fallback", { from: cur?.model ?? "", to: pick.model, baseUrl: pick.baseUrl });
+      this.log("quota_fallback", { from: cur?.model ?? "", to: pick.model, baseUrl: pick.baseUrl, reason });
+      const why = reason === "quota" ? "额度用尽" : "连不上";
       this.card({
         kind: "system",
         systemTone: "budget",
-        title: "主力模型额度用尽，已自动切换备用模型",
+        title: reason === "quota" ? "主力模型额度用尽，已自动切换备用模型" : "主力端点连不上，已自动切换备用模型",
         text:
-          `${cur?.model ?? "主力模型"} 额度用尽，已自动切到「${pick.label || pick.model}」继续工作（派单/验收不再停摆）。 ` +
-          "原模型额度恢复后可在设置里切回；不想自动切换可在设置关闭。",
+          `${cur?.model ?? "主力模型"} ${why}，已自动切到「${pick.label || pick.model}」继续工作（派单/验收不再停摆）。 ` +
+          "原端点恢复后可在设置里切回；不想自动切换可在设置关闭。",
       });
+      return true;
     } catch {
       /* 切换失败不影响原熔断逻辑 */
+      return false;
     }
   }
 
@@ -11595,16 +11651,30 @@ export class Kernel {
     const quotaExhausted = code === "rate_429" && isQuotaMessage(message);
     if (quotaExhausted) this.noteQuotaExhausted(message);
     /**
+     * 连接类故障自动转移（2026-11-26 复盘第三项）。
+     *
+     * 实机 20:28：主力端点 ECONNREFUSED + 502，用户轮直接判失败，用户只能自己打一句「继续」
+     * 才恢复——那 4 分钟纯属人肉兜底。这里先试切备用端点；切成功就把「重试」变成
+     * 一条真能成的出路，并在文案里说清不用手打「继续」。
+     */
+    const connectionDown = code === "network" || code === "endpoint_5xx";
+    const switched = connectionDown ? this.tryQuotaFallback("connection") : false;
+    if (connectionDown) this.log("endpoint_failover", { code, switched, message: message.slice(0, 160) });
+    const humanMessage = switched
+      ? `${message}｜已自动切到备用端点，点「重试」即可继续（不用手打「继续」）。`
+      : message;
+    /**
      * F7（18 章 §5）：文案与动作按 code 重算，**不再直接信 classifyError 给的 action**。
      *
      * 原来的问题：429 一律给 `retry`，而额度用尽时点重试必然再撞一次 429——
      * 用户点三次、烧三次配额，最后还是得去充值。这就是「必然失败的重试」。
      * 现在 `errorCopy` 按「点了会不会成功」决定给不给按钮：额度用尽给「去设置」，限流才给「重试」。
      */
-    const copy = errorCopy(code, message, {
+    const copy = errorCopy(code, humanMessage, {
       quotaExhausted,
       cooldownMinutes: this.quotaBlockedUntil > Date.now() ? Math.round((this.quotaBlockedUntil - Date.now()) / 60_000) : undefined,
       hasBackupModel: this.hasBackupModel(),
+      failoverSwitched: switched,
     });
     this.log("turn_failed", { code, message, action: copy.action, retryable: copy.retryable });
     this.setTurn({ phase: "failed" });

@@ -18,6 +18,8 @@
  * 回放：scripts/replay-policy.mjs 用历史 agent.log 跑本模块，先看影子效果再接管。
  */
 
+import { assignmentSimilarity } from "./assignment-guard";
+
 /** 模型想做的事 */
 export type IntentKind = "dispatch" | "rework" | "accept" | "reject" | "wait" | "ask_user" | "close";
 
@@ -65,6 +67,14 @@ export const REWORK_COOLDOWN_MS = 10 * 60_000;
 
 /** 拆单阈值：超过就该拆，而不是原地加轮次 */
 export const SPLIT_THRESHOLD = { acceptance: 8, deliverables: 4, deps: 2 };
+
+/**
+ * 判「新单与在办单是不是同一件事」的标题相似度阈值。
+ *
+ * 0.72 与 assignment-guard 的派单去重同口径——那边已经在生产里用了一年多，
+ * 误报/漏报都验过。这里只是把同一把尺子接到编排闸上。
+ */
+export const SIMILAR_GOAL = 0.72;
 
 /** 可以打回的 run 阶段（成员必须已经交回） */
 const REJECTABLE_PHASES = new Set(["reported", "verifying"]);
@@ -181,17 +191,27 @@ export function decideIntent(intent: Intent, state: OrchestratorState): Verdict 
         ],
       };
     }
-    // 3b. 同一目标已有活单 → 不允许再开新单
-    if (state.liveTasks.length > 0) {
-      const primary = state.liveTasks[0];
-      return {
-        action: "transform",
-        to: { ...intent, kind: "rework", taskId: primary.taskId },
-        code: "dispatch_goal_busy",
-        reason:
-          `本群已有在办工单 ${primary.taskId}「${shortTitle(primary.title)}」。` +
-          "同一件事不该再开新单（实机 5 张单说的是同一件事）——请改成在原单上重派。",
-      };
+    // 3b. 与某张在办单**确实是同一件事** → 不允许再开新单
+    //
+    // 2026-11-26 修正（影子模式抓到误伤）：原判据是"本群只要有在办单就拦"，
+    // 实机把风铃**合理并行**的两张审计单也判成 dispatch_goal_busy——
+    // 一张查桌面端现状、一张查 mihomo 内核，八竿子打不着。
+    // 现在要求标题相似度 ≥0.72（复用 assignment-guard 的 bigram 口径）才拦，
+    // 相似度不够就放行：并行做两件不同的事是正常的，不该被"本群有活单"一刀切。
+    if (state.liveTasks.length > 0 && intent.title) {
+      const dup = state.liveTasks.find(
+        (t) => assignmentSimilarity(t.title, intent.title ?? "") >= SIMILAR_GOAL,
+      );
+      if (dup) {
+        return {
+          action: "transform",
+          to: { ...intent, kind: "rework", taskId: dup.taskId },
+          code: "dispatch_goal_busy",
+          reason:
+            `本群已有在办工单 ${dup.taskId}「${shortTitle(dup.title)}」，与这张新单是同一件事。` +
+            "同一件事不该再开新单（实机 5 张单说的是同一件事）——请改成在原单上重派。",
+        };
+      }
     }
     return { action: "allow", code: "ok" };
   }

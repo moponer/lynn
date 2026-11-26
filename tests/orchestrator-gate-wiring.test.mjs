@@ -51,7 +51,7 @@ test("影子模式：本群已有在办单时再派新单 → 照常派（不拦
   await kernel.init();
   try {
     // 先造一张在办单
-    tasks.create({ id: "t-live", title: "已有一张", teamId: "team-x", threadId: kernel.ensureThreadId(), acceptance: ["a"] });
+    tasks.create({ id: "t-live", title: "读材料写产物", teamId: "team-x", threadId: kernel.ensureThreadId(), acceptance: ["a"] });
     tasks.transition("t-live", "todo", { threadId: kernel.ensureThreadId() });
     tasks.transition("t-live", "in_progress", { member: "某人", threadId: kernel.ensureThreadId() });
 
@@ -70,7 +70,7 @@ test("enforce 模式：本群已有在办单时再派新单 → 拦下并给替�
   const { root, kernel, tasks } = setup({ orchestratorGate: "enforce" });
   await kernel.init();
   try {
-    tasks.create({ id: "t-live", title: "已有一张", teamId: "team-x", threadId: kernel.ensureThreadId(), acceptance: ["a"] });
+    tasks.create({ id: "t-live", title: "读材料写产物", teamId: "team-x", threadId: kernel.ensureThreadId(), acceptance: ["a"] });
     tasks.transition("t-live", "todo", { threadId: kernel.ensureThreadId() });
     tasks.transition("t-live", "in_progress", { member: "某人", threadId: kernel.ensureThreadId() });
 
@@ -100,11 +100,31 @@ test("enforce 模式：重派不带 changes → 拦下", async () => {
   }
 });
 
+
+/**
+ * 2026-11-26 修正（影子模式抓到的误伤）：enforce 下"本群有活单"不再一刀切，
+ * 只有新单与在办单**确实是同一件事**才拦。实机那次把两张不同审计单判成重复。
+ */
+test("enforce 模式：不同目标的并行派单 → 放行（不再是有活单就拦）", async () => {
+  const { root, kernel, tasks } = setup({ orchestratorGate: "enforce" });
+  await kernel.init();
+  try {
+    tasks.create({ id: "t-live2", title: "桌面端现状审计", teamId: "team-x", threadId: kernel.ensureThreadId(), acceptance: ["a"] });
+    tasks.transition("t-live2", "todo", { threadId: kernel.ensureThreadId() });
+    tasks.transition("t-live2", "in_progress", { member: "某人", threadId: kernel.ensureThreadId() });
+
+    const out = String(kernel.runTool("assign_task", { teamId: "team-x", member: "另一人", brief: BRIEF, deadline: "10 分钟" }));
+    assert.doesNotMatch(out, /编排闸/, "两件不同的事不该被闸拦：" + out.slice(0, 200));
+  } finally {
+    await kernel.dispose();
+  }
+});
+
 test("off 模式：完全不记录 policy_*", async () => {
   const { root, kernel, tasks } = setup({ orchestratorGate: "off" });
   await kernel.init();
   try {
-    tasks.create({ id: "t-live", title: "已有一张", teamId: "team-x", threadId: kernel.ensureThreadId(), acceptance: ["a"] });
+    tasks.create({ id: "t-live", title: "读材料写产物", teamId: "team-x", threadId: kernel.ensureThreadId(), acceptance: ["a"] });
     tasks.transition("t-live", "todo", { threadId: kernel.ensureThreadId() });
     tasks.transition("t-live", "in_progress", { member: "某人", threadId: kernel.ensureThreadId() });
     kernel.runTool("assign_task", { teamId: "team-x", member: "另一人", brief: BRIEF, deadline: "10 分钟" });

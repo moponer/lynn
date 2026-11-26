@@ -91,3 +91,22 @@ test("没有上一条错误时不合并（第一次必须落卡）", () => {
   assert.equal(shouldMergeError(null, { code: "timeout", action: "retry" }, Date.now()), false);
   assert.equal(shouldMergeError(undefined, { code: "timeout", action: "retry" }, Date.now()), false);
 });
+// ---------- 连接类故障自动转移的文案（2026-11-26 复盘第三项） ----------
+
+test("已自动切端点后，文案不再劝「去设置里切换」（自相矛盾的建议要删掉）", () => {
+  const switched = errorCopy("endpoint_5xx", "端点 502。", {
+    hasBackupModel: true,
+    failoverSwitched: true,
+  });
+  assert.ok(!switched.detail.includes("可在设置里切换"), "已经切过了就别再劝切换");
+  assert.match(switched.detail, /端点 502/);
+
+  const notSwitched = errorCopy("endpoint_5xx", "端点 502。", { hasBackupModel: true });
+  assert.match(notSwitched.detail, /可在设置里切换/, "没切成功时才该给这条建议");
+});
+
+test("连不上时切过端点：不额外劝「先确认网络」", () => {
+  const copy = errorCopy("network", "连不上。已自动切到备用端点。", { failoverSwitched: true });
+  assert.ok(!copy.detail.includes("先确认网络与端点地址"));
+  assert.equal(copy.action, "retry", "切过端点后「重试」是真能成的动作");
+});

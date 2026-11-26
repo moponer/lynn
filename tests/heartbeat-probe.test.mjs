@@ -71,3 +71,34 @@ test("唤醒闸：每小时配额打满后不再唤醒，窗口滚动后恢复",
   assert.equal(rolled.wake, true, "过了整点窗口重新计数");
   assert.equal(rolled.next.windowCount, 1);
 });
+
+// ---------- 事件驱动唤醒（2026-11-26 复盘第二项） ----------
+
+test("唤醒闸：成员在产出 → 零唤醒（实机 3 分钟叫醒 3 次烧 24 万 token 的根因）", () => {
+  const d = heartbeatWakeDecision({
+    now: 100_000,
+    busy: false,
+    sig: "a",
+    state: state(),
+    minGapMs: 20_000,
+    cooldownMs: 30 * 60_000,
+    perHour: 12,
+    memberProducing: true,
+  });
+  assert.equal(d.wake, false);
+  assert.equal(d.reason, "member_producing");
+});
+
+test("唤醒闸：成员静默下来 → 正常按事实叫醒（可能卡住了，要去看）", () => {
+  const d = heartbeatWakeDecision({
+    now: 100_000,
+    busy: false,
+    sig: "a",
+    state: state(),
+    minGapMs: 20_000,
+    cooldownMs: 30 * 60_000,
+    perHour: 12,
+    memberProducing: false,
+  });
+  assert.equal(d.wake, true);
+});

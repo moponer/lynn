@@ -43,7 +43,13 @@ export const ERROR_MERGE_WINDOW_MS = 5 * 60_000;
 export function errorCopy(
   code: string,
   message: string,
-  context: { cooldownMinutes?: number; hasBackupModel?: boolean; quotaExhausted?: boolean } = {},
+  context: {
+    cooldownMinutes?: number;
+    hasBackupModel?: boolean;
+    quotaExhausted?: boolean;
+    /** 已自动切到备用端点（2026-11-26）：文案不再劝"去设置里切换" */
+    failoverSwitched?: boolean;
+  } = {},
 ): ErrorCopy {
   switch (code) {
     case "rate_429": {
@@ -87,7 +93,9 @@ export function errorCopy(
     case "network":
       return {
         title: "连不上模型端点",
-        detail: `${message}先确认网络与端点地址；断网时本地功能仍可用，但派单与对话需要端点。`,
+        detail: `${message}${
+          context.failoverSwitched ? "" : "先确认网络与端点地址；断网时本地功能仍可用，但派单与对话需要端点。"
+        }`,
         action: "retry",
         actionLabel: "重试",
         retryable: true,
@@ -104,7 +112,14 @@ export function errorCopy(
     case "endpoint_5xx":
       return {
         title: "端点返回服务端错误",
-        detail: `${message}${context.hasBackupModel ? "已配置备用模型，可在设置里切换。" : "没有配置备用模型——要么等端点恢复，要么去设置里加一个。"}`,
+        // 已经自动切过端点时，不再劝"去设置里切换"——那是自相矛盾的建议
+        detail: `${message}${
+          context.failoverSwitched
+            ? ""
+            : context.hasBackupModel
+              ? "已配置备用模型，可在设置里切换。"
+              : "没有配置备用模型——要么等端点恢复，要么去设置里加一个。"
+        }`,
         action: "retry",
         actionLabel: "重试",
         retryable: true,

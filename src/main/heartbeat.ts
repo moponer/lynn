@@ -212,9 +212,23 @@ export function heartbeatWakeDecision(input: {
   minGapMs: number;
   cooldownMs: number;
   perHour: number;
+  /**
+   * 有成员正在产出（最近一步 < progressQuietMs，2026-11-26 复盘第二项）。
+   *
+   * 实机 20:34–20:36：一名成员在正常往外写文件，巡检却在 3 分钟里叫醒 3 次，
+   * 每次 4 轮模型调用、每次生成一条「做到哪一步」的长消息——9 分钟烧掉 24 万 token，
+   * 而它看到的事实一直是「还在跑」。**成员在产出时没有需要判断的事**，
+   * 叫醒她只会让她复述一遍进度。
+   *
+   * member_exit / 验收叫醒有自己的直连路径（成员一交回报就起一个内部轮），
+   * 不依赖这条兜底心跳，所以这里可以放心按"成员在生产就不叫"来。
+   */
+  memberProducing?: boolean;
 }): { wake: boolean; reason: string; next: WakeGateState } {
   const { now, busy, sig, state, minGapMs, cooldownMs, perHour } = input;
   if (busy) return { wake: false, reason: "busy", next: { ...state } };
+  // 成员在产出 → 零唤醒：等她静默下来（或交回）才有需要判断的事
+  if (input.memberProducing) return { wake: false, reason: "member_producing", next: { ...state } };
   if (now - state.lastWakeAt < Math.max(0, minGapMs)) {
     return { wake: false, reason: "merge_window", next: { ...state } };
   }

@@ -104,12 +104,32 @@ test("R2 兼容历史写法：dispatch 带 taskId 视为重派", () => {
 
 // ---------- R3 Goal 唯一 + 拆单 ----------
 
-test("R3 新单：已有活单 → transform 成原单重派（不再开新单）", () => {
-  const v = decideIntent({ kind: "dispatch", member: "另一个人" }, state({ liveTasks: [live()] }));
+test("R3 新单：同一件事（标题相近）→ transform 成原单重派（不再开新单）", () => {
+  const v = decideIntent(
+    { kind: "dispatch", member: "另一个人", title: "桌面端自包含启动（重做版）" },
+    state({ liveTasks: [live()] }),
+  );
   assert.equal(v.action, "transform");
   assert.equal(v.code, "dispatch_goal_busy");
   assert.equal(v.to.kind, "rework");
   assert.equal(v.to.taskId, "t-1");
+});
+
+/**
+ * 2026-11-26 修正（影子模式抓到的误伤）：原来"本群有活单就拦"会把风铃
+ * 合理并行派的单也判成重复。实机那次：一张查桌面端现状、一张查 mihomo 内核。
+ */
+test("R3 新单：不同的事 → 放行并行（影子模式抓到的误伤，已修）", () => {
+  const v = decideIntent(
+    { kind: "dispatch", member: "内核审计员", title: "mihomo 内核能力与节点接口审计" },
+    state({ liveTasks: [live()] }),
+  );
+  assert.equal(v.action, "allow", "两件不同的事应该能并行派");
+});
+
+test("R3 新单：没给标题 → 无法判相似度，放行（不猜着拦）", () => {
+  const v = decideIntent({ kind: "dispatch", member: "另一个人" }, state({ liveTasks: [live()] }));
+  assert.equal(v.action, "allow");
 });
 
 test("R3 拆单阈值：验收点/产物/依赖任一超标 → 拒绝并要求拆", () => {
