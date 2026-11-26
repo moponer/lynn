@@ -173,8 +173,7 @@ test("端到端：dispatch 预派发结果进成员简报，契约卡/工单 goa
   } finally { await kernel.dispose(); }
 });
 
-test("端到端：打回自动回炉（原单原成员，只重做 notDone，不新建工单）", async () => {
-  const { root, kernel, tasks } = setup();
+test("端到端：打回自动回炉（原单原成员，只重做 notDone，不新建工单）", async () => {  const { root, kernel, tasks } = setup();
   try {
     await kernel.init();
     const proj = tmp(); kernel.handle("project.setRoot", { root: proj });
@@ -200,5 +199,36 @@ test("端到端：打回自动回炉（原单原成员，只重做 notDone，不
     assert.equal(tasks.get(tid)?.run?.attempt, 2, "自动回炉应把 attempt +1");
     assert.deepEqual(tasks.get(tid)?.reworkFocus?.items, ["补 2024 年数据"]);
     assert.equal(tasks.list().length, beforeCount, "自动回炉不得新建工单");
+  } finally { await kernel.dispose(); }
+});
+
+test("端到端：上下文继承快照进成员首条 user（medium 任务）", async () => {
+  const { root, kernel, tasks } = setup();
+  try {
+    await kernel.init();
+    const proj = tmp(); kernel.handle("project.setRoot", { root: proj });
+    // 造一份"本群近期 Pi 会话"：只保留一条用户确认，验证它进了快照
+    const th = kernel.ensureThreadId();
+    const piDir = kernel.threads.piDir(th);
+    fs.mkdirSync(piDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(piDir, "probe-session.jsonl"),
+      [
+        JSON.stringify({ type: "session", id: "s1", cwd: proj }),
+        JSON.stringify({ type: "message", message: { role: "user", content: "我们确认过：只改前端，不动代理内核" } }),
+        JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "收到，保留代理内核。" }] } }),
+      ].join("\n"),
+      "utf-8",
+    );
+    let seen = "";
+    kernel.memberChatFn = async (input) => {
+      seen = (input.messages ?? []).map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? ""))).join("\n");
+      return { content: "", toolCalls: [tc("1", "submit_report", { text: "【完成】看到了", evidence: [] })], promptTokens: 1, completionTokens: 1 };
+    };
+    const tid = dispatch(kernel, "WO-CTX", { scale: "medium" });
+    await until(() => tasks.get(tid)?.status === "in_review", 10000, "待审");
+    assert.match(seen, /<context-snapshot>/, "成员首条 user 应带上下文快照");
+    assert.match(seen, /只改前端，不动代理内核/, "快照要保留已确认的上下文");
+    assert.match(seen, /<context-seal>/, "快照要带封印");
   } finally { await kernel.dispose(); }
 });

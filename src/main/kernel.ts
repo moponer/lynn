@@ -62,6 +62,7 @@ import { magicWordsNotice } from "../shared/magic-words";
 import { consultAdvisor, filterNotes, severityLabel, type AdvisorChatFn, type AdvisorSeverity } from "./advisor";
 import { destructiveFamily } from "./toolkit";
 import { runPreDispatch } from "./pre-dispatch";
+import { buildContextSnapshot, readThreadSessionEntries, DEFAULT_CONTEXT_MAX_TOKENS } from "./context-snapshot";
 import { LogGate } from "./log-policy";
 import { detectTrailingRepetition, stripTrailingRepetition } from "./repetition";
 import { estimateTaskScale, requiresEvidence, scaleLimits, type EvidencePolicy, type TaskScale } from "./task-scale";
@@ -5751,6 +5752,33 @@ export class Kernel {
   }
 
   /**
+   * 上下文继承（P2，2026-11-26）：本群近期会话 → 带封印快照，拼进成员首条 user。
+   * 小任务不注入（省 token）；失败/无会话一律返回空，绝不阻塞派单。
+   * 设置：memberContextInheritance=false 关闭；memberContextMaxTokens 调预算（默认 8k）。
+   */
+  private inheritedContextBrief(taskId: string, rec: TaskRecord | null | undefined): string {
+    try {
+      const pref = this.settings.getPrefs() as {
+        memberContextInheritance?: boolean;
+        memberContextMaxTokens?: number;
+      };
+      if (pref.memberContextInheritance === false) return "";
+      if (rec?.scale === "small") return "";
+      const threadId = rec?.threadId || this.currentThreadId;
+      if (!threadId) return "";
+      const entries = readThreadSessionEntries(this.threads.piDir(threadId));
+      if (!entries.length) return "";
+      const maxTokens = Math.max(1_000, Math.min(20_000, pref.memberContextMaxTokens ?? DEFAULT_CONTEXT_MAX_TOKENS));
+      const text = buildContextSnapshot(entries, { maxTokens });
+      if (!text) return "";
+      this.log("context_snapshot", { taskId, threadId, chars: text.length, maxTokens });
+      return `<context-snapshot>\n${text}\n</context-snapshot>`;
+    } catch {
+      return "";
+    }
+  }
+
+  /**
    * 这个岗位过去踩过的坑（L2），按「同域 + 简报关键词」挑。
    *
    * 失败一律吞掉返回空：老档案没有 memberId、池子里没这个人、或文件坏了，
@@ -6044,9 +6072,10 @@ export class Kernel {
         text: `${member} 这个岗位还没有专属模板，本次按通用纪律执行（不影响干活）。`,
       });
     }
+    const inherited = this.inheritedContextBrief(taskId, recNow);
     const memberInput: MemberRunInput = {
       profile,
-      brief,
+      brief: inherited ? `${brief}\n\n${inherited}` : brief,
       deadline,
       tools: allowed,
       // G2 夹层后的轮次（07 章「限额合规」）：超出 8–40 的值在这里被夹住，而不是让成员带着离谱的轮次开跑
