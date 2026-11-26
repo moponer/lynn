@@ -63,6 +63,15 @@ import { consultAdvisor, filterNotes, severityLabel, type AdvisorChatFn, type Ad
 import { destructiveFamily } from "./toolkit";
 import { runPreDispatch } from "./pre-dispatch";
 import { buildContextSnapshot, readThreadSessionEntries, DEFAULT_CONTEXT_MAX_TOKENS } from "./context-snapshot";
+import {
+  appendOrchestrationLessons,
+  deriveOrchestrationLessons,
+  lessonsForBrief,
+  readOrchestrationLessons,
+  MAX_ORCHESTRATION_LESSONS,
+  type LessonFacts,
+  type OrchestrationLessonKind,
+} from "./orchestration-lessons";
 import { LogGate } from "./log-policy";
 import { detectTrailingRepetition, stripTrailingRepetition } from "./repetition";
 import { estimateTaskScale, requiresEvidence, scaleLimits, type EvidencePolicy, type TaskScale } from "./task-scale";
@@ -5779,6 +5788,58 @@ export class Kernel {
   }
 
   /**
+   * L2 编排复盘（P3，2026-11-26）：收尾时由代码汇总事实、规则产候选、落项目 JSONL。
+   * 失败一律吞掉——复盘不能反过来影响收尾。
+   */
+  private lessonProjectId(taskId?: string): string | undefined {
+    const rec = taskId ? this.taskStore.get(taskId) : null;
+    const threadId = rec?.threadId || this.currentThreadId;
+    const fromThread = threadId ? this.threads.get(threadId)?.projectId : undefined;
+    return fromThread || this.currentProject()?.id;
+  }
+
+  private captureOrchestrationLessons(taskId: string, kind: OrchestrationLessonKind): void {
+    try {
+      const rec = this.taskStore.get(taskId);
+      if (!rec) return;
+      const total = rec.evidence?.length ?? 0;
+      const verified = (rec.evidence ?? []).filter((e) => e.verified).length;
+      const facts: LessonFacts = {
+        taskId,
+        kind,
+        status: rec.status,
+        rejectRounds: rec.rejectRounds ?? 0,
+        ...(rec.blockedReason ? { blockedReason: rec.blockedReason } : {}),
+        ...(rec.run?.reportState ? { reportState: rec.run.reportState } : {}),
+        reworkItems: rec.reworkFocus?.items ?? [],
+        evidence: { verified, total },
+        ...(rec.member ? { member: rec.member } : {}),
+        ...(rec.scale ? { scale: rec.scale } : {}),
+      };
+      const candidates = deriveOrchestrationLessons(facts);
+      if (!candidates.length) return;
+      const projectId = this.lessonProjectId(taskId);
+      const added = appendOrchestrationLessons(this.dataRoot, projectId, candidates);
+      if (added) this.log("orchestration_lessons", { taskId, kind, added, projectId: projectId ?? "" });
+    } catch {
+      /* 复盘失败不影响收尾 */
+    }
+  }
+
+  private lessonsBriefForDispatch(taskId: string): string {
+    try {
+      const lessons = readOrchestrationLessons(
+        this.dataRoot,
+        this.lessonProjectId(taskId),
+        MAX_ORCHESTRATION_LESSONS,
+      );
+      return lessonsForBrief(lessons);
+    } catch {
+      return "";
+    }
+  }
+
+  /**
    * 这个岗位过去踩过的坑（L2），按「同域 + 简报关键词」挑。
    *
    * 失败一律吞掉返回空：老档案没有 memberId、池子里没这个人、或文件坏了，
@@ -6073,9 +6134,12 @@ export class Kernel {
       });
     }
     const inherited = this.inheritedContextBrief(taskId, recNow);
+    // L2 编排复盘（P3）：同项目最近 3 条教训只进成员首条 user，不进 system
+    const lessonsBlock = this.lessonsBriefForDispatch(taskId);
+    const enrichedBrief = [brief, inherited, lessonsBlock].filter(Boolean).join("\n\n");
     const memberInput: MemberRunInput = {
       profile,
-      brief: inherited ? `${brief}\n\n${inherited}` : brief,
+      brief: enrichedBrief,
       deadline,
       tools: allowed,
       // G2 夹层后的轮次（07 章「限额合规」）：超出 8–40 的值在这里被夹住，而不是让成员带着离谱的轮次开跑
@@ -6641,6 +6705,7 @@ export class Kernel {
             "到硬截止停下；已保留最后结论与已写文件，判断补做/重派（别从零勘察）",
             runThreadId,
           );
+          this.captureOrchestrationLessons(taskId, "blocked");
           return;
         }
         /**
@@ -6704,6 +6769,7 @@ export class Kernel {
         } catch {
           /* 状态已经不在可迁移范围内就不强改 */
         }
+        this.captureOrchestrationLessons(taskId, "blocked");
         this.escalateBlockedToLynn(
           taskId,
           isCrash
@@ -8618,9 +8684,11 @@ export class Kernel {
           `${Math.round(scaleBudget.budgetTokens / 1000)}K 预算；按交付结果验收。` +
           stageNote +
           focusNote;
+        // L2 编排复盘（P3）：新任务/重派时把同项目最近 3 条经验一并交给风铃
+        const lessonsNote = this.lessonsBriefForDispatch(taskId);
         if (this.settings.getPrefs().autoStart) {
           // 自动开始跳过契约卡；授权状态并进「派单」工具卡统一出，别再刷第二张系统卡。
-          return `已按任务契约开工（设置里开启了自动开始）。${this.startAssignment(ctx)}\n任务 ID：${taskId}（系统生成；后续查进度/催办都用它，不要自己编）。${turnHint}${reworkNote}${scaleNote}${evidenceHint}`;
+          return `已按任务契约开工（设置里开启了自动开始）。${this.startAssignment(ctx)}\n任务 ID：${taskId}（系统生成；后续查进度/催办都用它，不要自己编）。${turnHint}${reworkNote}${scaleNote}${evidenceHint}${lessonsNote ? `\n\n${lessonsNote}` : ""}`;
         }
         const decisionId = `plan-${taskId}-${Date.now().toString(36)}`;
         this.pendingPlans.set(decisionId, { ...ctx, decisionId });
@@ -8669,7 +8737,7 @@ export class Kernel {
           meta: `${member} · 截止 ${deadline}`,
           body: `${brief}\n\n验收：${plan.acceptance.join("；")}\n${wsLabel}：${wsFinal}${permNote}${scaleNote}`,
         });
-        return `任务契约已呈给用户，等你确认后才开工。不要重复派单，也不要自己模拟成员执行。任务 ID：${taskId}（系统生成；后续查进度/催办都用它，不要自己编）。${turnHint}${reworkNote}${scaleNote}${evidenceHint}`;
+        return `任务契约已呈给用户，等你确认后才开工。不要重复派单，也不要自己模拟成员执行。任务 ID：${taskId}（系统生成；后续查进度/催办都用它，不要自己编）。${turnHint}${reworkNote}${scaleNote}${evidenceHint}${lessonsNote ? `\n\n${lessonsNote}` : ""}`;
       }
       case "check_progress": {
         const taskId = String(args.taskId);
@@ -9177,6 +9245,7 @@ export class Kernel {
               reworkAuto,
             );
           }
+          this.captureOrchestrationLessons(tidForStage, "rework");
         } else {
           const stageRec = this.taskStore.get(tidForStage);
           const verifyTail = this.advanceStage(tidForStage, "verify", [
@@ -9203,6 +9272,7 @@ export class Kernel {
             });
             this.taskCase.appendSummary(String(args.taskId), "风铃代验通过 → 已归档");
             archived = true;
+            this.captureOrchestrationLessons(String(args.taskId), "accept");
             this.noteLedgerDecision({
               question: `验收 ${String(args.taskId)}`,
               decision: "验收通过并归档",

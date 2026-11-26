@@ -202,8 +202,7 @@ test("端到端：打回自动回炉（原单原成员，只重做 notDone，不
   } finally { await kernel.dispose(); }
 });
 
-test("端到端：上下文继承快照进成员首条 user（medium 任务）", async () => {
-  const { root, kernel, tasks } = setup();
+test("端到端：上下文继承快照进成员首条 user（medium 任务）", async () => {  const { root, kernel, tasks } = setup();
   try {
     await kernel.init();
     const proj = tmp(); kernel.handle("project.setRoot", { root: proj });
@@ -230,5 +229,62 @@ test("端到端：上下文继承快照进成员首条 user（medium 任务）",
     assert.match(seen, /<context-snapshot>/, "成员首条 user 应带上下文快照");
     assert.match(seen, /只改前端，不动代理内核/, "快照要保留已确认的上下文");
     assert.match(seen, /<context-seal>/, "快照要带封印");
+  } finally { await kernel.dispose(); }
+});
+
+test("端到端：打回后写入 L2 编排教训（项目卷）", async () => {
+  const { root, kernel, tasks } = setup();
+  try {
+    await kernel.init();
+    const proj = tmp(); kernel.handle("project.setRoot", { root: proj });
+    kernel.memberChatFn = scriptedChat([
+      { toolCalls: [tc("1", "write_file", { path: "out.md", content: "# 产物\n" })] },
+      { toolCalls: [tc("2", "submit_report", {
+        text: "【完成有保留】还差来源",
+        deliverables: ["out.md"],
+        notDone: ["证据：缺少日期列来源"],
+      })] },
+      { toolCalls: [tc("3", "submit_report", { text: "【完成】补了", deliverables: ["out.md"] })] },
+    ]);
+    const tid = dispatch(kernel, "WO-LESSON");
+    await until(() => tasks.get(tid)?.status === "in_review", 10000, "待审");
+    const pid = kernel.handle("session.snapshot").workspace.projectId;
+    assert.ok(pid, "项目卷要有 id 才能落教训");
+
+    kernel.runTool("accept_or_reject", {
+      teamId: "t1", taskId: tid, member: "林工", verdict: "reject",
+      what: "证据不足", expect: "补来源", deadline: "10 分钟",
+    });
+    const file = path.join(root, "projects", pid, "orchestration-lessons.jsonl");
+    assert.ok(fs.existsSync(file), "打回后应写项目编排教训");
+    assert.match(fs.readFileSync(file, "utf-8"), /证据/, "证据类打回应产出对应教训");
+  } finally { await kernel.dispose(); }
+});
+
+test("端到端：派单注入同项目最近编排经验（≤3 条）", async () => {
+  const { root, kernel, tasks } = setup();
+  try {
+    await kernel.init();
+    const proj = tmp(); kernel.handle("project.setRoot", { root: proj });
+    const pid = kernel.handle("session.snapshot").workspace.projectId;
+    assert.ok(pid);
+    const dir = path.join(root, "projects", pid);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "orchestration-lessons.jsonl"),
+      [
+        { id: "l1", taskId: "t-old", kind: "rework", when: "打回", lesson: "证据先写进完成标准：每条配文件+行号", evidence: "t-old", at: new Date().toISOString() },
+      ].map((x) => JSON.stringify(x)).join("\n") + "\n",
+      "utf-8",
+    );
+    let seen = "";
+    kernel.memberChatFn = async (input) => {
+      seen = (input.messages ?? []).map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? ""))).join("\n");
+      return { content: "", toolCalls: [tc("1", "submit_report", { text: "【完成】看到了", evidence: [] })], promptTokens: 1, completionTokens: 1 };
+    };
+    const tid = dispatch(kernel, "WO-LESSON-INJ");
+    await until(() => tasks.get(tid)?.status === "in_review", 10000, "待审");
+    assert.match(seen, /同项目编排经验/, "派单简报应带编排经验块");
+    assert.match(seen, /证据先写进完成标准/, "教训正文要进简报");
   } finally { await kernel.dispose(); }
 });
