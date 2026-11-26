@@ -6979,43 +6979,14 @@ export class Kernel {
     if (!this.isAcceptor(teamId, member)) {
       this.setTaskRun(taskId, { type: "dispatch" });
     }
-    // 自动开工不再单独发系统卡：工作区、工具、只读授权全部并进这一张派单卡（实机刷两张是冗余）。
-    const readRoots = this.effectiveReadRoots(taskId, teamId);
-    // 群里"谁对谁做了什么"必须看得见：派单一律点名 @成员（工具层强制，模型忘了也补上）
+    // 自动开工不再单独发系统卡：这一张派单卡就是全部可见动静。
     /**
-     * 开工卡必须一次把「授权与要求」写全（2026-11-16 实机「启动阶段没交代权限，后面返工」）：
-     * 写哪里、只能读哪里、用哪些工具、多少轮、产物放哪、什么情况必须停手回报——
-     * 这些话既给成员看（契约），也给用户看（他一眼知道这次授权了什么）。
+     * 2026-11-26 用户第三次否定契约卡后定调：**对话流统一是"人说话"**。
+     * 授权明细（工作区/只读根/工具/轮次/产物落点）不再拼进对话，
+     * 它们本来就在 task.json 与工单详情里，需要核对时去那里看。
+     * 群里只留一句人话 + @当事人（mentions 与展示无关，仍照做）。
      */
-    const turnCap = Math.max(1, Math.min(maxTurns ?? profile.limits?.maxTurns ?? 12, 40));
-    // 派单正文是一份「任务契约」：给用户看的，不是给成员的提示词（成员的简报另走 brief）。
-    // 2026-11-23 用户：「一点格式没有，没有层次」——改成 Markdown：标题 + 绿色勾清单 + 停手规则引用块。
-    // 注意：@成员 写进标题里（atMember 见到已含 @ 就不再前缀，避免出现两次）。
-    const mdCode = (s: string) => "`" + s + "`";
-    const deliverLine = recForWork?.workspace?.scratchDir
-      ? `交付物写 ${mdCode("deliverables/")}，过程文件写 ${mdCode(scratchDir)}；回报后自动进审查台`
-      : `交付物写 ${mdCode("deliverables/")}；回报后自动进审查台`;
-    /**
-     * 授权明细（给用户核对的依据，默认折叠在派单卡下面）。
-     *
-     * 2026-11-26 用户两次否掉旧样式：「一点格式没有，没有层次」→ 后来改成
-     * 绿色勾选框清单又「这个卡片还是不对，包括绿色也不对」。
-     * 结论：**派生出来的绿色勾不是信息**——它把四条平平无奇的授权写成了待办清单的样子。
-     * 现在用最朴素的"标签 + 值"，靠缩进分层，不靠颜色和勾选。
-     */
-    const at = this.atMember(
-      member,
-      [
-        `**${member}** · 本次授权`,
-        "",
-        `- 可写：${mdCode(workdir)}（删除类命令要你点头；${mdCode(".git/")}、${mdCode(".lynn/")} 不可写）`,
-        `- 可读：${readRoots.length ? readRoots.map((p) => mdCode(p)).join("、") : "只有工作区（没有额外只读授权）"}`,
-        `- 工具：${allowed.length ? allowed.map((a) => mdCode(a)).join("、") : "（本次未分配执行工具）"} · 最多 ${turnCap} 轮`,
-        `- 产物：${deliverLine}`,
-        "",
-        "> 缺材料或没权限时，第一轮就回报【缺上下文】并写明「需要授权：<绝对路径>」，不要换路径硬试。",
-      ].join("\n"),
-    );
+    const at = this.atMember(member, "");
     // 语音只需要一句人话："谁 + 做什么"。卡片标题留给眼睛（工单号 + 工具清单），
     // 按字段推导只会念成「阿计 开工 · task-mf3k9x2a-1」——那是噪音，不是进度。
     const what = String(recForWork?.title ?? "").trim();
@@ -7028,12 +6999,8 @@ export class Kernel {
       badge: "派单",
       title: `${member} 开工 · ${taskId}`,
       meta: `工具：${allowed.join("、") || "无"}`,
-      /**
-       * 源头重构（2026-11-26）：正文即人话（与 speak 同口径），不再由前端清洗。
-       * 四段契约/授权清单进 detail，默认折叠；需要时"查看依据"展开。
-       */
+      // 对话流只有一个声音：人话。授权明细不在这里（见上）。
       body: dispatchSpeak,
-      detail: at.body,
       speak: dispatchSpeak,
       author: { kind: "lynn", name: "风铃" },
       mentions: at.mentions,
