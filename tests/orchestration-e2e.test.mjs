@@ -47,11 +47,12 @@ function setup() {
   kernel.handle("config.prefs", { autoStart: false, heartbeat: false, supervisor: false });
   return { root, kernel, tasks: new TaskStore(root) };
 }
-function dispatch(kernel, label) {
+function dispatch(kernel, label, extra = {}) {
   const out = String(kernel.runTool("assign_task", {
     teamId: "t1", taskId: label, member: "林工",
     brief: "【目标】读材料写产物\n【完成标准】产出 out.md\n【材料与位置】工作区\n【限制】只动工作区",
     deadline: "30 分钟", acceptance: ["完成"],
+    ...extra,
   }));
   const m = out.match(/任务 ID：([A-Za-z0-9_-]+)/);
   assert.ok(m, out.slice(0, 160));
@@ -143,5 +144,31 @@ test("端到端：submit_report v2 的 notDone 进 check_progress，并在打回
     const rej = String(kernel.runTool("accept_or_reject", { teamId: "t1", taskId: tid, member: "林工", verdict: "reject", what: "表 B 未完成", expect: "补日期列", deadline: "10 分钟" }));
     assert.deepEqual(tasks.get(tid).reworkFocus?.items, ["表 B 缺日期列"], "未填 failedChecks 时用 notDone 自动生成");
     assert.match(rej, /来自成员 notDone/, rej);
+  } finally { await kernel.dispose(); }
+});
+
+test("端到端：dispatch 预派发结果进成员简报，契约卡/工单 goal 保持四段", async () => {
+  const { root, kernel, tasks } = setup();
+  try {
+    await kernel.init();
+    const proj = tmp(); fs.writeFileSync(path.join(proj, "src.txt"), "材料：型号 X-42\n", "utf-8");
+    kernel.handle("project.setRoot", { root: proj });
+    let seenBrief = "";
+    kernel.memberChatFn = async (input) => {
+      seenBrief = (input.messages ?? [])
+        .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? "")))
+        .join("\n");
+      return {
+        content: "", toolCalls: [tc("1", "submit_report", { text: "【完成】看到了", evidence: [] })],
+        promptTokens: 1, completionTokens: 1,
+      };
+    };
+    const tid = dispatch(kernel, "WO-PRE", {
+      dispatch: [{ tool: "read_file", args: { path: "src.txt" } }],
+    });
+    await until(() => tasks.get(tid)?.status === "in_review", 10000, "待审");
+    assert.match(seenBrief, /<pre-dispatch>/, "成员简报应带预派发块");
+    assert.match(seenBrief, /型号 X-42/, "预派发要真读到材料");
+    assert.ok(!String(tasks.get(tid)?.brief ?? "").includes("<pre-dispatch>"), "工单 goal 不带预派发块");
   } finally { await kernel.dispose(); }
 });

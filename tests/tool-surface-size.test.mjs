@@ -37,10 +37,13 @@ import { estimateTokens } from "../dist/main/prompt-compiler.js";
  * （≈131 tokens）。它们换掉的是"逐单 check_progress"——长任务实测可查数十次、每次一整轮模型，
  * 固定成本远高于这 131 tokens。这是 P0 唯一一次工具面前缀变化，按设计显式确认；
  * 基线 9161，上限相应 8900→9200（留 39 字符余量，别再悄悄加）。
+ *
+ * 2026-11-26 P2（预派发）：assign_task 增加可选 dispatch（只读探路），+191 字符（≈61 tokens）；
+ * 换掉成员每单找材料的 1–2 轮。基线 9352，上限 9200→9450。
  */
-const MAX_ALL_CHARS = 9200;
+const MAX_ALL_CHARS = 9450;
 /** 2026-11-17 实测：13 件 4,440 字符 ≈ 1,357 tokens（巡检带着 assign_task，所以也吃到了 network 参数那 217 字符） */
-const MAX_PATROL_CHARS = 4600;
+const MAX_PATROL_CHARS = 4850;
 
 /** 巡检绝不带的组织类工具：这些只在用户主动发起时才需要，巡检回合不干这些事 */
 const ORG_TOOLS = [

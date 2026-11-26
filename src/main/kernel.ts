@@ -61,6 +61,7 @@ import { groupOf } from "../shared/task-groups";
 import { magicWordsNotice } from "../shared/magic-words";
 import { consultAdvisor, filterNotes, severityLabel, type AdvisorChatFn, type AdvisorSeverity } from "./advisor";
 import { destructiveFamily } from "./toolkit";
+import { runPreDispatch } from "./pre-dispatch";
 import { LogGate } from "./log-policy";
 import { detectTrailingRepetition, stripTrailingRepetition } from "./repetition";
 import { estimateTaskScale, requiresEvidence, scaleLimits, type EvidencePolicy, type TaskScale } from "./task-scale";
@@ -527,6 +528,20 @@ const TOOL_JSON: ToolSchema[] = [
           },
           deadline: { type: "string", description: "具体时间（如「2026-11-10 18:00」「2小时后」），不写「尽快」" },
           tools: { type: "array", items: { type: "string" }, description: "本次工具集，必须 ⊆ 岗位白名单" },
+          dispatch: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                tool: { type: "string", enum: ["list_dir", "read_file", "probe_path"] },
+                args: { type: "object" },
+              },
+              required: ["tool", "args"],
+            },
+            description:
+              "可选：派单前只读探路（最多 4 条），结果作 <pre-dispatch> 塞进成员简报，省掉它找材料的 1-2 轮。" +
+              "只允许 list_dir / read_file / probe_path；路径仍受工作区/只读根约束，不写、不跑命令",
+          },
           acceptance: { type: "array", items: { type: "string" }, description: "验收标准（可验证；写进契约，用户点开始后生效）" },
           forbidden: {
             type: "array",
@@ -1127,6 +1142,11 @@ interface PendingPlan {
   workspace?: string;
   /** 派单时申请、用户点开始才生效的只读授权目录 */
   readRoots?: string[];
+  /**
+   * 预派发结果（P2，2026-11-26）：只读探路已在 spawn 前跑完，开工时拼进成员简报；
+   * 契约卡/工单 goal 保持四段简报原样。
+   */
+  preDispatch?: string;
   /** 只读审计（ro）：被审计目录只读，写只能进任务卷宗 */
   workspaceMode?: "rw" | "ro";
   /** 轮次上限覆盖（1–40） */
@@ -5623,7 +5643,8 @@ export class Kernel {
         text: `${by}只读授权：${p.readRoots.join("、")}（写仍限工作区）`,
       });
     }
-    const kickoff = this.dispatchMember(p.teamId, p.taskId, p.member, p.brief, p.deadline, p.tools, p.draftId, p.maxTurns);
+    const memberBrief = p.preDispatch ? `${p.brief}\n\n<pre-dispatch>\n${p.preDispatch}\n</pre-dispatch>` : p.brief;
+    const kickoff = this.dispatchMember(p.teamId, p.taskId, p.member, memberBrief, p.deadline, p.tools, p.draftId, p.maxTurns);
     // 台账目标只记第一次派单的目标（后续打回/重派不覆盖）
     this.noteLedgerObjective(p.brief);
     if (kickoff.ok) {
@@ -8336,6 +8357,11 @@ export class Kernel {
           const already = (readRoots ?? []).map((r) => path.resolve(r).toLowerCase());
           if (!already.includes(path.resolve(auditTarget).toLowerCase())) readRoots = [...(readRoots ?? []), auditTarget];
         }
+        /**
+         * 预派发（P2，2026-11-26）：只读探路在 spawn 前执行；结果只拼进成员简报
+         * （<pre-dispatch>），契约卡与工单 goal 仍是四段简报。
+         */
+        const preDispatch = runPreDispatch(args.dispatch, { workdir: wsFinal, readRoots: readRoots ?? [] });
         const wsRec = this.workspaceRecordFor(taskId, wsFinal);
         // 契约卡/简报上的落点说明（2026-11-22）：只读审计时不能还写「可读写」——那是假话
         const wsLabel = readOnlyWs
@@ -8366,6 +8392,7 @@ export class Kernel {
           draftId,
           workspace: wsFinal,
           readRoots,
+          ...(preDispatch ? { preDispatch } : {}),
           maxTurns,
           evidencePolicy: evPolicy,
           acceptance: acceptanceList.length ? acceptanceList : undefined,
