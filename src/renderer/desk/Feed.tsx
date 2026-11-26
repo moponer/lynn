@@ -650,6 +650,30 @@ function gapMinutes(prev: string, cur: string): number {
   return (b - a + 1440) % 1440;
 }
 
+/**
+ * 历史卡现场清洗（原型 B，2026-11-26）：
+ * 老卡落盘时 body 是四段简报/长分析原文、没有 detail 字段，界面直接铺全文。
+ * 这里在渲染前把"任务契约"类卡转成一句人话 + detail，旧卡也立刻变干净。
+ * 只处理命中契约特征且无 detail 的卡，其它卡零开销（同一引用返回）。
+ */
+function humanizeCardForRender(c: FeedCard): FeedCard {
+  // 流式卡不动（正在补字，清洗会打断）
+  if (c.streaming) return c;
+  const raw = String(c.text ?? c.body ?? "").trim();
+  if (c.detail || raw.length <= 200) return c;
+
+  // 任务契约：抽【目标】一句
+  if (/任务契约|【目标】[\s\S]*【完成标准】/.test(raw)) {
+    const goal = /【目标】\s*([\s\S]*?)(?=【|$)/.exec(raw)?.[1]?.trim().slice(0, 60) ?? "";
+    const who = String(c.title ?? "").split("·")[0].replace(/^@/, "").trim() || "成员";
+    return { ...c, text: goal ? `让 ${who} ${goal}` : `交给 ${who} 处理`, detail: raw };
+  }
+
+  // 其它长文（验收分析/还差什么/大段回报）：只留第一句人话，全文进 detail
+  const first = raw.split(/(?<=[。！？；\n])/).find((s) => s.trim())?.trim() ?? raw;
+  return { ...c, text: first.slice(0, 80), detail: raw };
+}
+
 function buildRows(cards: readonly FeedCard[], jobTitles?: Record<string, string>): FeedRowSpec[] {
   const rows: FeedRowSpec[] = [];
   let run: FeedCard[] = [];
@@ -665,7 +689,8 @@ function buildRows(cards: readonly FeedCard[], jobTitles?: Record<string, string
     run = [];
     runStart = -1;
   };
-  cards.forEach((c, i) => {
+  cards.forEach((rawCard, i) => {
+    const c = humanizeCardForRender(rawCard);
     // 时间分隔（2026-11-22）：距上一条超过 10 分钟，插一条居中时间线（飞书同款）
     if (lastAt && gapMinutes(lastAt, c.createdAt) >= 10) {
       flush();

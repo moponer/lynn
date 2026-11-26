@@ -6,12 +6,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { Icon } from "../components/Icon";
 import { FeedScroller, FeedView } from "./Feed";
-import { FeedSummaryBar } from "./FeedSummaryBar";
 import { RefMenu } from "./Menus";
 import { STAGE_KEYS, fmtTime } from "./model";
 import type { DeskDiff, DeskEvidence, DeskJob, OpenPreview } from "./model";
 import type { I18nKey } from "../../shared/i18n-strings";
-import type { FeedCard, TurnState, SessionLedger } from "../../shared/contract";
+import type { FeedCard, TurnState } from "../../shared/contract";
 import type { IconName } from "../components/Icon";
 
 /** 验收看板徽标（2026-11-20）：四态与内核 acceptanceView 一致 */
@@ -102,11 +101,6 @@ export function Sheet({
   onRenameProject,
   onRefMenu,
   turn,
-  ledger,
-  pendingCount,
-  runningCount,
-  onOpenPending,
-  onOpenLedger,
   jobTitles,
 }: {
   job?: DeskJob;
@@ -149,16 +143,6 @@ export function Sheet({
   onHalt?: () => void;
   /** 本轮回合状态：对话流底部据此显示「正在输入」（2026-11-22） */
   turn?: TurnState;
-  /** 运行台账（Stage 3，2026-11-26）：顶部摘要条据此显示目标/在办/待拍板 */
-  ledger?: SessionLedger;
-  /** 待你拍板的件数（契约 + 验收） */
-  pendingCount?: number;
-  /** 正在跑的成员数 */
-  runningCount?: number;
-  /** 点「待拍板」跳到对应位置 */
-  onOpenPending?: () => void;
-  /** 点「在办」打开左栏台账 */
-  onOpenLedger?: () => void;
   /** 任务线分割（Stage 3）：jobId → 工单标题 */
   jobTitles?: Record<string, string>;
 }) {
@@ -282,14 +266,7 @@ export function Sheet({
         </div>
         <div className="sheet-body">
           <FeedScroller resetKey={threadId ?? "channel"}>
-            {/* Stage 3：把"这件事到哪了"固定在第一屏（目标/在办/待拍板） */}
-            <FeedSummaryBar
-              ledger={ledger}
-              pendingCount={pendingCount ?? 0}
-              runningCount={runningCount ?? (running?.length ?? 0)}
-              onOpenPending={onOpenPending}
-              onOpenLedger={onOpenLedger}
-            />
+            {/* 用户 2026-11-26 定：顶部不放目标/状态条，对话流只留人话 */}
             <FeedView
               cards={channel}
               onAction={stableOnAction}
