@@ -42,6 +42,14 @@ export interface Prefs {
   fallbackModel: string;
   /** 界面语言（M3-08）：zh 是源语言；en 缺词条回退中文 */
   lang: "zh" | "en";
+  /**
+   * 编排意图闸（Stage 1，2026-11-26）：off / shadow / enforce。
+   * - off：完全不走闸；
+   * - shadow（默认）：只记录「本会拦下什么」，不真的拦——用于先观察误伤；
+   * - enforce：真拦（deny 直接回话、transform 改写成重派）。
+   * 先影子跑一段、看 policy_shadow 指标与回放报告，再切 enforce。
+   */
+  orchestratorGate?: "off" | "shadow" | "enforce";
   /** 同时最多几个成员在跑（默认 4）：三个任务并行是常态，2 会把第三张单直接拒掉 */
   maxParallelMembers: number;
   /**
@@ -126,6 +134,7 @@ const DEFAULT_PREFS: Prefs = {
   autoStart: true,
   trayOnClose: true,
   notify: true,
+  orchestratorGate: "shadow",
   softBudgetTokens: 0,
   fallbackModel: "",
   lang: "zh",

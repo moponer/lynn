@@ -1,0 +1,208 @@
+/**
+ * 编排意图闸（Stage 1，2026-11-26）。
+ *
+ * 为什么要有这个模块（本机 3 小时实测）：
+ *  - 同一目标开了 5 张单（换成员 / 换措辞就绕过去重闸，闸只比「同成员+标题相似度」）；
+ *  - 4 分钟内对同一张单 rework 重派 3 次（没有冷却，也不要求"这次改了什么"）；
+ *  - 打回发生在成员还在跑时（`run 当前是 running，不能打回`）；
+ *  - turn_limit 占 17%（规模靠"简报像不像大活"猜，不按验收项/产物/依赖算）。
+ *
+ * 共同形态：**模型先自由产生动作 → 代码事后拦住 → 模型换个花样再试**。
+ * 这个模块把顺序倒过来：模型输出「意图」，代码按状态裁定「允许 / 驳回 / 改写」。
+ *
+ * 设计约束（为什么不写成 if 散落在 kernel 里）：
+ *  - 纯函数：只读入参、无 IO、无时间副作用（now 由调用方传），可单测、可 golden、可回放历史日志；
+ *  - 只出裁决，不动状态：真正执行仍在 kernel，开关（shadow→enforce）由调用方决定；
+ *  - 每条规则有稳定 code，便于统计「拦了多少次、误伤多少」。
+ *
+ * 回放：scripts/replay-policy.mjs 用历史 agent.log 跑本模块，先看影子效果再接管。
+ */
+
+/** 模型想做的事 */
+export type IntentKind = "dispatch" | "rework" | "accept" | "reject" | "wait" | "ask_user" | "close";
+
+export interface Intent {
+  kind: IntentKind;
+  taskId?: string;
+  member?: string;
+  title?: string;
+  /** 重派时：本轮改了什么（必填，空 = 盲重试） */
+  changes?: string[];
+  failedChecks?: string[];
+  /** 规模信号：由代码数出来，不靠措辞猜 */
+  scale?: { acceptance: number; deliverables: number; deps: number };
+}
+
+/** 本群当前事实（只读快照） */
+export interface OrchestratorState {
+  /** 本群非终态工单 */
+  liveTasks: Array<{
+    taskId: string;
+    title: string;
+    member: string;
+    status: string;
+    runPhase?: string;
+    attempt: number;
+    updatedAt: string;
+    /** 此刻是否真有成员在跑 */
+    memberRunning: boolean;
+  }>;
+  /** 台账目标（一句话）；空 = 还没记录 */
+  objective?: string;
+  now: number;
+}
+
+export type Verdict =
+  | { action: "allow"; code: "ok"; reason?: string }
+  | { action: "deny"; code: string; reason: string; alternatives?: string[] }
+  | { action: "transform"; to: Intent; code: string; reason: string };
+
+/** 规则编号：统计与回放按它分桶，改动规则必须改版本号 */
+export const POLICY_VERSION = 1;
+
+/** rework 冷却窗口：同一张单两次重派的最小间隔 */
+export const REWORK_COOLDOWN_MS = 10 * 60_000;
+
+/** 拆单阈值：超过就该拆，而不是原地加轮次 */
+export const SPLIT_THRESHOLD = { acceptance: 8, deliverables: 4, deps: 2 };
+
+/** 可以打回的 run 阶段（成员必须已经交回） */
+const REJECTABLE_PHASES = new Set(["reported", "verifying"]);
+
+function shortTitle(t: string): string {
+  return String(t ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
+}
+
+/**
+ * 裁定一条意图。返回 allow / deny / transform，调用方据此执行或回话。
+ * 规则顺序刻意从"最硬的事实"到"最软的判断"，先拦明显不该发生的。
+ */
+export function decideIntent(intent: Intent, state: OrchestratorState): Verdict {
+  // ---------- 规则 R1：打回前置（成员还在跑就不能判） ----------
+  if (intent.kind === "reject") {
+    const target = state.liveTasks.find((t) => t.taskId === intent.taskId);
+    if (!target) {
+      return {
+        action: "deny",
+        code: "reject_no_target",
+        reason: `找不到工单 ${intent.taskId ?? "（未指定）"}，没有可打回的对象。`,
+        alternatives: ["用 list_tasks 确认工单 ID", "先派单再谈验收"],
+      };
+    }
+    if (target.memberRunning) {
+      return {
+        action: "deny",
+        code: "reject_member_running",
+        reason: `${target.taskId} 的成员还在执行（${target.runPhase ?? "running"}），现在打回没有对象，也会打断正在产出的活。`,
+        alternatives: ["等它交回回报再判", "确实要停就 stop_task"],
+      };
+    }
+    if (!REJECTABLE_PHASES.has(target.runPhase ?? "")) {
+      return {
+        action: "deny",
+        code: "reject_not_reported",
+        reason: `${target.taskId} 当前 run=${target.runPhase ?? "未知"}，还没进入"已交回报"阶段，打回无效。`,
+        alternatives: ["等它回报", "用 nudge_member 补一句"],
+      };
+    }
+    if (target.status !== "in_review") {
+      return {
+        action: "deny",
+        code: "reject_wrong_status",
+        reason: `${target.taskId} 当前状态是 ${target.status}，只有待审查（in_review）才能打回。`,
+        alternatives: ["用 check_progress 看状态", "终态单直接重新派单"],
+      };
+    }
+    return { action: "allow", code: "ok" };
+  }
+
+  // ---------- 规则 R2：rework 必须带变更 + 冷却 ----------
+  // 兼容两种表达：显式 kind=rework，或 dispatch 里带 reworkTaskId（历史写法）
+  const isRework = intent.kind === "rework" || (intent.kind === "dispatch" && Boolean(intent.taskId));
+  if (isRework) {
+    const target = state.liveTasks.find((t) => t.taskId === intent.taskId);
+    if (!target) {
+      return {
+        action: "deny",
+        code: "rework_no_target",
+        reason: `重派目标 ${intent.taskId} 不在本群的在办单里（可能已结案/已删）。`,
+        alternatives: ["用 list_tasks 看还有哪些单", "确实是新任务就新建单"],
+      };
+    }
+    if (target.memberRunning) {
+      return {
+        action: "deny",
+        code: "rework_member_running",
+        reason: `${target.taskId} 的成员还在跑：用 nudge_member 补话，不要重复开工。`,
+        alternatives: ["nudge_member 补指示", "等它交回报"],
+      };
+    }
+    const changes = (intent.changes ?? []).map((c) => String(c).trim()).filter(Boolean);
+    if (!changes.length) {
+      return {
+        action: "deny",
+        code: "rework_no_changes",
+        reason:
+          `重派 ${target.taskId} 必须说明「这次改了什么」（换模型/补材料/改口径/拆范围）：` +
+          "不改变任何条件的重试只是把同一堵墙再撞一次，实机就是这样 4 分钟烧了 3 轮。",
+        alternatives: ["补 changes 再说清楚", "换人/换方法/升级用户", "确实做不了就 stop_task"],
+      };
+    }
+    const lastAt = Date.parse(target.updatedAt);
+    if (Number.isFinite(lastAt) && state.now - lastAt < REWORK_COOLDOWN_MS) {
+      const waitMin = Math.ceil((REWORK_COOLDOWN_MS - (state.now - lastAt)) / 60_000);
+      return {
+        action: "deny",
+        code: "rework_cooldown",
+        reason: `${target.taskId} 刚在 ${Math.max(1, Math.round((state.now - lastAt) / 60_000))} 分钟前动过，` +
+          `冷却还要 ${waitMin} 分钟：连续重派只会烧轮次，不会更快。`,
+        alternatives: ["等冷却", "先 nudge_member 补一句", "确实卡死就 stop_task 换法"],
+      };
+    }
+    return { action: "allow", code: "ok" };
+  }
+
+  // ---------- 规则 R3：Goal 唯一（新单必须挂在现有目标上） ----------
+  if (intent.kind === "dispatch") {
+    // 3a. 拆单阈值：活太大就该拆，而不是靠加轮次硬扛
+    const s = intent.scale;
+    if (s && (s.acceptance > SPLIT_THRESHOLD.acceptance || s.deliverables > SPLIT_THRESHOLD.deliverables || s.deps > SPLIT_THRESHOLD.deps)) {
+      const over: string[] = [];
+      if (s.acceptance > SPLIT_THRESHOLD.acceptance) over.push(`验收点 ${s.acceptance}>${SPLIT_THRESHOLD.acceptance}`);
+      if (s.deliverables > SPLIT_THRESHOLD.deliverables) over.push(`产物 ${s.deliverables}>${SPLIT_THRESHOLD.deliverables}`);
+      if (s.deps > SPLIT_THRESHOLD.deps) over.push(`依赖 ${s.deps}>${SPLIT_THRESHOLD.deps}`);
+      return {
+        action: "deny",
+        code: "dispatch_too_big",
+        reason: `这一单超出单张工单的合理体量（${over.join("、")}）：继续加轮次只会撞 turn_limit，应该拆。`,
+        alternatives: [
+          "拆成 2–3 张子单，用 parentTaskId 挂到同一父单",
+          "第一张只做「把范围摸清 + 列出子单」",
+        ],
+      };
+    }
+    // 3b. 同一目标已有活单 → 不允许再开新单
+    if (state.liveTasks.length > 0) {
+      const primary = state.liveTasks[0];
+      return {
+        action: "transform",
+        to: { ...intent, kind: "rework", taskId: primary.taskId },
+        code: "dispatch_goal_busy",
+        reason:
+          `本群已有在办工单 ${primary.taskId}「${shortTitle(primary.title)}」。` +
+          "同一件事不该再开新单（实机 5 张单说的是同一件事）——请改成在原单上重派。",
+      };
+    }
+    return { action: "allow", code: "ok" };
+  }
+
+  // ---------- 其余意图：不拦（wait/ask_user/close/accept 由各自前置闸负责） ----------
+  return { action: "allow", code: "ok" };
+}
+
+/** 从裁决里取一句给模型看的回话（deny/transform 时用） */
+export function verdictMessage(v: Verdict): string | null {
+  if (v.action === "allow") return null;
+  const alt = "alternatives" in v && v.alternatives?.length ? `\n可选：${v.alternatives.join("；")}` : "";
+  return `【编排闸 ${v.code}】${v.reason}${alt}`;
+}

@@ -72,6 +72,7 @@ import {
   type LessonFacts,
   type OrchestrationLessonKind,
 } from "./orchestration-lessons";
+import { decideIntent, verdictMessage, POLICY_VERSION, type Intent, type OrchestratorState } from "./orchestrator-policy";
 import { LogGate } from "./log-policy";
 import { detectTrailingRepetition, stripTrailingRepetition } from "./repetition";
 import { estimateTaskScale, requiresEvidence, scaleLimits, type EvidencePolicy, type TaskScale } from "./task-scale";
@@ -517,6 +518,12 @@ const TOOL_JSON: ToolSchema[] = [
           reworkTaskId: {
             type: "string",
             description: "重做/打回/卡住重来填**原工单 ID**（沿用状态与卷宗，不新建单）；新任务不填",
+          },
+          changes: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "重派时**必填**：这次改了什么（换模型/补材料/改口径/拆范围）。「什么都没改就再试一次」会被编排闸拦下——同一个坑撞两次不会更快。",
           },
           parentTaskId: {
             type: "string",
@@ -5771,6 +5778,93 @@ export class Kernel {
    * 小任务不注入（省 token）；失败/无会话一律返回空，绝不阻塞派单。
    * 设置：memberContextInheritance=false 关闭；memberContextMaxTokens 调预算（默认 8k）。
    */
+  /**
+   * 编排意图闸（Stage 1）：把「模型想做」交给纯函数裁定。
+   *
+   * 三档（prefs.orchestratorGate）：
+   *  - off  → 直接放行，不记录；
+   *  - shadow（默认）→ 只记 policy_shadow，不改变行为，用来观察误伤；
+   *  - enforce → deny 直接回话、transform 改写成重派。
+   *
+   * 返回值：null = 放行（或影子模式）；字符串 = 应回给模型的拒绝/改写说明。
+   */
+  private gateIntent(input: {
+    kind: Intent["kind"];
+    taskId?: string;
+    member?: string;
+    changes?: string[];
+    scale?: Intent["scale"];
+    threadId?: string;
+  }): string | null {
+    const mode = (this.settings.getPrefs() as { orchestratorGate?: "off" | "shadow" | "enforce" }).orchestratorGate ?? "shadow";
+    if (mode === "off") return null;
+    const threadId = input.threadId || this.currentThreadId;
+    const liveTasks = this.taskStore
+      .list()
+      .filter((t) => t.threadId === threadId && t.status !== "done" && t.status !== "canceled")
+      .map((t) => ({
+        taskId: t.id,
+        title: t.title,
+        member: t.member ?? "",
+        status: t.status,
+        ...(t.run?.phase ? { runPhase: t.run.phase } : {}),
+        attempt: t.run?.attempt ?? 1,
+        updatedAt: t.updatedAt,
+        memberRunning: this.memberRuns.has(t.id),
+      }));
+    const state: OrchestratorState = {
+      liveTasks,
+      ...(this.currentLedger(threadId).objective ? { objective: this.currentLedger(threadId).objective } : {}),
+      now: Date.now(),
+    };
+    const intent: Intent = {
+      kind: input.kind,
+      ...(input.taskId ? { taskId: input.taskId } : {}),
+      ...(input.member ? { member: input.member } : {}),
+      ...(input.changes?.length ? { changes: input.changes } : {}),
+      ...(input.scale ? { scale: input.scale } : {}),
+    };
+    let verdict;
+    try {
+      verdict = decideIntent(intent, state);
+    } catch (err) {
+      this.log("policy_error", { error: err instanceof Error ? err.message : String(err), v: POLICY_VERSION });
+      return null; // 闸自己出错绝不阻断业务
+    }
+    const decision = verdict.action === "allow" ? "allow" : verdict.code;
+    if (mode === "shadow") {
+      this.log("policy_shadow", {
+        v: POLICY_VERSION,
+        kind: intent.kind,
+        taskId: intent.taskId ?? "",
+        decision,
+        wouldDeny: verdict.action !== "allow",
+      });
+      return null;
+    }
+    // enforce
+    this.log("policy_enforced", { v: POLICY_VERSION, kind: intent.kind, taskId: intent.taskId ?? "", decision });
+    if (verdict.action === "allow") return null;
+    if (verdict.action === "transform") {
+      // 改写：让模型按原单重派（这里只回话，真正重派由模型下一轮按提示做）
+      return verdictMessage({
+        action: "deny",
+        code: verdict.code,
+        reason: verdict.reason,
+        alternatives: [`改用 assign_task + reworkTaskId=${verdict.to.taskId ?? ""} 并在 changes 里说明改了什么`],
+      });
+    }
+    return verdictMessage(verdict);
+  }
+
+  /** 从 args 里数出规模信号（不靠措辞猜）：验收项 / 产物 / 依赖段数 */
+  private scaleSignalOf(args: Record<string, unknown>, brief: string): Intent["scale"] {
+    const acceptance = Array.isArray(args.acceptance) ? args.acceptance.length : 0;
+    const deliverables = Array.isArray(args.tools) ? 0 : (String(brief).match(/产出|交付|生成|写出/gu) ?? []).length;
+    const deps = (String(brief).match(/先[^。]{0,14}再|拿到[^。]{0,10}后|基于上一步/gu) ?? []).length;
+    return { acceptance, deliverables, deps };
+  }
+
   private inheritedContextBrief(taskId: string, rec: TaskRecord | null | undefined): string {
     try {
       const pref = this.settings.getPrefs() as {
@@ -8204,6 +8298,19 @@ export class Kernel {
         // 简报质量闸（代码层把关，不靠提示词自觉）：目标/完成标准/材料位置/限制缺一退回
         const briefRejection = validateBrief(brief, args.acceptance as string[] | undefined);
         if (briefRejection) return briefRejection;
+        /**
+         * 编排意图闸（Stage 1）：新单 vs 重派的分流交给纯函数裁定。
+         * 影子模式下这里永远返回 null（只记 policy_shadow），不影响既有行为。
+         */
+        const gateRework = typeof args.reworkTaskId === "string" ? args.reworkTaskId.trim() : "";
+        const gateBlocked = this.gateIntent({
+          kind: gateRework ? "rework" : "dispatch",
+          ...(gateRework ? { taskId: gateRework } : {}),
+          member,
+          ...(Array.isArray(args.changes) ? { changes: (args.changes as unknown[]).map(String) } : {}),
+          scale: this.scaleSignalOf(args as Record<string, unknown>, brief),
+        });
+        if (gateBlocked) return gateBlocked;
         // 工作区：默认会话项目目录；给了就必须是已存在目录（用户会在契约卡上看到并批准）
         let workspace: string | undefined;
         if (args.workspace !== undefined && String(args.workspace).trim()) {
@@ -9160,6 +9267,14 @@ export class Kernel {
         }
         // 修复2（2026-11-25）：打回前置状态校验——终态单给风铃明确回执，而非抛错（task_run_transition_failed）。
         // 只有 in_review 可打回；done/blocked/canceled/in_progress 各有处置指引，止住「打回已 done/blocked 单」。
+        /**
+         * 编排意图闸（Stage 1）：打回前置交给纯函数（要求成员已退出 + run 已交回报 + in_review）。
+         * 影子模式返回 null；enforce 时把「成员还在跑就别打回」挡在这里，避免 run_transition_failed。
+         */
+        if (args.verdict === "reject") {
+          const gateReject = this.gateIntent({ kind: "reject", taskId: String(args.taskId) });
+          if (gateReject) return gateReject;
+        }
         if (args.verdict === "reject") {
           const cur = this.taskStore.get(String(args.taskId));
           if (cur && cur.status !== "in_review") {

@@ -1,0 +1,152 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  decideIntent,
+  verdictMessage,
+  REWORK_COOLDOWN_MS,
+  SPLIT_THRESHOLD,
+} from "../dist/main/orchestrator-policy.js";
+
+/**
+ * 编排意图闸（Stage 1，2026-11-26）：纯函数规则矩阵。
+ * 每条规则的 allow / deny / transform 都要钉住——这是"模型漂移再也产生不了动作"的地基。
+ */
+
+const NOW = Date.parse("2026-11-26T12:00:00Z");
+
+const live = (over = {}) => ({
+  taskId: "t-1",
+  title: "桌面端自包含启动",
+  member: "前端分析员",
+  status: "in_review",
+  runPhase: "reported",
+  attempt: 1,
+  updatedAt: new Date(NOW - 30 * 60_000).toISOString(), // 30 分钟前，冷却已过
+  memberRunning: false,
+  ...over,
+});
+
+const state = (over = {}) => ({ liveTasks: [], now: NOW, ...over });
+
+// ---------- R1 打回前置 ----------
+
+test("R1 打回：成员还在跑 → 拒绝并给替代", () => {
+  const v = decideIntent(
+    { kind: "reject", taskId: "t-1" },
+    state({ liveTasks: [live({ memberRunning: true })] }),
+  );
+  assert.equal(v.action, "deny");
+  assert.equal(v.code, "reject_member_running");
+  assert.ok(v.alternatives.length > 0);
+});
+
+test("R1 打回：run 未到已交回报阶段 → 拒绝", () => {
+  const v = decideIntent(
+    { kind: "reject", taskId: "t-1" },
+    state({ liveTasks: [live({ runPhase: "running" })] }),
+  );
+  assert.equal(v.action, "deny");
+  assert.equal(v.code, "reject_not_reported");
+});
+
+test("R1 打回：状态不是 in_review → 拒绝；全部满足 → 放行", () => {
+  const wrong = decideIntent(
+    { kind: "reject", taskId: "t-1" },
+    state({ liveTasks: [live({ status: "in_progress" })] }),
+  );
+  assert.equal(wrong.code, "reject_wrong_status");
+
+  const ok = decideIntent({ kind: "reject", taskId: "t-1" }, state({ liveTasks: [live()] }));
+  assert.equal(ok.action, "allow");
+});
+
+test("R1 打回：目标不存在 → 拒绝", () => {
+  const v = decideIntent({ kind: "reject", taskId: "ghost" }, state({ liveTasks: [live()] }));
+  assert.equal(v.code, "reject_no_target");
+});
+
+// ---------- R2 rework 必须带变更 + 冷却 ----------
+
+test("R2 重派：不带 changes → 拒绝（盲重试）", () => {
+  const v = decideIntent({ kind: "rework", taskId: "t-1" }, state({ liveTasks: [live()] }));
+  assert.equal(v.action, "deny");
+  assert.equal(v.code, "rework_no_changes");
+});
+
+test("R2 重派：成员还在跑 → 拒绝（应 nudge 而非重派）", () => {
+  const v = decideIntent(
+    { kind: "rework", taskId: "t-1", changes: ["换更强模型"] },
+    state({ liveTasks: [live({ memberRunning: true })] }),
+  );
+  assert.equal(v.code, "rework_member_running");
+});
+
+test("R2 重派：冷却窗口内 → 拒绝；冷却已过 + 有变更 → 放行", () => {
+  const fresh = live({ updatedAt: new Date(NOW - 60_000).toISOString() });
+  const denied = decideIntent(
+    { kind: "rework", taskId: "t-1", changes: ["补材料"] },
+    state({ liveTasks: [fresh] }),
+  );
+  assert.equal(denied.code, "rework_cooldown");
+  assert.match(denied.reason, /冷却/);
+
+  const ok = decideIntent(
+    { kind: "rework", taskId: "t-1", changes: ["补材料"] },
+    state({ liveTasks: [live({ updatedAt: new Date(NOW - REWORK_COOLDOWN_MS - 1000).toISOString() })] }),
+  );
+  assert.equal(ok.action, "allow");
+});
+
+test("R2 兼容历史写法：dispatch 带 taskId 视为重派", () => {
+  const v = decideIntent({ kind: "dispatch", taskId: "t-1" }, state({ liveTasks: [live()] }));
+  assert.equal(v.code, "rework_no_changes");
+});
+
+// ---------- R3 Goal 唯一 + 拆单 ----------
+
+test("R3 新单：已有活单 → transform 成原单重派（不再开新单）", () => {
+  const v = decideIntent({ kind: "dispatch", member: "另一个人" }, state({ liveTasks: [live()] }));
+  assert.equal(v.action, "transform");
+  assert.equal(v.code, "dispatch_goal_busy");
+  assert.equal(v.to.kind, "rework");
+  assert.equal(v.to.taskId, "t-1");
+});
+
+test("R3 拆单阈值：验收点/产物/依赖任一超标 → 拒绝并要求拆", () => {
+  const big = decideIntent(
+    {
+      kind: "dispatch",
+      scale: { acceptance: SPLIT_THRESHOLD.acceptance + 1, deliverables: 1, deps: 0 },
+    },
+    state(),
+  );
+  assert.equal(big.action, "deny");
+  assert.equal(big.code, "dispatch_too_big");
+  assert.ok(big.alternatives.some((a) => /拆/.test(a)));
+
+  const ok = decideIntent(
+    { kind: "dispatch", scale: { acceptance: 3, deliverables: 1, deps: 0 } },
+    state(),
+  );
+  assert.equal(ok.action, "allow", "小活在空群应放行");
+});
+
+// ---------- 其余意图 ----------
+
+test("wait/ask_user/close/accept 不被这几条规则拦", () => {
+  for (const kind of ["wait", "ask_user", "close", "accept"]) {
+    assert.equal(decideIntent({ kind, taskId: "t-1" }, state({ liveTasks: [live()] })).action, "allow");
+  }
+});
+
+test("verdictMessage：allow 无回话；deny 带 code 与替代", () => {
+  assert.equal(verdictMessage({ action: "allow", code: "ok" }), null);
+  const msg = verdictMessage({
+    action: "deny",
+    code: "rework_no_changes",
+    reason: "必须说明改了什么",
+    alternatives: ["补 changes"],
+  });
+  assert.match(msg, /编排闸 rework_no_changes/);
+  assert.match(msg, /必选|可选：补 changes/);
+});
