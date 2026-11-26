@@ -26,6 +26,7 @@ import { ask, askConfirm } from "../components/ConfirmCard";
 import { groupArchived } from "../../shared/archive-groups";
 import { useUiPlugins } from "./ui-host";
 import type { UiPluginEntry } from "./ui-host";
+import { RunLedger } from "./RunLedger";
 
 
 const THREAD_SEARCH_DEBOUNCE_MS = 300;
@@ -104,8 +105,8 @@ export function Ledger({
 
   /** 归档折叠：按「会话 + 归一化标题」分组，多记录的组默认收起；只影响展示，不合并、不删除数据 */
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
-  /** 左栏三视图：会话 / 工单 / 交付箱（跨任务汇总的交付物） */
-  const [view, setView] = useState<"threads" | "jobs" | "outputs">("threads");
+  /** 左栏视图：会话 / 工单 / 交付箱 / 运行台账（P3） */
+  const [view, setView] = useState<"threads" | "jobs" | "outputs" | "ledger">("threads");
   const [tq, setTq] = useState("");
   const [hits, setHits] = useState<{ id: string; title: string; hits: string[] }[]>([]);
   const [threadSearching, setThreadSearching] = useState(false);
@@ -270,6 +271,14 @@ export function Ledger({
           title={t("ledger.outputsHint")}
         >
           {t("rail.outputs")}
+        </button>
+        <button
+          type="button"
+          className={`rail-seg-item${view === "ledger" ? " on" : ""}`}
+          onClick={() => setView("ledger")}
+          title={t("rail.ledgerHint")}
+        >
+          {t("rail.ledger")}
         </button>
         <button
           type="button"
@@ -671,6 +680,8 @@ export function Ledger({
         />
       )}
       {outInfo && <OutputInfo out={outInfo} onClose={() => setOutInfo(null)} />}
+
+      {view === "ledger" && <RunLedger ledger={desk.ledger} onSelect={onSelect} />}
 
       {view === "outputs" && (
         <div className="ledger-scroll">

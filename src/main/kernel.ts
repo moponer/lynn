@@ -12584,6 +12584,8 @@ export class Kernel {
         const snapshotTasks = this.taskStore.list();
         const threadCounts = countTasksByThread(snapshotTasks);
         const curProject = this.currentProject();
+        // 运行台账（P3 UI）：与模型每轮看到的是同一份视图，避免界面/模型两套说法
+        const ledgerView = this.ledgerView();
         const snap: RpcContracts["session.snapshot"]["result"] = {
           // 项目名优先用项目身份（用户改过的中文名）；没有项目实体时退回目录 basename。
           // 没有主根时如实说「临时」，不拿数据根目录名冒充
@@ -12644,6 +12646,13 @@ export class Kernel {
           },
           feed: [...this.feed],
           board: this.buildBoard(snapshotTasks),
+          ledger: {
+            objective: ledgerView.objective,
+            tasks: ledgerView.tasks,
+            ...(ledgerView.nextAction ? { nextAction: ledgerView.nextAction } : {}),
+            generatedAt: ledgerView.generatedAt,
+            reanchorPending: this.ledgerNeedsReanchor,
+          },
           // 视图这一群的回合状态：别群在跑时本群是空闲，谁在跑由 busyElsewhere 说明
           turn: this.viewTurn(),
           ...(this.busyElsewhere() ? { busyElsewhere: this.busyElsewhere()! } : {}),

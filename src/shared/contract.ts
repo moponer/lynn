@@ -730,6 +730,34 @@ export interface UpdateStatusView {
   error?: string;
 }
 
+/** 运行台账（P3 UI，2026-11-26）：内核 ledgerView 的只读投影，供左栏「台账」消费 */
+export interface SessionLedgerTask {
+  id: string;
+  title: string;
+  member?: string;
+  status: TaskStatus;
+  phase?: string;
+  attempt: number;
+  rejectRounds: number;
+  evidence: { verified: number; total: number };
+  acceptance?: string[];
+  progress?: number;
+  stage?: string;
+  lastReport?: string;
+  notDone: string[];
+  nextSteps?: string[];
+  updatedAt: string;
+}
+
+export interface SessionLedger {
+  objective: string;
+  tasks: SessionLedgerTask[];
+  nextAction?: string;
+  generatedAt: string;
+  /** 刚压缩过、下一轮会用完整台账重锚（界面给一条轻提示） */
+  reanchorPending?: boolean;
+}
+
 export interface SessionSnapshot {
   workspace: {
     project: string;
@@ -794,6 +822,8 @@ export interface SessionSnapshot {
   model: ModelConfigView;
   feed: FeedCard[];
   board: BoardData;
+  /** 运行台账（P3）：目标 / 在办单 / 下一步；老快照缺省时界面不画 */
+  ledger?: SessionLedger;
   /** 当前视图这一群的回合状态（别群在跑时这里是空闲，见 busyElsewhere） */
   turn: TurnState;
   /**

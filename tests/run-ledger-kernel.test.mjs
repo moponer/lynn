@@ -80,6 +80,13 @@ test("台账进当轮尾部、system prompt 不变；压缩后重锚只一次；
     assert.match(full, /验收点|验收：/);
     assert.match(full, /给 C 盘三份材料出对账表/);
 
+    // P3 UI：同一份台账进会话快照（界面「台账」视图直接消费，不再自己拼）
+    const snap = kernel.handle("session.snapshot");
+    assert.equal(snap.ledger.objective, "给 C 盘三份材料出对账表");
+    assert.equal(snap.ledger.tasks[0].id, "t-ledger-1");
+    assert.ok(snap.ledger.nextAction);
+    assert.equal(snap.ledger.reanchorPending, false);
+
     // 决策落盘：同一决策不重复
     kernel.noteLedgerDecision({ question: "验收 t-ledger-1", decision: "打回：日期列缺失", by: "lynn" });
     kernel.noteLedgerDecision({ question: "验收 t-ledger-1", decision: "打回：日期列缺失", by: "lynn" });

@@ -5,6 +5,7 @@ import type {
   Member,
   QueueItem,
   SessionSnapshot,
+  SessionLedger,
   TaskStatus,
   TaskTrackItem,
   TurnState,
@@ -217,6 +218,8 @@ export interface Desk {
   usage: UsageView;
   /** 上下文容量卡（2026-11-21）：上下文构成 + 全员 token；老快照没有则为 undefined，不画卡 */
   capacity?: ContextCapacity;
+  /** 运行台账（P3）：目标 / 在办单 / 下一步；老快照缺省时左栏不画台账视图 */
+  ledger?: SessionLedger;
   queue: QueueItem[];
   /** 任务契约是否自动开始（设置页可改） */
   autoStart: boolean;
@@ -489,6 +492,7 @@ export function assembleDesk(
     busyElsewhere: snap.busyElsewhere,
     usage: snap.usage,
     capacity: snap.capacity,
+    ledger: snap.ledger,
     queue: snap.queue,
     autoStart: snap.prefs.autoStart,
     thread: snap.thread ?? { id: "", title: "" },
