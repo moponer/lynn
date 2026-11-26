@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { renameWithRetry } from "./fs-atomic";
 import * as path from "node:path";
 import type { TaskStatus } from "../shared/contract";
 import type { Root } from "./roots";
@@ -298,7 +299,7 @@ export class TaskStore {
     fs.mkdirSync(path.join(dir, "artifacts"), { recursive: true });
     const tmp = path.join(dir, "task.json.tmp");
     fs.writeFileSync(tmp, JSON.stringify(rec, null, 2), "utf-8");
-    fs.renameSync(tmp, this.file(rec.id));
+    renameWithRetry(tmp, this.file(rec.id));
     // 落盘后通知（Kernel 用来做秒级事件心跳；测试不传则完全无副作用）
     this.invalidateList();
     this.hooks?.onChange?.();

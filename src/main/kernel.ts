@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { renameWithRetry } from "./fs-atomic";
 import * as os from "node:os";
 import * as path from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -37,7 +38,7 @@ import {
 import { compactKeepRecent, compactToolHistory } from "./history-compact";
 import { maxCardNum, normalizeFeedCards } from "../shared/feed-clean";
 import { composeTurnText } from "./turn-text";
-import { prefixFingerprint } from "./prefix-hash";
+import { prefixFingerprint, prefixChangeKind } from "./prefix-hash";
 import { discoverModels, endpointRiskError, normalizeBaseUrl, redactSecrets } from "./endpoint";
 import { probeGateways } from "./gateways";
 import { SettingsStore, loadApiKey, defaultDataRoot, type Prefs, type StoredModelConfig } from "./settings";
@@ -1223,6 +1224,8 @@ interface TurnContext {
   pendingSkillText: string;
   pendingMemoryNote: string;
   lastPrefixFp: string;
+  /** 上一轮请求的 messages 长度（判"纯追加"还是"历史被改写"用） */
+  lastPrefixMessages: number;
   cacheBreakReason: string | null;
   lastDeltaEmit: number;
   reportedThisTurn: boolean;
@@ -1230,7 +1233,7 @@ interface TurnContext {
   turnErrorReported: boolean;
   repetitionAborted: boolean;
   lastRepetitionScan: number;
-  progressPolls: Map<string, { sig: string; count: number }>;
+  progressPolls: Map<string, { sig: string; count: number; at?: number }>;
   activeSkills: SkillEntry[];
   abortRequested: boolean;
   chatAbort: AbortController | null;
@@ -1362,7 +1365,7 @@ export class Kernel {
         this.activeTurns.set(tid, {
           sessionId: tid, feed: this.feed, history: this.history, liveCard: this.liveCard,
           cardSeq: this.cardSeq, ephemeralFrom: this.ephemeralFrom,
-          pendingSkillText: "", pendingMemoryNote: "", lastPrefixFp: "", cacheBreakReason: null,
+          pendingSkillText: "", pendingMemoryNote: "", lastPrefixFp: "", lastPrefixMessages: 0, cacheBreakReason: null,
           lastDeltaEmit: 0, reportedThisTurn: false, pendingFinalReport: null, turnErrorReported: false,
           repetitionAborted: false, lastRepetitionScan: 0, progressPolls: new Map(), activeSkills: [],
           abortRequested: false, chatAbort: null, lastModelError: null, turn: { ...this._turn }, usage: { ...this._usage },
@@ -1501,12 +1504,19 @@ export class Kernel {
   private _lastPrefixFp: string = "";
   private get lastPrefixFp(): string { return this.turnCtx()?.lastPrefixFp ?? this._lastPrefixFp; }
   private set lastPrefixFp(v: string) { const c = this.turnCtx(); if (c) c.lastPrefixFp = v; else this._lastPrefixFp = v; }
+  /** 上一轮 messages 长度（同上；判"纯追加"用） */
+  private _lastPrefixMessages: number = 0;
+  private get lastPrefixMessages(): number { return this.turnCtx()?.lastPrefixMessages ?? this._lastPrefixMessages; }
+  private set lastPrefixMessages(v: number) { const c = this.turnCtx(); if (c) c.lastPrefixMessages = v; else this._lastPrefixMessages = v; }
   /** 最近一次 system prompt 的分段长度（见 prompt-compiler.ts）：诊断/日志用，不参与业务判断 */
   private lastPromptSegments: { name: string; chars: number }[] = [];
   /** 顾问（2026-11-14）：可注入的假模型（测试用）；null = 直接用 streamChat */
   advisorChatFn: AdvisorChatFn | null = null;
   /** 每单只审一次：重派之后再审同一份交付没有新信息，只会多烧一次 token */
   private advisorReviewed = new Set<string>();
+  /** 顾问连续超时计数与熔断截止时刻（2026-11-26：端点答不出就别每单白等一次） */
+  private advisorTimeoutStreak = 0;
+  private advisorSkipUntil = 0;
   /** 句子级去重（跨任务）：同一句"数字对不上"不在每张单里重复刷；存 severity 以便允许升级重提 */
   private advisorSeen = new Map<string, AdvisorSeverity>();
   /**
@@ -1671,9 +1681,9 @@ export class Kernel {
   private get lastRepetitionScan(): number { return this.turnCtx()?.lastRepetitionScan ?? this._lastRepetitionScan; }
   private set lastRepetitionScan(v: number) { const c = this.turnCtx(); if (c) c.lastRepetitionScan = v; else this._lastRepetitionScan = v; }
   /** check_progress 空转计数（taskId → 上次结果签名 + 连续相同次数） */
-  private _progressPolls = new Map<string, { sig: string; count: number }>();
-  private get progressPolls(): Map<string, { sig: string; count: number }> { return this.turnCtx()?.progressPolls ?? this._progressPolls; }
-  private set progressPolls(v: Map<string, { sig: string; count: number }>) { const c = this.turnCtx(); if (c) c.progressPolls = v; else this._progressPolls = v; }
+  private _progressPolls = new Map<string, { sig: string; count: number; at?: number }>();
+  private get progressPolls(): Map<string, { sig: string; count: number; at?: number }> { return this.turnCtx()?.progressPolls ?? this._progressPolls; }
+  private set progressPolls(v: Map<string, { sig: string; count: number; at?: number }>) { const c = this.turnCtx(); if (c) c.progressPolls = v; else this._progressPolls = v; }
   /**
    * 已经用 read_artifact 看过产物的单。验收前必须看过正文——
    * 实机她只看"文件存在 + 成员说结构齐全"就把四行标题的骨架稿验收通过了。
@@ -2379,10 +2389,12 @@ export class Kernel {
           kind: "lynn",
           jobId: taskId,
           author: { kind: "lynn", name: "风铃" },
-          text:
-            `我拦了 ${member} 的一条命令：\n` +
-            "\n" + FENCE + "\n" + ev.command.trim() + "\n" + FENCE + "\n" +
-            `原因：${why}。这条命令本来就该由你放行。`,
+          /**
+           * 对话流统一说话（2026-11-26）：正文只留一句人话，
+           * 被拦的原始命令收进 detail（默认折叠）——三段代码围栏糊在群里没人读。
+           */
+          text: `我拦了 ${member} 的一条命令：${why}。这条命令本来就该由你放行。`,
+          detail: [FENCE, ev.command.trim(), FENCE, `原因：${why}。放行权在你的权限设置里，不在成员手上。`].join("\n"),
           speak: `${member} 想跑「${cmdShort.slice(0, 40)}」，被边界拦下了（${why}），我没放行。`,
           // 主体 = 这次拦截本身（成员撞墙的"往来"）；放行权在用户手上，写在这里供回查
           body: `命令被纵深防御规则拦下：${why}\n${ev.command}\n\n放行权在你的权限设置里，不在成员手上。`,
@@ -4299,7 +4311,7 @@ export class Kernel {
       }
       const tmp = `${this.pendingFile()}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify({ plans, decisions }, null, 2), "utf-8");
-      fs.renameSync(tmp, this.pendingFile());
+      renameWithRetry(tmp, this.pendingFile());
     } catch {
       /* 持久化失败不能挡住派单：下一次状态变化还会再写 */
     }
@@ -4697,6 +4709,8 @@ export class Kernel {
     if (!this.settings.getPrefs().advisorEnabled) return;
     // 额度熔断期不派顾问（实机 19 次顾问调用全部 abort，白烧一次完整调用）
     if (this.quotaCoolingDown()) return;
+    // 顾问连续超时熔断（2026-11-26）：端点给不出答复时别再每单白等一次
+    if (Date.now() < this.advisorSkipUntil) return;
     if (this.advisorReviewed.has(taskId)) return;
     const rec = this.taskStore.get(taskId);
     if (!rec) return;
@@ -4741,6 +4755,20 @@ export class Kernel {
         taskId,
         error: String(err instanceof Error ? err.message : err).slice(0, 200),
       });
+      /**
+       * 顾问熔断（2026-11-26）：连续超时说明这个端点根本给不出顾问答复，
+       * 再叫只会每单白等一次。连续 3 次就歇 30 分钟，只记一次日志。
+       */
+      const msg = String(err instanceof Error ? err.message : err);
+      if (/aborted|timeout|超时/i.test(msg)) {
+        this.advisorTimeoutStreak += 1;
+        if (this.advisorTimeoutStreak >= 3) {
+          this.advisorSkipUntil = Date.now() + 30 * 60_000;
+          this.log("advisor_circuit_open", { minutes: 30, streak: this.advisorTimeoutStreak });
+        }
+      } else {
+        this.advisorTimeoutStreak = 0;
+      }
     }
   }
 
@@ -6994,13 +7022,19 @@ export class Kernel {
     const dispatchSpeak = !what
       ? `有活开工了，交给${member}做。`
       : rework ? `「${what}」接着做，还是${member}。` : `「${what}」开工了，交给${member}。`;
+    /**
+     * 群里"对谁说"必须写在正文里（群聊纪律：派单一律点名）。
+     * 人话里带 @ 是聊天软件的正常写法；语音播报（speak）仍用不带 @ 的同一句，
+     * 免得念成"at 林工"。
+     */
+    const dispatchBody = dispatchSpeak.replace(`交给${member}`, `交给 @${member}`).replace(`还是${member}`, `还是 @${member}`);
     this.emit({
       type: "tool",
       badge: "派单",
       title: `${member} 开工 · ${taskId}`,
       meta: `工具：${allowed.join("、") || "无"}`,
-      // 对话流只有一个声音：人话。授权明细不在这里（见上）。
-      body: dispatchSpeak,
+      // 对话流只有一个声音：人话（点名 @ 照旧）。授权明细不在这里（见上）。
+      body: dispatchBody,
       speak: dispatchSpeak,
       author: { kind: "lynn", name: "风铃" },
       mentions: at.mentions,
@@ -8955,9 +8989,28 @@ export class Kernel {
         }
         // 只读工具，但模型会把它当"等状态变"的轮询器：2026-11-11 长任务查了 246 次，
         // 同一批工单反复查、不验收也不收尾，直到上下文被撑爆。结果没变就明确叫停。
+        /**
+         * 在跑的单别当轮询器（2026-11-26 复盘）：实测 17 分钟查了 13 次，
+         * 每次把一整段 JSON（含阶段账/父子单/结构化回报）塞进上下文——
+         * 而它想知道的那件事（"有变化吗"）答案就是"还在跑，回报会自己来"。
+         *
+         * 所以成员真在跑、且 90 秒内刚查过 → 只回一行，不再贴全量 JSON。
+         * 真交回时 member_exit 会起验收叫醒直连轮，不依赖轮询发现。
+         */
+        const stillRunning = Boolean(rec) && this.memberRuns.has(taskId);
+        const lastPollAt = this.progressPolls.get(taskId)?.at ?? 0;
+        if (stillRunning && Date.now() - lastPollAt < 90_000) {
+          const n = (this.progressPolls.get(taskId)?.count ?? 0) + 1;
+          this.progressPolls.set(taskId, {
+            sig: this.progressPolls.get(taskId)?.sig ?? "",
+            count: n,
+            at: Date.now(),
+          });
+          return `${taskId} 还在跑，没到需要你看的时候——回报会自动进待审查，不用轮询（这是第 ${n} 次）。`;
+        }
         const prev = this.progressPolls.get(taskId);
         const count = prev?.sig === sig ? prev.count + 1 : 1;
-        this.progressPolls.set(taskId, { sig, count });
+        this.progressPolls.set(taskId, { sig, count, at: Date.now() });
         if (count >= 3) {
           return `${sig}\n\n[轮询提醒] 第 ${count} 次查同一张单，结果没有任何变化。不要再轮询了：` +
             `有回报就 review_result / accept_or_reject 验收，在跑就等，卡住就 nudge_member 或 stop_task，` +
@@ -11083,19 +11136,36 @@ export class Kernel {
         // 都会跑到末轮。收口改由「跑满轮次后补一次只总结」完成（见循环之后）。
         /**
          * 前缀指纹（P1-5）：命中率掉下来时，日志能直接回答"从哪一轮、因为什么变了"。
-         * 只在变化时记一条，不刷屏。
+         *
+         * 2026-11-26 修：原来把**整段 messages** 都算进指纹，于是每追加一轮指纹就变，
+         * `cache_prefix_changed` 每轮记一条、reason 永远是 unknown（实机 13 条全未知）。
+         * 纯追加本来对缓存是友好的（前缀没变，只是又长了），把它记成"前缀变了"是假的警报，
+         * 真出现历史被重写（压缩/折叠/换系统提示）时反而被淹没。
+         *
+         * 现在只认**真断点**：把本轮 messages 截到「上一轮的长度」再算一次指纹，
+         * 与上一轮的指纹比较——相同＝纯追加（不记）；不同＝前半段被改写过（记，并给出原因）。
          */
         const fp = prefixFingerprint({ messages, tools: toolList });
+        const prevCount = this.lastPrefixMessages;
         if (this.lastPrefixFp && this.lastPrefixFp !== fp) {
-          this.log("cache_prefix_changed", {
-            from: this.lastPrefixFp,
-            to: fp,
-            reason: this.cacheBreakReason ?? "unknown",
-            round,
-            messages: messages.length,
+          const overlapFp = prefixFingerprint({
+            messages,
+            tools: toolList,
+            messageLimit: Math.min(prevCount || messages.length, messages.length),
           });
+          if (prefixChangeKind({ prevFp: this.lastPrefixFp, currentFp: fp, overlapFp }) === "rewritten") {
+            this.log("cache_prefix_changed", {
+              from: this.lastPrefixFp,
+              to: fp,
+              reason: this.cacheBreakReason ?? (messages.length < prevCount ? "history_shrunk" : "history_rewritten"),
+              round,
+              messages: messages.length,
+              prevMessages: prevCount,
+            });
+          }
         }
         this.lastPrefixFp = fp;
+        this.lastPrefixMessages = messages.length;
         const result = await streamChatWithRetry(
           {
             baseUrl: cfg.baseUrl,
@@ -11257,6 +11327,7 @@ export class Kernel {
         pendingSkillText: "",
         pendingMemoryNote: this._pendingMemoryNote,
         lastPrefixFp: "",
+        lastPrefixMessages: 0,
         cacheBreakReason: null,
         lastDeltaEmit: 0,
         reportedThisTurn: false,

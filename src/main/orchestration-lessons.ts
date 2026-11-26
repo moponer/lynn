@@ -11,6 +11,7 @@
  */
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import { renameWithRetry } from "./fs-atomic";
 import * as path from "node:path";
 
 export type OrchestrationLessonKind = "split" | "dispatch" | "accept" | "blocked" | "rework";
@@ -109,7 +110,7 @@ export function appendOrchestrationLessons(
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.tmp`;
     fs.writeFileSync(tmp, next.map((l) => JSON.stringify(l)).join("\n") + "\n", "utf-8");
-    fs.renameSync(tmp, file);
+    renameWithRetry(tmp, file);
   } catch {
     return 0;
   }

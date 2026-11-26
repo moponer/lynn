@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { renameWithRetry } from "./fs-atomic";
 import * as path from "node:path";
 
 /**
@@ -70,7 +71,7 @@ export class ContextStore {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const tmp = `${this.file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(c, null, 2), "utf-8");
-    fs.renameSync(tmp, this.file);
+    renameWithRetry(tmp, this.file);
   }
 
   append(role: StoredTurn["role"], content: string): ContextFile {

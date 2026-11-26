@@ -22,6 +22,7 @@
 //  5. index.json 同样 tmp+rename（索引损坏影响面小，不做 bak，但原子性必须有）。
 // 兼容：constructor 第二参 opts 可选，不传时行为与旧版一致（kernel 接线由主审做）。
 import * as fs from "node:fs";
+import { renameWithRetry } from "./fs-atomic";
 import * as path from "node:path";
 import type { FeedCard } from "../shared/contract";
 import { normalizeFeedCards } from "../shared/feed-clean";
@@ -120,7 +121,7 @@ export class ThreadStore {
     // 原子写（P0-#1）：半截 index 会让群列表整个消失；tmp+rename 保证要么旧要么新。
     const tmp = `${this.indexFile}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify({ threads }, null, 2), "utf-8");
-    fs.renameSync(tmp, this.indexFile);
+    renameWithRetry(tmp, this.indexFile);
   }
 
   get(id: string): ThreadMeta | null {
@@ -327,7 +328,7 @@ export class ThreadStore {
     } catch {
       /* 备份失败降级：主写入照常进行 */
     }
-    fs.renameSync(tmp, file);
+    renameWithRetry(tmp, file);
     this.touch(id);
   }
 

@@ -15,6 +15,7 @@
  */
 
 import * as fs from "node:fs";
+import { renameWithRetry } from "./fs-atomic";
 import * as path from "node:path";
 import type { TaskStatus } from "../shared/contract";
 import type { TaskRecord } from "./task-store";
@@ -114,7 +115,7 @@ export function writeLedgerState(file: string, state: LedgerState): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(state, null, 2), "utf-8");
-  fs.renameSync(tmp, file);
+  renameWithRetry(tmp, file);
 }
 
 /** 追加一条决策（同文去重；超上限丢最旧） */
