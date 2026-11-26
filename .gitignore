@@ -89,3 +89,7 @@ docs/*.md
 
 # 本地参考包 / POC 缓存（pi-agent-flow 2.5.2 tgz 与解压、npm cache；2026-11-25）
 /.scratch/
+
+# 安装包产物（176MB，不入库；本地交付与验证用，release*/ 同理已忽略）
+deliverables/*.exe
+deliverables/*.zip
