@@ -12,6 +12,7 @@ import { PluginWorkbench, type UiPluginEntry } from "./ui-host";
 import { Roster } from "./Roster";
 import { Sheet } from "./Sheet";
 import { ComposerZone } from "./Composer";
+import { PendingStrip } from "./PendingStrip";
 import { ReviewDesk } from "./Review";
 import { TopRail } from "./TopRail";
 import type { StageView, StageViewOption } from "../components/StageSwitch";
@@ -423,6 +424,14 @@ export function DeskView({
               onOpenLedger={() => window.dispatchEvent(new CustomEvent("lynn:open-ledger"))}
             />
           </div>
+          {/* Stage 3：待拍板独立条——钉在输入框上方，不再混进对话流水 */}
+          <PendingStrip
+            decisions={desk.decisions}
+            jobs={jobsHere}
+            onOpen={(jobId) => {
+              if (jobId) setActiveId(jobId);
+            }}
+          />
           <ComposerZone
             // 会话 key 重建输入台（产品行为）：切会话时 @ 文件与图片附件随旧实例卸载清空，
             // 不会把 A 会话选的附件误发进 B 会话；文字草稿则按会话隔离——

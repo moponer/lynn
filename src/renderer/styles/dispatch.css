@@ -4820,3 +4820,43 @@ button.roster-note:focus-visible {
 .feed-summary-chip:hover { background: var(--hover-bg-2); color: var(--ink); }
 .feed-summary-chip.is-action { background: var(--brass-wash); color: var(--brass-text); font-weight: 600; }
 .feed-summary-chip.is-action:hover { background: var(--brass-wash); color: var(--brass-text); }
+
+/* 待拍板独立条（Stage 3）：钉在输入框上方，把"等你拍板"从流水里提出来 */
+.pending-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  margin: 0 var(--sp-6) var(--sp-3);
+  padding: var(--sp-4) var(--sp-5);
+  background: var(--brass-wash);
+  border-radius: var(--r-m);
+}
+.pending-strip-badge { flex: none; font-size: var(--fs-label); font-weight: 600; color: var(--brass-text); }
+.pending-strip-items { flex: 1; min-width: 0; display: flex; gap: var(--sp-3); overflow: hidden; }
+.pending-strip-item {
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--sheet);
+  border: 0;
+  border-radius: var(--r-pill);
+  padding: var(--sp-2) var(--sp-4);
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.pending-strip-item:hover { background: var(--hover-bg-2); color: var(--ink); }
+.pending-strip-more { flex: none; font-size: var(--fs-meta); color: var(--brass-text); }
+.pending-strip-go {
+  flex: none;
+  background: var(--sheet);
+  border: 0;
+  border-radius: var(--r-pill);
+  padding: var(--sp-2) var(--sp-5);
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  color: var(--brass-text);
+  cursor: pointer;
+}
+.pending-strip-go:hover { background: var(--hover-bg-2); }
