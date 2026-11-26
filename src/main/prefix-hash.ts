@@ -53,3 +53,27 @@ export function prefixFingerprint(input: {
     .join(",");
   return djb2(`${tools}|${parts.join("|")}`);
 }
+
+/**
+ * 判断"前缀到底有没有真的断"（2026-11-26）。
+ *
+ * 纯追加对缓存是友好的：前缀没变，只是又长了。把追加记成 `cache_prefix_changed`
+ * 是假警报（实机 13 条全 unknown），真断点（压缩/折叠/换系统提示）反而被淹没。
+ *
+ * 调用方负责算出：
+ *  - prevFp / currentFp：上一轮与本轮整段指纹；
+ *  - overlapFp：把本轮 messages 截到「上一轮长度」再算的指纹。
+ *
+ * 返回：
+ *  - "none"      指纹没变
+ *  - "append"    只有追加（前缀保持，缓存友好）→ 不该记断点
+ *  - "rewritten" 前半段被改写（真断点）→ 必须记，并带原因
+ */
+export function prefixChangeKind(input: {
+  prevFp: string;
+  currentFp: string;
+  overlapFp: string;
+}): "none" | "append" | "rewritten" {
+  if (!input.prevFp || input.prevFp === input.currentFp) return "none";
+  return input.overlapFp === input.prevFp ? "append" : "rewritten";
+}

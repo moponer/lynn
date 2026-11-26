@@ -174,7 +174,12 @@ export async function consultAdvisor(input: ConsultInput, chatFn: AdvisorChatFn 
       { role: "user", content: material },
     ],
     temperature: 0,
-    signal: AbortSignal.timeout(input.timeoutMs ?? 20_000),
+    /**
+     * 2026-11-26：20 秒太紧。实机 16 次顾问调用里 14 次是 "This operation was aborted"，
+     * 也就是每次都卡在超时上——白烧一次完整调用，还什么都看不到。
+     * 顾问是异步旁路（不阻塞验收），等久一点的代价远小于每次都白跑。
+     */
+    signal: AbortSignal.timeout(input.timeoutMs ?? 45_000),
     onDelta: () => {},
   });
   return parseAdvisorReply(res.content);
