@@ -280,6 +280,13 @@ export function DeskView({
   const current = activeId ? desk.jobs.find((j) => j.id === activeId) : undefined;
   const reviewJob = desk.jobs.find((j) => j.id === reviewId);
   const pendingCount = desk.decisions.length + jobsHere.filter((j) => j.action === "accept").length;
+  // 任务线分割用：jobId → 标题。按内容做键稳定引用，避免每帧新对象击穿 FeedView memo
+  const jobTitlesKey = useMemo(() => desk.jobs.map((j) => `${j.id}\u0001${j.title}`).join("\u0002"), [desk.jobs]);
+  const jobTitlesHere = useMemo(() => {
+    const m: Record<string, string> = {};
+    for (const j of desk.jobs) m[j.id] = j.title;
+    return m;
+  }, [jobTitlesKey]);
 
   // 选中的单被删掉/不再上台账时回到频道，别留一张"幽灵详情"在中间。
   useEffect(() => {
@@ -422,6 +429,7 @@ export function DeskView({
                 if (first) setActiveId(first);
               }}
               onOpenLedger={() => window.dispatchEvent(new CustomEvent("lynn:open-ledger"))}
+              jobTitles={jobTitlesHere}
             />
           </div>
           {/* Stage 3：待拍板独立条——钉在输入框上方，不再混进对话流水 */}

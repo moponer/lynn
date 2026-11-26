@@ -4860,3 +4860,22 @@ button.roster-note:focus-visible {
   cursor: pointer;
 }
 .pending-strip-go:hover { background: var(--hover-bg-2); }
+
+/* 任务线线头（Stage 3）：一条细分隔，标出"从这里开始是另一张单的事"，
+   让对话流有层次，而不是一堆同宽同色的卡连成一片。 */
+.feed-jobline {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  margin: var(--sp-5) 0 var(--sp-3);
+  padding-top: var(--sp-3);
+  box-shadow: inset 0 1px 0 var(--edge);
+}
+.feed-jobline-k { flex: none; font-size: var(--fs-label); color: var(--ink-4); }
+.feed-jobline-v {
+  font-size: var(--fs-meta);
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

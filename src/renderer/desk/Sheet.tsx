@@ -107,6 +107,7 @@ export function Sheet({
   runningCount,
   onOpenPending,
   onOpenLedger,
+  jobTitles,
 }: {
   job?: DeskJob;
   feed: FeedCard[];
@@ -158,6 +159,8 @@ export function Sheet({
   onOpenPending?: () => void;
   /** 点「在办」打开左栏台账 */
   onOpenLedger?: () => void;
+  /** 任务线分割（Stage 3）：jobId → 工单标题 */
+  jobTitles?: Record<string, string>;
 }) {
   // 打开工单先看「本会话对话」：用户要改口/调简报时，得先看见自己与风铃说了什么
   const [tab, setTab] = useState("channel");
@@ -296,6 +299,7 @@ export function Sheet({
               onPreview={stableOnPreview}
               turn={stableTurn}
               empty={channelEmpty}
+              jobTitles={jobTitles}
             />
           </FeedScroller>
         </div>

@@ -543,6 +543,7 @@ function isQuietCard(c: FeedCard): boolean {
 type FeedRowSpec =
   | { t: "card"; card: FeedCard; i: number }
   | { t: "quiet"; cards: FeedCard[]; i: number }
+  | { t: "job"; jobId: string; label: string; i: number }
   | { t: "time"; label: string; i: number };
 
 /** "HH:MM" → 分钟数（解析不了给 NaN） */
@@ -558,11 +559,16 @@ function gapMinutes(prev: string, cur: string): number {
   return (b - a + 1440) % 1440;
 }
 
-function buildRows(cards: readonly FeedCard[]): FeedRowSpec[] {
+function buildRows(cards: readonly FeedCard[], jobTitles?: Record<string, string>): FeedRowSpec[] {
   const rows: FeedRowSpec[] = [];
   let run: FeedCard[] = [];
   let runStart = -1;
   let lastAt = "";
+  /** 任务线分割（Stage 3）：同一 jobId 的卡算一条线，切换时插一条细分隔。
+      只在"这条线至少 2 张卡"时才插，避免每张零散卡都头顶一条分割线。 */
+  const jobCount = new Map<string, number>();
+  for (const c of cards) if (c.jobId) jobCount.set(c.jobId, (jobCount.get(c.jobId) ?? 0) + 1);
+  let prevJobId: string | undefined;
   const flush = () => {
     if (run.length) rows.push({ t: "quiet", cards: run, i: runStart });
     run = [];
@@ -575,6 +581,12 @@ function buildRows(cards: readonly FeedCard[]): FeedRowSpec[] {
       rows.push({ t: "time", label: c.createdAt, i });
     }
     lastAt = c.createdAt;
+    // 任务线分割：进入一条新线（且该线 ≥2 张卡）时先画线头
+    if (c.jobId && c.jobId !== prevJobId && (jobCount.get(c.jobId) ?? 0) >= 2) {
+      flush();
+      rows.push({ t: "job", jobId: c.jobId, label: jobTitles?.[c.jobId] ?? c.jobId, i });
+    }
+    prevJobId = c.jobId;
     if (isQuietCard(c)) {
       if (!run.length) runStart = i;
       run.push(c);
@@ -936,6 +948,7 @@ function FeedViewInner({
   onPreview,
   onRefMenu,
   turn,
+  jobTitles,
 }: {
   cards: FeedCard[];
   empty?: React.ReactNode;
@@ -950,6 +963,8 @@ function FeedViewInner({
   onRefMenu?: (taskId: string, ref: string, label: string, x: number, y: number) => void;
   /** 本轮回合：还没开口时在群底显示「正在输入」，别让人对着静屏等 */
   turn?: TurnState;
+  /** 任务线分割（Stage 3）：jobId → 工单标题，用于画"任务线"线头 */
+  jobTitles?: Record<string, string>;
 }) {
   const [showHistory, setShowHistory] = useState(false);
   const [visibleCount, setVisibleCount] = useState(FEED_PAGE_SIZE);
@@ -991,7 +1006,7 @@ function FeedViewInner({
    */
   const mergedVisible = useMemo(() => mergeSystemCards(win.visible), [win.visible]);
   /** 把"过程卡"连续段折成一条可展开行，其余卡片逐条渲染（2026-11-22 群聊化）。 */
-  const rows = useMemo(() => buildRows(mergedVisible), [mergedVisible]);
+  const rows = useMemo(() => buildRows(mergedVisible, jobTitles), [mergedVisible, jobTitles]);
   /**
    * F1 终态索引表（P1-#17②）：jobId → 该 job 最后一张非"进度"卡的下标。
    * 此前每张进度卡 mergedVisible.slice(i+1).some(...)——每帧每卡扫尾，O(n²)；
@@ -1072,6 +1087,17 @@ function FeedViewInner({
         // 过程卡折叠段：一条「过程 · N 条」，人话消息之间不再被机器事件切碎。
         if (row.t === "quiet") {
           return <QuietGroup cards={row.cards} runningIds={runningIds} key={`quiet-${row.cards[0].id}`} />;
+        }
+        // 任务线线头（Stage 3）：清晰标出"从这里开始是另一张单的事"
+        if (row.t === "job") {
+          return (
+            <div className="feed-jobline" key={`job-${row.jobId}-${row.i}`}>
+              <span className="feed-jobline-k">{t("feed.jobLine")}</span>
+              <span className="feed-jobline-v" title={row.label}>
+                {row.label}
+              </span>
+            </div>
+          );
         }
         const c = row.card;
         const i = row.i;
