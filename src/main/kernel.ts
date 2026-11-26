@@ -7268,8 +7268,15 @@ export class Kernel {
    */
   private patrolRounds(): number {
     const raw = Number(process.env.LYNN_PATROL_ROUNDS);
-    const cap = Number.isFinite(raw) && raw >= 4 ? Math.min(Math.floor(raw), 24) : 10;
-    return Math.min(cap, this.agentRounds());
+    /**
+     * 巡检轮次上限（2026-11-26 依据实测收紧）：原来是 10，实测每轮巡检平均 6.3 次模型调用，
+     * 3 小时窗口里巡检吃掉了根 agent 的绝大部分 token（144 次调用 / 2.47M）。
+     * 巡检的定位是「看一眼、顶多催一句」，4 轮够做完 查看→催办→汇报；
+     * 需要更多轮才能处理的，本质上不是巡检，应该走正常任务。
+     * env 保留把手上调，范围 1–24（把下限从 4 放到 1，方便再收紧验证）。
+     */
+    const cap = Number.isFinite(raw) && raw >= 1 ? Math.min(Math.floor(raw), 24) : 4;
+    return Math.max(1, Math.min(cap, this.agentRounds()));
   }
 
   /**
@@ -10895,8 +10902,16 @@ export class Kernel {
         return cfg.baseUrl;
       }
     })();
+    /**
+     * 巡检轮的实际用量（2026-11-26）：巡检是根 agent 最大的 token 来源，必须可度量。
+     * 声明放在 try 外，finally 里才能记账。
+     */
+    let patrolRoundsUsed = 0;
+    let patrolTokens = 0;
+    let patrolCap = 0;
     try {
       const maxRounds = patrol ? this.patrolRounds() : this.agentRounds();
+      patrolCap = maxRounds;
       /**
        * 本回合固定的工具面（2026-11-17 B5）：循环内外都用同一份，前缀不因末轮而变。
        * 巡检回合用精简面（不建队/不招人/不解散/不发插件/不写草稿/不删记忆），其余用全量。
@@ -10967,6 +10982,10 @@ export class Kernel {
           },
         );
         attempts = result.attempts;
+        if (patrol) {
+          patrolRoundsUsed = round + 1;
+          patrolTokens += result.promptTokens + result.completionTokens;
+        }
         this.recordDirectUsage(result, { patrol, usedModel });
         if (result.toolCalls.length > 0) {
           messages.push({
@@ -11045,6 +11064,15 @@ export class Kernel {
       this.patchCard(live, { streaming: false, code: fail.code });
       this.failTurn(fail.code, message, fail.action);
     } finally {
+      if (patrol) {
+        // 巡检收尾记账：轮次 + token（含摘要轮，见上方 summary 分支会再次累加）
+        this.log("metric_patrol_turn", {
+          rounds: patrolRoundsUsed,
+          tokens: patrolTokens,
+          cap: patrolCap,
+          threadId: this.activeTurnThreadId() || this.currentThreadId,
+        });
+      }
       if (this.chatAbort === controller) this.chatAbort = null;
       if (this.curLive() === live) this.setCurLive(null);
       this.setTurn({ activity: undefined, activityName: undefined, activityAt: undefined });
