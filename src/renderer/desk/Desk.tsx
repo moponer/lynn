@@ -413,6 +413,14 @@ export function DeskView({
               onRenameProject={onRenameProject}
               onRefMenu={(taskId, ref, label, x, y) => setRefMenu({ taskId, ref, label, x, y })}
               turn={desk.turn}
+              ledger={desk.ledger}
+              pendingCount={pendingCount}
+              runningCount={desk.running.length}
+              onOpenPending={() => {
+                const first = desk.decisions[0]?.jobId ?? jobsHere.find((j) => j.action === "accept")?.id;
+                if (first) setActiveId(first);
+              }}
+              onOpenLedger={() => window.dispatchEvent(new CustomEvent("lynn:open-ledger"))}
             />
           </div>
           <ComposerZone

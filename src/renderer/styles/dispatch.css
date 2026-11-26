@@ -4788,3 +4788,35 @@ button.roster-note:focus-visible {
 .run-ledger-main small { font-size: var(--fs-meta); color: var(--ink-3); }
 .run-ledger-main .run-ledger-notdone { color: var(--seal-text); }
 .run-ledger-ev { font-size: var(--fs-meta); color: var(--ink-4); flex: none; }
+
+/* 对话流顶部摘要条（Stage 3，2026-11-26）：目标一行 + 在办/待拍板 chip。
+   固定在第一屏，把"这件事到哪了"变成一眼可见，而不是淹没在流水里。 */
+.feed-summary {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-5);
+  padding: var(--sp-4) var(--sp-6);
+  margin-bottom: var(--sp-4);
+  background: var(--desk-3);
+  border-radius: var(--r-m);
+}
+.feed-summary-goal { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: var(--sp-4); }
+.feed-summary-k { flex: none; font-size: var(--fs-label); color: var(--ink-3); }
+.feed-summary-v { font-size: var(--fs-body); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feed-summary-chips { flex: none; display: flex; gap: var(--sp-3); }
+.feed-summary-chip {
+  background: var(--sheet);
+  border: 0;
+  border-radius: var(--r-pill);
+  padding: var(--sp-2) var(--sp-5);
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.feed-summary-chip:hover { background: var(--hover-bg-2); color: var(--ink); }
+.feed-summary-chip.is-action { background: var(--brass-wash); color: var(--brass-text); font-weight: 600; }
+.feed-summary-chip.is-action:hover { background: var(--brass-wash); color: var(--brass-text); }

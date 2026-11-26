@@ -107,6 +107,12 @@ export function Ledger({
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
   /** 左栏视图：会话 / 工单 / 交付箱 / 运行台账（P3） */
   const [view, setView] = useState<"threads" | "jobs" | "outputs" | "ledger">("threads");
+  // 对话流顶部摘要条点「在办」时切到台账视图（Stage 3）：用轻量事件，避免跨层传 prop
+  useEffect(() => {
+    const onOpen = () => setView("ledger");
+    window.addEventListener("lynn:open-ledger", onOpen);
+    return () => window.removeEventListener("lynn:open-ledger", onOpen);
+  }, []);
   const [tq, setTq] = useState("");
   const [hits, setHits] = useState<{ id: string; title: string; hits: string[] }[]>([]);
   const [threadSearching, setThreadSearching] = useState(false);
