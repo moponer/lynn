@@ -62,6 +62,8 @@ export function ReviewDesk({
 
   const ac = r.ac;
   const canReject = what.trim() !== "" && expect.trim() !== "" && deadline.trim() !== "";
+  /** 已经拍过板（归档 / 撤销）：动作区不再出现，别让用户对着"验收归档"发愣——它已经没有意义了 */
+  const settled = job.status === "done" || job.status === "canceled";
 
   return (
     <div className="scene">
@@ -88,7 +90,9 @@ export function ReviewDesk({
             <div className="job on">
               <div className="job-top">
                 <span className="job-id">{t("review.deliverer")}</span>
-                <span className="st st-wait">{job.action === "none" ? t("review.lynxVerifying") : t("review.awaitYou")}</span>
+                <span className={`st ${settled ? "st-done" : "st-wait"}`}>
+                  {settled ? t("seal.doneHead") : job.action === "none" ? t("review.lynxVerifying") : t("review.awaitYou")}
+                </span>
               </div>
               <div className="job-title">
                 {job.member ?? t("review.byLynn")} · {job.memberRole ?? t("review.dispatchRole")}
@@ -144,11 +148,11 @@ export function ReviewDesk({
           <div className="sheet-wrap">
             <div className="sheet">
               <div className="sheet-head">
+                {/* 眉标三段不再夹硬写的 / 分隔符（2026-11-25 用户："该换行的没有"）：
+                    分隔交给 CSS 的 gap，整段才能在窄窗里整段换行，而不是把最后一段挤出纸面。 */}
                 <div className="sheet-eyebrow">
                   <span>{t("review.packWithId", { id: job.id })}</span>
-                  <span style={{ opacity: 0.4 }}>/</span>
                   <span>{t("review.submittedAt", { at: fmtTime(job.at) })}</span>
-                  <span style={{ opacity: 0.4 }}>/</span>
                   <span>{t("review.noEvidenceNoDone")}</span>
                 </div>
                 <h1 className="sheet-title">{job.title}</h1>
@@ -235,6 +239,9 @@ export function ReviewDesk({
         </main>
 
         <aside className="right" style={{ width: 360 }}>
+          {/* 2026-11-25：这张单已经收下（归档 / 撤销）就不再摆动作，只留一句交代。 */}
+          {settled && <div className="sf-result ok" style={{ margin: "12px 0" }}>{t("seal.doneNote")}</div>}
+          {!settled && (
           <div className="right-scroll">
             <div className="panel-h">
               <div className="l">
@@ -340,6 +347,7 @@ export function ReviewDesk({
               </div>
             )}
           </div>
+          )}
         </aside>
       </div>
     </div>

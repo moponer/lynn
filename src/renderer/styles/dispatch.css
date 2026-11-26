@@ -564,10 +564,13 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
   width: 100%; max-width: 908px; margin: 0 auto;
   padding: var(--sp-9) var(--sp-9) 0;
 }
+/* 眉标三段（单号 / 提交时 / 证据口径）长度随内容走，窄窗必须整段换行：
+   2026-11-25 用户："该换行的没有"——原来是 nowrap 一律单行，最后一段被挤出纸面。 */
 .sheet-eyebrow {
   font-family: var(--f-mono); font-size: var(--fs-label); letter-spacing: 0;
   color: var(--ink-3);
-  display: flex; align-items: center; gap: var(--sp-5);
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-5);
+  line-height: 1.5;
 }
 .sheet-eyebrow .team { color: var(--ink-2); }
 .sheet-eyebrow .sep { opacity: .35; }
@@ -1265,8 +1268,12 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
 .cmdk-empty { padding: var(--sp-9) var(--sp-6); font-size: var(--fs-meta); color: var(--ink-4); font-style: normal; text-align: center; }
 .keymap-row { display: flex; gap: var(--sp-8); padding: var(--sp-4) var(--sp-5); font-size: var(--fs-meta); color: var(--ink-2); align-items: baseline; }
 .keymap-row .mono { color: var(--brass-text); min-width: 96px; }
-.sealcard-h { display: flex; align-items: center; justify-content: space-between; }
+.sealcard-h { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-5); min-width: 0; }
+/* 卡片头 = 这张卡现在的状态。朱砂 = 现在轮到你；.is-done = 已拍板，降成中性落款。
+   层级只靠颜色一档拉开：不再叠灰色胶囊（用户已明确否决灰胶囊）。 */
 .sealcard-h .k { font-family: var(--f-mono); font-size: var(--fs-label); letter-spacing: 0; text-transform: none; color: var(--seal-text); }
+.sealcard-h.is-done .k { color: var(--ink-3); }
+.sealcard-h .seal-id { flex: none; color: var(--ink-4); }
 .sealcard-body { display: flex; gap: var(--sp-7); margin-top: var(--sp-6); }
 .sealcard-text { flex: 1; min-width: 0; }
 .sealcard-text .who { font-size: var(--fs-meta); color: var(--ink-3); }
@@ -1285,14 +1292,19 @@ svg.ic.xl { width: var(--ic-xl); height: var(--ic-xl); }
   color: var(--ink-3); margin-bottom: var(--sp-4);
 }
 .accept .k .n { color: var(--ink-4); }
-.accept ul { margin: 0; padding: 0; list-style: none; }
+/* 换行之后一条证据可能占 3 行：列表自己滚动（5 条 × 3 行 ≈ 15em），
+   展开/收起按钮留在列表下方，不被挤到屏幕外。 */
+.accept ul { margin: 0; padding: 0; list-style: none; max-height: 15em; overflow-y: auto; }
 .accept li {
-  display: flex; align-items: center; gap: var(--sp-4); min-width: 0;
+  display: flex; align-items: flex-start; gap: var(--sp-4); min-width: 0;
   font-size: var(--fs-meta); color: var(--ink-2); padding: var(--sp-3) 0; line-height: 1.45;
 }
-/* 22 条长路径必须单行省略：否则整张印章卡被右边缘裁成乱码 */
-.accept li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.accept li svg { flex: none; }
+/* 证据行 = 一份要你签字的清单，不是一段被裁掉的路径。
+   2026-11-25 用户："该排版换行的没有"——单行省略把每条证据都截成半句话，
+   验收时根本读不出它验的是什么。现在按单词边界换行，长路径在斜杠/下划线处断；
+   一条路径可能折成两三行，所以给列表一个上限、自己滚动，别把动作按钮挤出屏幕。 */
+.accept li span { min-width: 0; flex: 1; white-space: normal; overflow-wrap: anywhere; }
+.accept li svg { flex: none; margin-top: 2px; }
 .accept li.ok svg { color: var(--blue-text); }
 .accept li.no svg { color: var(--ink-4); }
 .accept li.bad svg { color: var(--red-text); }
@@ -4756,3 +4768,23 @@ button.roster-note:focus-visible {
   outline: var(--ring-w) solid var(--blue);
   outline-offset: var(--ring-off);
 }
+
+/* 运行台账（P3，2026-11-26）：左栏「台账」视图 —— 目标 / 在办单 / 下一步。
+   只在左栏用，不新造卡片层级；下沉面用 --desk-3。 */
+.run-ledger { padding: var(--sp-6) var(--sp-5); display: flex; flex-direction: column; gap: var(--sp-5); }
+.run-ledger-goal, .run-ledger-next { padding: var(--sp-5); background: var(--desk-3); border-radius: var(--r-m); }
+.run-ledger-k { display: block; font-size: var(--fs-label); color: var(--ink-3); margin-bottom: var(--sp-2); }
+.run-ledger-goal p, .run-ledger-next p { margin: 0; font-size: var(--fs-body); color: var(--ink); line-height: 1.5; overflow-wrap: anywhere; }
+.run-ledger-reanchor { font-size: var(--fs-meta); color: var(--brass-text); background: var(--brass-wash); border-radius: var(--r-s); padding: var(--sp-3) var(--sp-4); }
+.run-ledger-list { display: flex; flex-direction: column; gap: var(--sp-3); }
+.run-ledger-task { display: flex; gap: var(--sp-4); align-items: flex-start; width: 100%; text-align: left; background: none; border: 0; border-radius: var(--r-m); padding: var(--sp-4); cursor: pointer; color: inherit; }
+.run-ledger-task:hover { background: var(--desk-3); }
+.run-ledger-dot { width: var(--sp-5); height: var(--sp-5); border-radius: var(--r-pill); margin-top: var(--sp-3); flex: none; background: var(--ink-4); }
+.run-ledger-task[data-status="in_progress"] .run-ledger-dot { background: var(--blue); }
+.run-ledger-task[data-status="in_review"] .run-ledger-dot { background: var(--seal); }
+.run-ledger-task[data-status="blocked"] .run-ledger-dot { background: var(--red-text); }
+.run-ledger-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
+.run-ledger-main b { font-size: var(--fs-body); font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.run-ledger-main small { font-size: var(--fs-meta); color: var(--ink-3); }
+.run-ledger-main .run-ledger-notdone { color: var(--seal-text); }
+.run-ledger-ev { font-size: var(--fs-meta); color: var(--ink-4); flex: none; }

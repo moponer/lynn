@@ -70,10 +70,16 @@ export function Roster({
   // 只有 in_review 可验收；blocked 只给"停掉/继续"，绝不出现"验收归档"。
   // 用户从台账主动点开别群的单时才跟着走（印章头带回程入口）；自动兜底只挑本群的单，
   // 否则新建群会莫名其妙冒出别群的验收/卡住印章（2026-11-15）。
+  //
+  // 2026-11-25（用户："拍板的事既然风铃做完了，为什么卡片还在"）：
+  // 印章槽只认**还没拍板**的单。快照还没刷新时 action 可能停在 accept，但单已经 done/canceled——
+  // 那也不能把它摆成"等你拍板"；所以兜底挑选显式跳过已归档/已撤销的单。
   const sealJob =
     current && current.action !== "none"
       ? current
-      : desk.jobs.find((j) => j.action !== "none" && (!j.threadId || j.threadId === desk.thread.id));
+      : desk.jobs.find(
+          (j) => j.action !== "none" && j.status !== "done" && j.status !== "canceled" && (!j.threadId || j.threadId === desk.thread.id),
+        );
   // C3：印章头要报"这张单来自哪个会话"——跨会话时给回程入口，同会话不啰嗦
   const sealSource =
     sealJob?.threadId && sealJob.threadId !== desk.thread.id

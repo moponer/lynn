@@ -7,9 +7,16 @@ import { useT } from "../i18n";
 import { Icon } from "../components/Icon";
 import { fmtTime, type DeskDecision, type DeskJob } from "./model";
 
-export function SealHead({ k, id }: { k: string; id?: string }) {
+/**
+ * 卡片头：左 = 这张卡现在的状态，右 = 单号。
+ *
+ * tone 只有两档，对应两种"层级"（2026-11-25 用户："状态类的要么移除，要么加颜色"）：
+ *  · 朱砂（默认）= 现在轮到你，卡片本身是待办；
+ *  · done = 已经拍过板，卡片的落点从"待办"降成"落款"，不能再抢眼睛。
+ */
+export function SealHead({ k, id, tone }: { k: string; id?: string; tone?: "done" }) {
   return (
-    <div className="sealcard-h">
+    <div className={`sealcard-h${tone === "done" ? " is-done" : ""}`}>
       <span className="k">{k}</span>
       {id && <span className="mono seal-id">{id}</span>}
     </div>
@@ -20,7 +27,9 @@ export function SealChecks({ checks, label }: { checks: { ok: boolean; text: str
   const t = useT();
   const [open, setOpen] = useState(false);
   if (checks.length === 0) return null;
-  // 22 条路径铺满整张卡就是"一坨"：先给 5 条，其余点开；每行单行省略，全文进 title
+  // 22 条路径铺满整张卡就是"一坨"：先给 5 条，其余点开。
+  // 行改成完整换行后（2026-11-25：路径被省略号吃掉，"该换行的没换行"），
+  // 5 行最多能占 15 行高，展开/收起必须钉在列表下方一直看得见，否则翻不回来。
   const LIMIT = 5;
   const shown = open ? checks : checks.slice(0, LIMIT);
   return (
@@ -214,12 +223,39 @@ export function AcceptSeal({
   onOpenReview?: () => void;
 }) {
   const t = useT();
+  const settled = job.status === "done" || job.status === "canceled";
   const [rejecting, setRejecting] = useState(false);
   // 预填她留下的打回三要素草稿：改完直接发，不从零写
   const [what, setWhat] = useState(job.rejectDraft?.what ?? "");
   const [expect, setExpect] = useState(job.rejectDraft?.expect ?? "");
   const [deadline, setDeadline] = useState(job.rejectDraft?.deadline ?? "15 分钟");
   const canReject = what.trim() !== "" && expect.trim() !== "" && deadline.trim() !== "";
+
+  // 已经拍过板（归档 / 撤销）的单不能再摆成"等你拍板"：那会让用户以为还有什么要按。
+  // 用户此刻在图纸上打开这张单，卡片就只交代"这单已经收下"，动作一个都不给。
+  if (settled) {
+    return (
+      <div className="sealcard">
+        <SealHead k={t("seal.doneHead")} id={job.id} tone="done" />
+        <div className="sealcard-body">
+          <div className="sealcard-text">
+            <div className="who">
+              <b>{job.member ?? t("seal.member")}</b> {t("seal.submitted")}
+              {job.at ? ` · ${fmtTime(job.at)}` : ""}
+            </div>
+            <div className="ask">{job.title}</div>
+            <div className="ask ask-sub">{t("seal.doneNote")}</div>
+          </div>
+        </div>
+        {onOpenReview && (
+          <button type="button" className="seal-review-link" onClick={onOpenReview}>
+            {t("seal.openReview")}
+          </button>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="sealcard">
       <SealHead k={t("seal.acceptHead")} id={job.id} />
