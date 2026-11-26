@@ -8,7 +8,7 @@ import { Toolkit, TOOLKIT_SCHEMAS, resolveReadable, resolveWithin, type ToolkitO
 import { renderLessons, type Lesson } from "./member-pool";
 import { memberSurface, searchTools, TOOL_SEARCH_SCHEMA } from "./tool-search";
 import { ToolRegistry } from "./tool-registry";
-import { MEMBER_REPORT_HEAD_LINE, MEMBER_REPORT_MARKER_SLASH } from "../shared/member-report";
+import { MEMBER_REPORT_HEAD_LINE, MEMBER_REPORT_MARKER_SLASH, normalizeReportList, type MemberReportStructured } from "../shared/member-report";
 import type { MemberPermissionDecision, MemberPermissionRequest } from "./permission-policy";
 import {
   numberAcceptance,
@@ -404,6 +404,8 @@ export interface MemberRunResult {
    * 不要当成成员没交回报（更不要打回）。
    */
   crashed?: boolean;
+  /** 结构化回报（P1 v2）：notDone 用于自动打回清单，nextSteps 用于下一次派单 */
+  structured?: MemberReportStructured;
 }
 
 /** 一条已确认事实：读过哪一段 / 写过哪个文件（重派时据此避免重复勘察） */
@@ -504,6 +506,27 @@ const SUBMIT_REPORT_SCHEMA: ToolSchema = {
             },
             required: ["pass"],
           },
+        },
+        files: {
+          type: "array",
+          items: { type: "string" },
+          description: "可选（结构化回报 v2）：关键文件（读过/写过/产出），回报卡上给人看",
+        },
+        actions: {
+          type: "array",
+          items: { type: "string" },
+          description: "可选（v2）：做过的关键动作，一句话一条",
+        },
+        notDone: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "可选（v2）：未完成项。验收会直接拿它生成打回清单；有值时正文不能标【完成】（补完或改【完成有保留】/【受阻】）",
+        },
+        nextSteps: {
+          type: "array",
+          items: { type: "string" },
+          description: "可选（v2）：建议下一步（下一轮/下一次派单直接用）",
         },
       },
       required: ["text", "evidence"],
@@ -1096,6 +1119,7 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
   let finalEvidence: string[] = [];
   let finalDeliverables: string[] = [];
   let finalChecks: AcceptanceCheck[] = [];
+  let finalStructured: MemberReportStructured | undefined;
   /**
    * 中途发言的硬闸（2026-11-16）：每单 8 条、每轮 1 条、同句不重复。
    * 这些数字不是审美，是"终止条件"——AutoGen 的群聊教训：没有上限的对话会一直说到预算烧完。
@@ -1246,7 +1270,20 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
       const scrubbed = scrubProfanity(String(args.text ?? "").trim());
       const text = scrubbed.text;
       const evidence = (Array.isArray(args.evidence) ? args.evidence : []).map(String).filter(Boolean);
+      // 结构化回报 v2（P1）：可选；先截断/去重，再参与"完成 vs 未完成"一致性校验
+      const structured = {
+        files: normalizeReportList(args.files, 20, 200),
+        actions: normalizeReportList(args.actions, 20, 200),
+        notDone: normalizeReportList(args.notDone, 20, 200),
+        nextSteps: normalizeReportList(args.nextSteps, 10, 200),
+      };
       if (!text) return "回报正文不能为空。";
+      if (/^【完成】/.test(text.trimStart()) && structured.notDone.length) {
+        return (
+          `拒收回报：正文标了【完成】，但 notDone 里还有 ${structured.notDone.length} 项未完成` +
+          `（${structured.notDone.slice(0, 3).join("；")}）。补完再交，或改标【完成有保留】/【受阻】并保留 notDone。`
+        );
+      }
       /**
        * 失败命令闸（2026-11-23 P0）：带着非零退出的命令报【完成】，是"脚本崩了却报完成"
        * 的典型形态（实机前端任务脚本 error 仍交回报）。结构化结果已经知道退出码，不必再猜。
@@ -1443,6 +1480,9 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
       finalReport = checksBlock ? `${text}\n\n核对清单：\n${checksBlock}` : text;
       finalEvidence = evidence;
       finalDeliverables = deliverables;
+      if (structured.files.length || structured.actions.length || structured.notDone.length || structured.nextSteps.length) {
+        finalStructured = structured;
+      }
       return scrubbed.hit
         ? "回报已收下（正文里的脏话已替换成※：说话可以冲、可以难听，别用脏字）。本轮执行结束。"
         : "回报已收下，本轮执行结束。";
@@ -1929,6 +1969,7 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
             producedFiles: writtenFiles.slice(),
             facts: facts.slice(),
             checks: finalChecks,
+            ...(finalStructured ? { structured: finalStructured } : {}),
           };
         }
         messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: outcome });
@@ -1959,6 +2000,7 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
         producedFiles: writtenFiles.slice(),
         facts: facts.slice(),
         checks: finalChecks,
+        ...(finalStructured ? { structured: finalStructured } : {}),
       };
     }
     if (input.signal?.aborted) {

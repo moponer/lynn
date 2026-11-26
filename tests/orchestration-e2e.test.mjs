@@ -118,3 +118,30 @@ test("端到端：打回已 done 的单被拒（状态校验），in_review 正�
     assert.match(rej2, /不能打回/, "done 单拒打回: " + rej2);
   } finally { await kernel.dispose(); }
 });
+
+test("端到端：submit_report v2 的 notDone 进 check_progress，并在打回时自动生成 reworkFocus", async () => {
+  const { root, kernel, tasks } = setup();
+  try {
+    await kernel.init();
+    const proj = tmp(); kernel.handle("project.setRoot", { root: proj });
+    kernel.memberChatFn = scriptedChat([
+      { toolCalls: [tc("1", "write_file", { path: "out.md", content: "# 产物\n" })] },
+      { toolCalls: [tc("2", "submit_report", {
+        text: "【完成有保留】先交一版，表 B 还差日期列",
+        deliverables: ["out.md"],
+        notDone: ["表 B 缺日期列"],
+        nextSteps: ["补 2024 年数据"],
+      })] },
+    ]);
+    const tid = dispatch(kernel, "WO-V2");
+    await until(() => tasks.get(tid)?.status === "in_review", 10000, "待审");
+
+    const cp = String(kernel.runTool("check_progress", { teamId: "t1", taskId: tid }));
+    assert.match(cp, /表 B 缺日期列/, "check_progress 应带 notDone");
+    assert.match(cp, /补 2024 年数据/, "check_progress 应带 nextSteps");
+
+    const rej = String(kernel.runTool("accept_or_reject", { teamId: "t1", taskId: tid, member: "林工", verdict: "reject", what: "表 B 未完成", expect: "补日期列", deadline: "10 分钟" }));
+    assert.deepEqual(tasks.get(tid).reworkFocus?.items, ["表 B 缺日期列"], "未填 failedChecks 时用 notDone 自动生成");
+    assert.match(rej, /来自成员 notDone/, rej);
+  } finally { await kernel.dispose(); }
+});

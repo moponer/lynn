@@ -59,8 +59,10 @@ export interface LedgerTaskView {
   acceptance: string[];
   lastReport?: string;
   reportState?: string;
-  /** 本轮只重做的未过项 */
+  /** 本轮只重做的未过项（打回清单；没有打回时用成员结构化回报的 notDone） */
   notDone: string[];
+  /** 成员结构化回报里的下一步（P1 v2） */
+  nextSteps?: string[];
   /** 0–100（仅内存里的实时进度） */
   progress?: number;
   /** 阶段账摘要 */
@@ -226,7 +228,8 @@ export function buildLedgerView(input: {
         acceptance: t.acceptance ?? [],
         ...(lastReport ? { lastReport: clip(lastReport, 600) } : {}),
         ...(run?.reportState ? { reportState: run.reportState } : {}),
-        notDone: t.reworkFocus?.items ?? [],
+        notDone: t.reworkFocus?.items ?? run?.structured?.notDone ?? [],
+        ...(run?.structured?.nextSteps?.length ? { nextSteps: run.structured.nextSteps.slice(0, 8) } : {}),
         ...(t.member && progressOf ? (() => {
           const p = progressOf(t.member);
           return p === undefined ? {} : { progress: Math.max(0, Math.min(100, Math.round(p))) };
@@ -280,6 +283,7 @@ function renderTaskLine(t: LedgerTaskView, full: boolean): string {
   const extra: string[] = [];
   if (t.acceptance.length) extra.push(`验收：${t.acceptance.map((a) => clip(a, 40)).join("；")}`);
   if (t.notDone.length) extra.push(`未过项：${t.notDone.map((a) => clip(a, 40)).join("；")}`);
+  if (t.nextSteps?.length) extra.push(`下一步：${t.nextSteps.map((a) => clip(a, 40)).join("；")}`);
   return extra.length ? `${line}\n  ${extra.join("\n  ")}` : line;
 }
 
@@ -330,6 +334,7 @@ export function ledgerTasksJson(view: LedgerView): string {
         stage: t.stage,
         lastReport: t.lastReport ? clip(t.lastReport, 200) : undefined,
         notDone: t.notDone.length ? t.notDone : undefined,
+        nextSteps: t.nextSteps?.length ? t.nextSteps : undefined,
       })),
       nextAction: view.nextAction,
     },

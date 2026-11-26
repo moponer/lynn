@@ -6318,6 +6318,7 @@ export class Kernel {
               lastReport: result.report,
               facts: result.facts,
               deliverables: result.deliverables,
+              structured: result.structured,
             });
           } else if (result.status === "turn_limit") {
             this.setTaskRun(taskId, { type: "block", reason: "轮次/预算用尽未交回报", reportState: "plain" });
@@ -6429,11 +6430,29 @@ export class Kernel {
             .replace(/\s+/g, " ")
             .split(/[。！？\n]/)[0]
             .slice(0, 36);
+          /**
+           * 结构化回报（P1 v2）：把 notDone / nextSteps 直接摆到回报卡上——
+           * 用户与风铃都不用再从散文里手抄；打回时这些 notDone 还能自动变成重做清单。
+           */
+          const st = result.structured;
+          const structuredTail =
+            st && (st.files.length || st.actions.length || st.notDone.length || st.nextSteps.length)
+              ? [
+                  st.files.length ? `**关键文件**：${st.files.map((f) => `\`${f}\``).join("、")}` : "",
+                  st.actions.length ? `**动作**：\n${st.actions.map((a) => `- ${a}`).join("\n")}` : "",
+                  st.notDone.length
+                    ? `**未完成（${st.notDone.length}）**：\n${st.notDone.map((x) => `- ${x}`).join("\n")}`
+                    : "",
+                  st.nextSteps.length ? `**下一步**：\n${st.nextSteps.map((x) => `- ${x}`).join("\n")}` : "",
+                ]
+                  .filter(Boolean)
+                  .join("\n\n")
+              : "";
           this.cardTo(runThreadId, {
             kind: "tool", badge: "回报", jobId: taskId,
             title: `${member} 回报 · ${taskId}`,
             meta: `${result.turns} 轮 · ${used}s`,
-            body: result.report.slice(0, 1500),
+            body: result.report.slice(0, 1500) + (structuredTail ? `\n\n${structuredTail}` : ""),
             author: this.memberAuthor(teamId, member),
             /**
              * 验收对象必须说对（2026-11-16 用户：「成员回报指向非正确的验收对象」）：
@@ -8542,6 +8561,9 @@ export class Kernel {
               ...(rec.reworkFocus?.items.length
                 ? { reworkFocus: `本轮只重做 ${rec.reworkFocus.items.length} 条未过项` }
                 : {}),
+              // 结构化回报 v2：成员自己列的未完成/下一步，让风铃不必从散文里手抄
+              ...(rec.run?.structured?.notDone?.length ? { notDone: rec.run.structured.notDone } : {}),
+              ...(rec.run?.structured?.nextSteps?.length ? { nextSteps: rec.run.structured.nextSteps } : {}),
               /**
                * 派生关系（2026-11-19 今日复盘）：让风铃查一张单时能看到
                * 它的父单与子单，不再出现"我没派过的单"漏跟。
@@ -8946,6 +8968,8 @@ export class Kernel {
          *    并把未过项记在单上，重派时只重做这几条——这才是"打回只重做未过项"。
          */
         const tidForStage = String(args.taskId);
+        let reworkCount = 0;
+        let reworkAuto = false;
         if (args.verdict === "reject") {
           try {
             const cur = this.taskStore.get(tidForStage);
@@ -8956,12 +8980,17 @@ export class Kernel {
                 reopenStage(cur.stagePlan, redoId, `打回：${String(args.what ?? "").slice(0, 120)}`),
               );
             }
-            const failed = (Array.isArray(args.failedChecks) ? args.failedChecks : []).map(String).filter(Boolean);
+            const explicit = (Array.isArray(args.failedChecks) ? args.failedChecks : []).map(String).filter(Boolean);
+            // 结构化回报 v2：风铃没手填 failedChecks 时，直接用成员报的 notDone 生成打回清单
+            const auto = explicit.length ? [] : (this.taskStore.get(tidForStage)?.run?.structured?.notDone ?? []);
+            const failed = (explicit.length ? explicit : auto).slice(0, 12);
+            reworkCount = failed.length;
+            reworkAuto = !explicit.length && failed.length > 0;
             if (failed.length) {
               this.taskStore.setReworkFocus(tidForStage, failed);
               this.taskCase.append(tidForStage, {
                 kind: "note",
-                text: `本轮只重做未过项（${failed.length} 条）：${failed.join("；")}`,
+                text: `本轮只重做未过项（${failed.length} 条${reworkAuto ? "，来自成员 notDone" : ""}）：${failed.join("；")}`,
               });
             }
             /**
@@ -9062,8 +9091,8 @@ export class Kernel {
               ? "已代验归档：这张单结案，不再占用用户。整件事做完后用 report_to_user 把最终结果汇报给她，她只对那一份拍板。"
               : `验收结论已记录，但没能归档（${whyNot}）。先补齐可说清的证据，或确认这张单确实在待验状态。`
             : `已打回，并写清了改什么、期望什么、时限。让 ${args.taskId ?? "这张单"} 的原成员重做时，用 assign_task 带 reworkTaskId=${String(args.taskId ?? "")} 在同一张单上重派（状态与卷宗都留在这张单里），不要新开工单。` +
-              ((Array.isArray(args.failedChecks) ? args.failedChecks : []).length
-                ? "已记下未过项：重派时成员只重做这几条，已通过的部分不推翻。"
+              (reworkCount
+                ? `已记下未过项${reworkAuto ? "（来自成员 notDone）" : ""}：重派时成员只重做这几条，已通过的部分不推翻。`
                 : "没填 failedChecks：成员拿不到「只改哪几条」，会整段重做——下次填上。");
         return stageTail ? `${reply}\n阶段：${stageTail}` : reply;
       }

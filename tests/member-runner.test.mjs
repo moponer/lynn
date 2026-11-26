@@ -502,3 +502,41 @@ test("runMemberTask：硬截止到点+宽限结束 → status timeout，保留�
   assert.match(r.report, /已读完材料/, "最后文本不能丢");
   assert.equal(r.error, "timeout");
 });
+
+test("submit_report v2：structured 进结果；【完成】带 notDone 被拒", async () => {
+  const wd = tmpWorkdir();
+  const chat = scriptedChat([
+    {
+      toolCalls: [
+        tc("1", "submit_report", { text: "【完成】都做完了", evidence: [], notDone: ["表 B 日期列还没补"] }),
+      ],
+    },
+    {
+      toolCalls: [
+        tc("2", "submit_report", {
+          text: "【完成有保留】表 B 待补",
+          evidence: [],
+          notDone: ["表 B 日期列还没补"],
+          nextSteps: ["补 2024 年数据"],
+          files: ["a.md"],
+          actions: ["核对了表 A"],
+        }),
+      ],
+    },
+  ]);
+  const r = await runMemberTask({
+    profile: profile(),
+    brief: "出对账表",
+    deadline: "今天",
+    tools: ["write_file"],
+    workdir: wd,
+    model: { baseUrl: "http://x", apiKey: "k", model: "m" },
+    chatFn: chat,
+  });
+  assert.equal(r.status, "reported");
+  assert.equal(r.turns, 2, "第一次【完成】带 notDone 必须被拒，第二次才收");
+  assert.deepEqual(r.structured.notDone, ["表 B 日期列还没补"]);
+  assert.deepEqual(r.structured.nextSteps, ["补 2024 年数据"]);
+  assert.deepEqual(r.structured.files, ["a.md"]);
+  assert.deepEqual(r.structured.actions, ["核对了表 A"]);
+});

@@ -34,6 +34,8 @@ export interface TaskFact {
   at: number;
 }
 
+import type { MemberReportStructured } from "../shared/member-report";
+
 export interface TaskRunState {
   phase: RunPhase;
   /** 这是第几次执行尝试（派单/续跑 +1；回报/验收不涨） */
@@ -44,6 +46,8 @@ export interface TaskRunState {
   reason?: string;
   /** 最近一次回报正文（截断；重派/恢复时给下一轮看） */
   lastReport?: string;
+  /** 结构化回报（P1）：notDone 用于打回清单，nextSteps 用于下一次派单 */
+  structured?: MemberReportStructured;
   /** 本单跨轮累积的事实账本（重启后仍可用） */
   facts?: TaskFact[];
   /** 最近一次交的交付物（重派时别丢） */
@@ -60,7 +64,7 @@ export function initialRunState(): TaskRunState {
 export type RunEvent =
   | { type: "dispatch" }
   | { type: "resume" }
-  | { type: "report"; reportState: RunReportState; lastReport?: string; facts?: TaskFact[]; deliverables?: string[] }
+  | { type: "report"; reportState: RunReportState; lastReport?: string; facts?: TaskFact[]; deliverables?: string[]; structured?: MemberReportStructured }
   | { type: "verification"; verification: AcceptanceCheck[]; lastReport?: string }
   | { type: "verify" }
   | { type: "accept" }
@@ -84,6 +88,8 @@ export function transitionRun(prev: TaskRunState | undefined, event: RunEvent): 
     ...(cur.lastReport ? { lastReport: cur.lastReport } : {}),
     ...(cur.reportState ? { reportState: cur.reportState } : {}),
     ...(cur.verification?.length ? { verification: cur.verification } : {}),
+    // 结构化回报（P1）：后续 verify/accept/reject 不能把它冲掉
+    ...(cur.structured ? { structured: cur.structured } : {}),
   };
   switch (event.type) {
     case "dispatch":
@@ -102,6 +108,7 @@ export function transitionRun(prev: TaskRunState | undefined, event: RunEvent): 
         ...(event.facts?.length ? { facts: event.facts } : {}),
         ...(event.deliverables?.length ? { deliverables: event.deliverables } : {}),
         ...(event.lastReport ? { lastReport: event.lastReport.slice(0, 8000) } : {}),
+        ...(event.structured ? { structured: event.structured } : {}),
         phase: stuck ? "blocked" : "reported",
         attempt: cur.attempt,
         reportState: event.reportState,

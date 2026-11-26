@@ -124,6 +124,33 @@ test("list_tasks 的 JSON 可机读，且不泄漏验收全文", () => {
   assert.equal(parsed.tasks[0].acceptance, undefined);
 });
 
+test("结构化回报：没有 reworkFocus 时用成员 notDone，nextSteps 进 JSON", () => {
+  const view = buildLedgerView({
+    threadId: "th-1",
+    tasks: [
+      task({
+        run: {
+          phase: "reported",
+          attempt: 1,
+          updatedAt: "2026-11-26T00:00:00.000Z",
+          structured: {
+            files: ["a.md"],
+            actions: ["核对了表 A"],
+            notDone: ["表 B 缺日期列"],
+            nextSteps: ["补 2024 年数据"],
+          },
+        },
+      }),
+    ],
+  });
+  assert.deepEqual(view.tasks[0].notDone, ["表 B 缺日期列"]);
+  assert.deepEqual(view.tasks[0].nextSteps, ["补 2024 年数据"]);
+
+  const parsed = JSON.parse(ledgerTasksJson(view));
+  assert.deepEqual(parsed.tasks[0].nextSteps, ["补 2024 年数据"]);
+  assert.match(renderLedgerBrief(view, { full: true }), /下一步：补 2024 年数据/);
+});
+
 test("决策追加去重、超上限丢最旧、坏文件当空台账", async () => {
   const fs = await import("node:fs");
   const os = await import("node:os");

@@ -81,3 +81,41 @@ export function parseMemberReportState(text: string | undefined | null, headChar
 export function isMemberReportStateStuck(state: MemberReportState | "plain"): boolean {
   return state === "blocked" || state === "missing";
 }
+
+/**
+ * 结构化回报（P1，2026-11-26）：submit_report 的可选字段。
+ *
+ * 为什么不复刻 pi-agent-flow 的 20 个字段：Lynn 的验收契约已经是
+ * acceptance/checks 那套，这里只补 4 个"验收与续派真正会读"的：
+ *  - notDone：验收直接拿它生成打回清单（风铃不再手抄）；
+ *  - nextSteps：下一轮/下一次派单的直接输入；
+ *  - files / actions：回报卡上给人看的证据索引（不替代 evidence/deliverables）。
+ */
+export interface MemberReportStructured {
+  files: string[];
+  actions: string[];
+  notDone: string[];
+  nextSteps: string[];
+}
+
+/** 截断/去重/去空：结构化字段是"控制回路"，不是自由文本，先规整再落库 */
+export function normalizeReportList(value: unknown, maxItems = 20, maxChars = 200): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const s = item.replace(/\s+/g, " ").trim().slice(0, maxChars);
+    if (!s || out.includes(s)) continue;
+    out.push(s);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+/** 四个字段是否全空（全空就不落库，避免给旧单凭空加一个空结构） */
+export function isEmptyReportStructured(s: MemberReportStructured | undefined): boolean {
+  return (
+    !s ||
+    (s.files.length === 0 && s.actions.length === 0 && s.notDone.length === 0 && s.nextSteps.length === 0)
+  );
+}
