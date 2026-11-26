@@ -503,8 +503,7 @@ test("runMemberTask：硬截止到点+宽限结束 → status timeout，保留�
   assert.equal(r.error, "timeout");
 });
 
-test("submit_report v2：structured 进结果；【完成】带 notDone 被拒", async () => {
-  const wd = tmpWorkdir();
+test("submit_report v2：structured 进结果；【完成】带 notDone 被拒", async () => {  const wd = tmpWorkdir();
   const chat = scriptedChat([
     {
       toolCalls: [
@@ -539,4 +538,40 @@ test("submit_report v2：structured 进结果；【完成】带 notDone 被拒",
   assert.deepEqual(r.structured.nextSteps, ["补 2024 年数据"]);
   assert.deepEqual(r.structured.files, ["a.md"]);
   assert.deepEqual(r.structured.actions, ["核对了表 A"]);
+});
+
+test("循环闸：同工具同参第 3 次提示、第 5 次中止（只许交回报）", async () => {
+  const wd = tmpWorkdir();
+  fs.writeFileSync(path.join(wd, "a.txt"), "x", "utf-8");
+  const calls = [];
+  const events = [];
+  const chat = scriptedChat([
+    { toolCalls: [tc("1", "list_dir", {})] },
+    { toolCalls: [tc("2", "list_dir", {})] },
+    { toolCalls: [tc("3", "list_dir", {})] },
+    { toolCalls: [tc("4", "list_dir", {})] },
+    { toolCalls: [tc("5", "list_dir", {})] },
+    { toolCalls: [tc("6", "submit_report", { text: "【完成有保留】循环闸触发", evidence: [] })] },
+  ]);
+  const r = await runMemberTask({
+    profile: profile({ limits: { maxTurns: 6, budgetTokens: 100000, wallClockMin: 10 } }),
+    brief: "反复列目录",
+    deadline: "今天",
+    tools: ["list_dir"],
+    workdir: wd,
+    model: { baseUrl: "http://x", apiKey: "k", model: "m" },
+    chatFn: chat,
+    onToolCall: (ev) => calls.push(ev),
+    onEvent: (ev) => events.push(ev),
+  });
+  assert.equal(r.status, "reported");
+  const listCalls = calls.filter((c) => c.name === "list_dir");
+  const executed = listCalls.filter((c) => !/循环闸/.test(c.outcome));
+  assert.equal(executed.length, 4, "第 5 次 list_dir 应被循环闸中止，不再真正执行");
+  assert.ok(listCalls.some((c) => /循环闸/.test(c.outcome)), "第 5 次要留下中止记录");
+  assert.ok(
+    executed.some((c) => /循环提醒/.test(c.outcome)),
+    "第 3 次结果应带「换个做法」提示",
+  );
+  assert.ok(events.some((e) => /循环闸/.test(e.text)), "中止时应发一条 note");
 });

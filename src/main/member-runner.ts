@@ -19,6 +19,7 @@ import {
 } from "./acceptance-contract";
 import { scrubProfanity, voicePromptBlock } from "../shared/member-voice";
 import { appendRunJournal, type RunJournalToolCall } from "./run-journal";
+import { normalizeToolArgs, ToolLoopGuard } from "./tool-loop-guard";
 
 /**
  * 成员运行时（M0-09：单层派单真实执行）。
@@ -1136,6 +1137,8 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
 
   /** 本轮工具动作（journal 用）：与 onToolCall 同一处记 ok/ms，崩溃兜底才有"最后动作" */
   let turnToolCalls: RunJournalToolCall[] = [];
+  /** 工具循环闸（P2）：同工具+同参+同结果 3 次提示、5 次中止 */
+  const toolLoopGuard = new ToolLoopGuard();
   /** 运行 journal（P1，2026-11-26）：每轮一条；写失败不影响执行 */
   const journalTurn = (
     assistantText: string,
@@ -1499,6 +1502,20 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
     if (!input.tools.includes(name)) {
       return `工具 ${name} 不在本次分配清单里（本次只有：${input.tools.join("、")}）。需要的话在回报里写 ESCALATE 说明原因。`;
     }
+    /**
+     * 工具循环闸（P2，2026-11-26）：同工具+同参+同结果连续 3 次提示换做法，
+     * 第 5 次直接中止并只许 submit_report（不再把轮次烧在同一次调用上）。
+     */
+    const guardKey = normalizeToolArgs(args);
+    const guardBefore = toolLoopGuard.before(name, guardKey);
+    if (guardBefore.action === "abort") {
+      closingOnly = true;
+      input.onEvent?.({ kind: "note", text: `循环闸：${name} 同参数已连续 5 次同结果，已中止；要求立刻交回报` });
+      return (
+        `【循环闸】同一工具（${name}）同一参数已连续 5 次得到相同结果，已中止本次调用。` +
+        "不要再重试；立刻用 submit_report 交回当前已确认的结论（未完成也交，写清做到哪、卡在哪）。"
+      );
+    }
     try {
       // 先报"开始"：一条命令跑 100s 时，只在返回后打点会让界面完全静止（实机被当成卡死）
       const head =
@@ -1534,6 +1551,11 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
           clearInterval(timer);
         }
       })();
+      const guardAfter = toolLoopGuard.after(name, guardKey, String(out ?? ""));
+      const guardHint =
+        guardAfter.action === "warn"
+          ? "\n\n【循环提醒】同一工具+同一参数已连续 3 次得到相同结果。换一种做法（换路径/换参数/先判断再重试）；第 5 次会被中止，只剩 submit_report。"
+          : "";
       if (name === "write_file" || name === "edit_file") {
         const ch = toolkit.changes().at(-1);
         const rel = String(args.path ?? "");
@@ -1558,11 +1580,17 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
       }
       // read_file 已在工具层按字符预算切页（连续前缀 + 下一页 offset），
       // 再走 12K 头尾腰斩会把中间段静默丢掉——2026-11-23 的 34,816 字符事故就出在这。
-      return name === "read_file" ? String(out) : clipToolOutput(String(out));
+      const shown = name === "read_file" ? String(out) : clipToolOutput(String(out));
+      return guardHint ? `${shown}${guardHint}` : shown;
     } catch (err) {
       const msg = `工具执行失败：${err instanceof Error ? err.message : String(err)}`;
       lastStructured = { ok: false, text: msg, code: "tool_error" };
-      return msg;
+      const guardAfter = toolLoopGuard.after(name, guardKey, msg);
+      const guardHint =
+        guardAfter.action === "warn"
+          ? "\n\n【循环提醒】同一工具+同一参数已连续 3 次得到相同结果。换一种做法（换参数/修命令/先判断）；第 5 次会被中止，只剩 submit_report。"
+          : "";
+      return guardHint ? `${msg}${guardHint}` : msg;
     }
   };
 
