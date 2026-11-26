@@ -28,6 +28,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { unpackedPath } from "./unpack-path";
 
 export type SandboxMode = "appcontainer" | "restricted" | "jobonly" | "off";
 
@@ -104,6 +105,12 @@ function candidatePaths(appRoot?: string): string[] {
   if (appRoot) out.push(path.join(appRoot, "sandbox-exec.exe"));
   // __dirname 在 dist/main 下；helper 与它同级放在 dist/
   out.push(path.join(__dirname, "..", "sandbox-exec.exe"));
+  /**
+   * 打包后（2026-11-26 修）：`__dirname` 在 app.asar/dist/main，同级的 dist/sandbox-exec.exe
+   * 只在 asar 里，**子进程 exec 不了**，于是沙箱探测一路 degraded（实机 11 次）。
+   * 真正的可执行副本在 app.asar.unpacked/dist/ 下（asarUnpack 已列 dist/sandbox-exec.exe）。
+   */
+  out.push(unpackedPath(path.join(__dirname, "..", "sandbox-exec.exe")));
   out.push(path.join(process.cwd(), "dist", "sandbox-exec.exe"));
   out.push(path.join(process.cwd(), "native", "sandbox-exec", "target", "release", "sandbox-exec.exe"));
   return [...new Set(out)];

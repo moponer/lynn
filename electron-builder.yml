@@ -7,24 +7,25 @@ directories:
   output: release
   buildResources: build
 
-# asar 打包（2026-11-16）：此前为 false —— RPC 子进程要用「真文件路径」加载 Pi 官方
-# rpc-entry.js 与 agent/extensions/lynn-bridge.mjs，asar 内那些路径对 node 子进程不存在。
-# 现在主进程统一过 unpackedPath()（src/main/unpack-path.ts）把 app.asar 改写成
-# app.asar.unpacked，配合下面的 asarUnpack 清单即可两全。
-# 下列目录**必须** unpack，漏一个就是装完才炸：
-#   agent/**                        Pi worker / L1 worker / lynn-bridge 扩展（--extension 传真路径）
-#   node_modules/@earendil-works/** Pi 官方 rpc-entry.js 与 SDK
-#   node_modules/typebox/**         lynn-bridge.mjs 与 Pi 运行时直接 import
-#   node_modules/jiti/**            L1 worker 现场编译插件 TS
-#   node_modules/node-screenshots*/**  原生 N-API 二进制（.node 不能从 asar 里 dlopen）
-asar: true
-asarUnpack:
-  - agent/**
-  - node_modules/@earendil-works/**
-  - node_modules/typebox/**
-  - node_modules/jiti/**
-  - node_modules/node-screenshots/**
-  - node_modules/node-screenshots-*/**
+# asar：**关闭**（2026-11-26 决定，有实测依据）。
+#
+# 这条历史值得记住：2026-11-16 曾把 asar 打开，靠 asarUnpack 把子进程要用的路径
+# 逐个解包出来。之后这个清单一路膨胀：agent/** → node_modules/@earendil-works/**
+# → typebox/jiti/node-screenshots → 2026-11-26 又发现 **dist/main、dist/shared 和
+# 17 个成员运行时依赖**也必须解包。每一次漏项都不报错，只是**静默降级**：
+#
+#   ELECTRON_RUN_AS_NODE 子进程没有 asar 补丁 → 从 app.asar.unpacked 里 import 时
+#   → ERR_MODULE_NOT_FOUND → member_worker_fallback → 成员循环退回主进程执行。
+#
+# 线上实测：安装版 41 次成员执行里 **7/7 全部降级**，也就是 P1-#10「成员执行出主进程」
+# 从未真正生效；同期 sandbox_degraded 11 次（helper 也在 asar 里 exec 不了）。
+# 更糟的是「缺包」和「嵌套版本不一致」会以不同面目出现（get-stream 就是嵌套版本冲突），
+# 维护一份永远补不完的清单本身就是 bug 源。
+#
+# 关掉 asar 后：一切是真实文件，子进程的 node 解析就是普通 Node 解析，版本也天然一致。
+# 代价：安装目录文件数变多（≈2300 个）、源码以明文随包分发。对一个本地优先的个人助理
+# 可以接受；若将来要重新开 asar，先跑 `npm run probe:package-worker` 把闭包测出来再开。
+asar: false
 
 files:
   - dist/**/*

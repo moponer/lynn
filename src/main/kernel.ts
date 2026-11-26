@@ -1482,6 +1482,8 @@ export class Kernel {
   /** 会话级记忆快照（见 memorySectionCached）：null = 需要重建 */
   private memorySnapshot: string | null = null;
   private memorySnapshotKey = "";
+  /** 成员子进程首次降级是否已告知（只提醒一次，避免每单刷屏） */
+  private workerFallbackNotified = false;
   /** 运行台账（P0，2026-11-25）：按群懒加载；null = 未加载 */
   private ledgerState: LedgerState | null = null;
   private ledgerThreadId = "";
@@ -6465,6 +6467,25 @@ export class Kernel {
           await handle.started;
         } catch (e) {
           this.log("member_worker_fallback", { taskId, error: e instanceof Error ? e.message : String(e) });
+          /**
+           * 降级必须被看见（2026-11-26）。此前这里只写日志：安装包里 dist/main 没解包，
+           * 成员子进程 100% 起不来，于是每次派单都静默退回主进程——「界面卡顿」照旧，
+           * 而日志里只有一行 fallback，谁也不会去看。现在第一次降级就给一张系统卡，
+           * 并把原因摊开（不假装子进程隔离还在）。
+           */
+          if (!this.workerFallbackNotified) {
+            this.workerFallbackNotified = true;
+            const detail = e instanceof Error ? e.message : String(e);
+            this.cardTo(runThreadId, {
+              kind: "system",
+              systemTone: "error",
+              jobId: taskId,
+              text:
+                `成员子进程没起来，本次及后续派单已降级到主进程执行（界面可能变卡）。\n` +
+                `原因：${detail.slice(0, 300)}\n` +
+                "打包版请确认 asarUnpack 里包含 dist/main、dist/shared 与成员运行时的依赖包；开发态请检查 dist/ 是否完整。",
+            });
+          }
           this.memberWorkers.delete(taskId);
           return runMemberTask(memberInput);
         }

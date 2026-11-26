@@ -64,7 +64,8 @@
     "feishu:watch": "node scripts/run-electron.cjs scripts/feishu-watch-identity.cjs",
     "feishu:diag": "node scripts/run-electron.cjs scripts/feishu-diag.cjs",
     "clean": "node scripts/clean-tmp.mjs",
-    "lint:temp": "node scripts/check-temp-files.mjs"
+    "lint:temp": "node scripts/check-temp-files.mjs",
+    "probe:package-worker": "node scripts/probe-package-worker.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.4.0",
