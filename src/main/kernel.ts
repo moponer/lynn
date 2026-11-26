@@ -78,6 +78,7 @@ import { detectTrailingRepetition, stripTrailingRepetition } from "./repetition"
 import { estimateTaskScale, requiresEvidence, scaleLimits, type EvidencePolicy, type TaskScale } from "./task-scale";
 import { classifyAcceptanceMode, lightAcceptVerdict, splitAcceptanceMust } from "./light-accept";
 import { humanizeStep } from "./step-humanize";
+import { toHumanLine, isCleanHumanLine } from "./card-humanize";
 import {
   createStagePlan,
   finalizeStagePlan,
@@ -2628,9 +2629,21 @@ export class Kernel {
       }
     }
     const seqNo = this.nextSeqIn(feed);
+    /**
+     * 人话/详情强制分流（2026-11-26，原型 B）：用户看到的对话必须是人话，
+     * 技术细节不丢，挂到 detail 由前端默认折叠。
+     *  - 已有 speak（落卡时写好的一句人话）→ 主文本用它；
+     *  - 没有 → 从 body/text 清洗出一句人话（保底）；
+     *  - 原文（body/text）存进 detail，前端"查看详情"才展开。
+     * 语音继续用 speak，行为不变。
+     */
+    const original = String(c.text ?? c.body ?? "").trim();
+    const human = isCleanHumanLine(c.speak) ? String(c.speak).trim() : toHumanLine(original);
     const full: FeedCard = {
       ...c,
       id: `c-${seqNo}`,
+      ...(human && human !== original ? { text: human } : {}),
+      ...(original && original !== human ? { detail: original } : {}),
       // P1-E：seq 与 id 同源（单调），前端按 seq 稳定排序；搬卡只改 seq 不改物理位置。
       seq: seqNo,
       // 2026-11-22（串群二修）：卡自带归属群 id。展示层据此按当前群过滤，

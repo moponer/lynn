@@ -264,6 +264,26 @@ function DispatchBrief({ body, title }: { body: string; title: string }) {
 }
 
 /**
+ * 技术细节折叠（原型 B，2026-11-26）：
+ * 正文只显示人话（c.text），原始数据（c.detail）挂在这里，默认收起。
+ * 用户看到干净的对话，需要核对时点"查看依据"展开。
+ */
+function DetailFold({ text }: { text?: string }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const raw = String(text ?? "").trim();
+  if (!raw) return null;
+  return (
+    <details className="detail-fold" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>{t("feed.detailToggle")}</summary>
+      <div className="detail-fold-body md-wrap">
+        <RichText text={raw} />
+      </div>
+    </details>
+  );
+}
+
+/**
  * 风铃说话的精简呈现（原型 B，2026-11-26）。
  *
  * 用户："群是对话，不是交接文档。" 风铃的话此前走 FoldBody，只有 >420 字才折叠，
@@ -865,6 +885,7 @@ const FeedRow = memo(function FeedRow({
               ) : (
                 <LynnBrief text={c.text ?? ""} />
               )}
+              <DetailFold text={c.detail} />
             </div>
           </div>
         </div>
@@ -963,6 +984,7 @@ const FeedRow = memo(function FeedRow({
               ) : what ? (
                 <span className="feed-text">{what}</span>
               ) : null}
+              <DetailFold text={c.detail} />
             </div>
           </div>
         </div>
@@ -1007,9 +1029,11 @@ const FeedRow = memo(function FeedRow({
           // 派单卡（原型 B）：四段简报是内部契约，不该铺在群里。
           // 展开只给一句人话："让 谁 去 做什么"，全文仍在卷宗/task.brief 里。
           <DispatchBrief body={c.body ?? ""} title={String(c.title ?? "")} />
-        ) : (
-          c.body && <FoldBody text={c.body ?? ""} />
-        )}
+        ) : (c.text || c.body) ? (
+          // 人话/详情分流（原型 B）：c.text 是清洗后的主文本，c.body 是原文兜底。
+          <FoldBody text={c.text || c.body || ""} />
+        ) : null}
+        <DetailFold text={c.detail} />
       </details>
     );
 });

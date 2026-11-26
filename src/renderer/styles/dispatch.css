@@ -4879,3 +4879,29 @@ button.roster-note:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* 技术细节折叠（原型 B）：正文是人话，这里是默认收起的依据原文 */
+.detail-fold { margin-top: var(--sp-3); }
+.detail-fold > summary {
+  list-style: none;
+  cursor: pointer;
+  display: inline-block;
+  font-size: var(--fs-label);
+  color: var(--ink-3);
+  padding: var(--sp-1) var(--sp-3);
+  border-radius: var(--r-pill);
+  background: var(--desk-3);
+}
+.detail-fold > summary::-webkit-details-marker { display: none; }
+.detail-fold > summary:hover { color: var(--ink-2); background: var(--hover-bg); }
+.detail-fold[open] > summary { margin-bottom: var(--sp-3); }
+.detail-fold-body {
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+  line-height: 1.6;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: var(--sp-4);
+  background: var(--desk-3);
+  border-radius: var(--r-m);
+}
