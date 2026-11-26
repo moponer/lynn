@@ -3183,7 +3183,11 @@ export class Kernel {
      */
     const full = this.ledgerNeedsReanchor;
     const ledger = this.renderLedger(full);
-    if (full) this.ledgerNeedsReanchor = false;
+    if (full) {
+      this.ledgerNeedsReanchor = false;
+      // P0 度量：压缩后重锚实际生效（与 pending 成对，脚本看是否漏重锚）
+      this.log("metric_reanchor_applied", { threadId: this.hostThreadKey(), chars: ledger.length });
+    }
     const facts = this.turnFacts();
     const head = ledger
       ? full
@@ -8686,6 +8690,8 @@ export class Kernel {
           focusNote;
         // L2 编排复盘（P3）：新任务/重派时把同项目最近 3 条经验一并交给风铃
         const lessonsNote = this.lessonsBriefForDispatch(taskId);
+        // P0 度量：派单新/重做（脚本据此算重复派单率）
+        this.log("metric_dispatch", { taskId, rework: Boolean(reworkRec), scale, member });
         if (this.settings.getPrefs().autoStart) {
           // 自动开始跳过契约卡；授权状态并进「派单」工具卡统一出，别再刷第二张系统卡。
           return `已按任务契约开工（设置里开启了自动开始）。${this.startAssignment(ctx)}\n任务 ID：${taskId}（系统生成；后续查进度/催办都用它，不要自己编）。${turnHint}${reworkNote}${scaleNote}${evidenceHint}${lessonsNote ? `\n\n${lessonsNote}` : ""}`;
@@ -8741,6 +8747,8 @@ export class Kernel {
       }
       case "check_progress": {
         const taskId = String(args.taskId);
+        // P0 度量：单任务 check_progress 次数（目标 ≤3；脚本 metrics-report 汇总）
+        this.log("metric_check_progress", { taskId, threadId: this.hostThreadKey() });
         const rec = this.taskStore.get(taskId);
         let sig: string;
         if (!rec) {
@@ -10126,6 +10134,7 @@ export class Kernel {
       this.log("compacted", { before, after });
       // 压缩后下一轮用完整台账重锚（只生效一次）：摘要不保证保留目标/在办单/决策
       this.ledgerNeedsReanchor = true;
+      this.log("metric_reanchor_pending", { threadId: this.currentThreadId });
     }
     // 工具卡由 emit("tool") 统一落 feed，这里不重复
   }

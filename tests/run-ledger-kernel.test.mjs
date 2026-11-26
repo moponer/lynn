@@ -72,6 +72,12 @@ test("台账进当轮尾部、system prompt 不变；压缩后重锚只一次；
     const normal = kernel.withTurnFacts("再继续");
     assert.ok(!normal.includes("【压缩后重锚】"), "重锚只生效一次");
 
+    // P0 度量：check_progress 与重锚生效要留下 metric 事件（metrics-report 据此汇总）
+    kernel.runTool("check_progress", { taskId: "t-ledger-1" });
+    const logText = fs.readFileSync(path.join(root, "logs", "agent.log"), "utf-8");
+    assert.match(logText, /metric_check_progress/, "check_progress 应埋点");
+    assert.match(logText, /metric_reanchor_applied/, "重锚生效应埋点");
+
     const list = JSON.parse(kernel.runTool("list_tasks", {}));
     assert.equal(list.tasks[0].id, "t-ledger-1");
     assert.ok(list.nextAction);
