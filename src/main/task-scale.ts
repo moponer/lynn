@@ -83,15 +83,22 @@ export interface ScaleLimits {
   suggestMembers: number;
 }
 
-/** 按规模给执行预算：小任务 8 轮 120K，避免一上来就 15 轮 300K。 */
+/**
+ * 按规模给执行预算（2026-11-26 证据审计后调整）。
+ *
+ * 审计：41 次成员退出里 **7 次 turn_limit（17%）**，成功单轮次 p90 已 16；
+ * 原 medium 12 轮会把"正常偏长"的单提前掐断（实机 12 轮耗尽 3 单、large 18 轮也不够）。
+ * 所以 medium 12→16、large 18→24；预算/墙钟同步上调——否则会出现"轮次够了但预算先到"。
+ * 小任务保持 8 轮 / 120K，不把固定成本抬上去。
+ */
 export function scaleLimits(scale: TaskScale): ScaleLimits {
   switch (scale) {
     case "small":
       return { maxTurns: 8, budgetTokens: 120_000, wallClockMin: 15, suggestMembers: 1 };
     case "large":
-      return { maxTurns: 18, budgetTokens: 300_000, wallClockMin: 30, suggestMembers: 3 };
+      return { maxTurns: 24, budgetTokens: 360_000, wallClockMin: 40, suggestMembers: 3 };
     default:
-      return { maxTurns: 12, budgetTokens: 200_000, wallClockMin: 20, suggestMembers: 2 };
+      return { maxTurns: 16, budgetTokens: 240_000, wallClockMin: 25, suggestMembers: 2 };
   }
 }
 
