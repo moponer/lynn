@@ -121,7 +121,7 @@ test("成员的进展发言落进群里，但不会叫醒风铃（降噪：沉�
     kernel.memberChatFn = scriptedChat([
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 报告\n两条隐患" })] },
       { toolCalls: [tc("2", "post_message", { kind: "update", text: "数据清洗完了，下一步核对总数" })] },
-      { toolCalls: [tc("3", "submit_report", { text: "完成：报告已出", evidence: ["report.md"] })] },
+      { toolCalls: [tc("3", "submit_report", { text: "完成：报告已出", say: "任务清楚了，我准备开工交回结果", evidence: ["report.md"] })] },
     ]);
     const id1 = assign(kernel, "task-1");
     start(kernel, id1);
@@ -300,7 +300,7 @@ test("成员下一轮真的能看到风铃的回答（闭环：不是只写进�
     sawAnswer = input.messages.some((m) => m.role === "user" && String(m.content).includes("按含税口径"));
     return {
       content: "",
-      toolCalls: [tc("2", "submit_report", { text: "已按含税口径做完", evidence: [] })],
+      toolCalls: [tc("2", "submit_report", { text: "已按含税口径做完", say: "任务清楚了，我准备开工交回结果", evidence: [] })],
       promptTokens: 1,
       completionTokens: 1,
     };
@@ -346,7 +346,7 @@ test("成员侧发言硬闸：同轮只说一句、空/超长拒、一单最多 
     ...Array.from({ length: 8 }, (_, i) => ({
       toolCalls: [tc(`p${i}`, "post_message", { kind: "update", text: `进展 ${i}` })],
     })),
-    { toolCalls: [tc("done", "submit_report", { text: "完成", evidence: [] })] },
+    { toolCalls: [tc("done", "submit_report", { text: "完成", say: "任务清楚了，我准备开工交回结果", evidence: [] })] },
   ];
   const result = await runMemberTask({
     profile: {

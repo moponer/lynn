@@ -162,7 +162,7 @@ test("群聊：成员交回报 → 群里以他本人名义发言（带头像）
     await kernel.init();
     kernel.memberChatFn = scriptedChat([
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 月报\nGMV 100.00" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "月报完成，数字来自源表", evidence: ["report.md"] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "月报完成，数字来自源表", say: "任务清楚了，我准备开工交回结果", evidence: ["report.md"] })] },
     ]);
     const id3 = assign(kernel, "task-3");
     start(kernel, id3);

@@ -96,7 +96,7 @@ test("成员循环里真的调得到 glob：结果回到模型，不会被判未
   const chat = async (input) => {
     const script = [
       { toolCalls: [tc("1", "glob", { pattern: "**/*.csv" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "【完成】找到 1 个表格文件", evidence: ["src/orders.csv"] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "【完成】找到 1 个表格文件", say: "任务清楚了，我准备开工交回结果", evidence: ["src/orders.csv"] })] },
     ];
     if (i === 1) seen = input.messages.map((m) => String(m.content ?? "")).join("\n");
     const step = script[Math.min(i++, script.length - 1)];

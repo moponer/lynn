@@ -173,7 +173,7 @@ test("打回后工单回到执行中（真的重做），不是停在卡住", as
     await kernel.init();
     kernel.memberChatFn = scriptedChat([
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 报告" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "审计完成", evidence: ["report.md"] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "审计完成", say: "任务清楚了，我准备开工交回结果", evidence: ["report.md"] })] },
     ]);
     const id1 = assign(kernel, "task-1");
     start(kernel, id1);
@@ -204,7 +204,7 @@ test("验收归档后的系统汇总：报清轮次与交付物，不再只说�
     await kernel.init();
     kernel.memberChatFn = scriptedChat([
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 报告\n两条隐患" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "审计完成", evidence: ["report.md"] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "审计完成", say: "任务清楚了，我准备开工交回结果", evidence: ["report.md"] })] },
     ]);
     const id1 = assign(kernel, "task-1");
     start(kernel, id1);
@@ -232,7 +232,7 @@ test("成员开工第一句就把授权写清（写哪、只能读哪、几轮�
     const script = [
       { toolCalls: [tc("1", "write_file", { path: "out.md", content: "结果" })] },
       { toolCalls: [tc("2", "write_file", { path: "out2.md", content: "结果2" })] },
-      { toolCalls: [tc("3", "submit_report", { text: "完成", evidence: ["out.md"] })] },
+      { toolCalls: [tc("3", "submit_report", { text: "完成", say: "任务清楚了，我准备开工交回结果", evidence: ["out.md"] })] },
     ];
     const step = script[Math.min(i++, script.length - 1)];
     input.messages.push({ role: "assistant", content: step.content ?? null, tool_calls: step.toolCalls });
@@ -290,7 +290,7 @@ test("一张单只有一张进度卡（此前单张单刷到 31 张，148/200 �
     const steps = Array.from({ length: 6 }, (_, i) => ({ toolCalls: [tc(String(i), "list_dir", { path: "." })] }));
     kernel.memberChatFn = scriptedChat([
       ...steps,
-      { toolCalls: [tc("9", "submit_report", { text: "列完了", evidence: [] })] },
+      { toolCalls: [tc("9", "submit_report", { text: "列完了", say: "任务清楚了，我准备开工交回结果", evidence: [] })] },
     ]);
     const id1 = assign(kernel, "task-1");
     start(kernel, id1);
@@ -361,7 +361,7 @@ test("成员跑 3 轮还没落盘 → 明确催它先写一版（日志：1451 �
       { toolCalls: [tc("2", "list_dir", { path: "docs" })] },
       { toolCalls: [tc("3", "list_dir", { path: "src" })] },
       { toolCalls: [tc("4", "list_dir", { path: "lib" })] },
-      { toolCalls: [tc("5", "submit_report", { text: "【受阻】材料看完了", evidence: [] })] },
+      { toolCalls: [tc("5", "submit_report", { text: "【受阻】材料看完了", say: "任务清楚了，我准备开工交回结果", evidence: [] })] },
     ];
     const step = script[Math.min(i++, script.length - 1)];
     input.messages.push({ role: "assistant", content: null, tool_calls: step.toolCalls });
@@ -390,7 +390,7 @@ test("成员写了文件但回报里没列 → 交付物按实际写盘补录（
   const wd = fs.mkdtempSync(path.join(os.tmpdir(), "lynn-deliver-"));
   const chat = scriptedChat([
     { toolCalls: [tc("1", "write_file", { path: "out.md", content: "# 结果\n三条结论" })] },
-    { toolCalls: [tc("2", "submit_report", { text: "【完成】写好了", evidence: [] })] },
+    { toolCalls: [tc("2", "submit_report", { text: "【完成】写好了", say: "任务清楚了，我准备开工交回结果", evidence: [] })] },
   ]);
   const r = await runMemberTask({
     profile: memberProfile(),
@@ -418,7 +418,7 @@ test("墙钟预算过半会提醒先落盘（避免核实到最后一秒、一�
     const step =
       i++ === 0
         ? { toolCalls: [tc("1", "list_dir", { path: "." })] }
-        : { toolCalls: [tc("2", "submit_report", { text: "【受阻】没写完", evidence: [] })] };
+        : { toolCalls: [tc("2", "submit_report", { text: "【受阻】没写完", say: "任务清楚了，我准备开工交回结果", evidence: [] })] };
     input.messages.push({ role: "assistant", content: null, tool_calls: step.toolCalls });
     for (const c of step.toolCalls) input.messages.push({ role: "tool", tool_call_id: c.id, name: c.name, content: "（占位）" });
     return { content: "", toolCalls: step.toolCalls, promptTokens: 10, completionTokens: 5 };
@@ -473,7 +473,7 @@ test("验收员没验完：明确交回风铃，不让单子挂在待审里没�
       const step =
         input.messages.filter((m) => m.role === "tool").length === 0
           ? { toolCalls: [tc("1", "write_file", { path: "out.md", content: "# 结论\n三条" })] }
-          : { toolCalls: [tc("2", "submit_report", { text: "【完成】写好了", evidence: ["out.md"], deliverables: ["out.md"] })] };
+          : { toolCalls: [tc("2", "submit_report", { text: "【完成】写好了", say: "任务清楚了，我准备开工交回结果", evidence: ["out.md"], deliverables: ["out.md"] })] };
       input.messages.push({ role: "assistant", content: null, tool_calls: step.toolCalls });
       for (const c of step.toolCalls) input.messages.push({ role: "tool", tool_call_id: c.id, name: c.name, content: "（占位）" });
       return { content: "", toolCalls: step.toolCalls, promptTokens: 10, completionTokens: 5 };

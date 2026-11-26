@@ -87,6 +87,8 @@ test("e2e（假桥）：派单 → 成员交付 → 快照 → 派生 → 界面
               toolCalls: [
                 tc("2", "submit_report", {
                   text: "【完成】报告写好了，三条要点都在正文里",
+                  // 对话式回报（2026-11-26）：群里看到的就是这句人话
+                  say: "报告写好了，三条要点都在正文里。",
                   evidence: ["report.md"],
                   deliverables: ["report.md"],
                 }),

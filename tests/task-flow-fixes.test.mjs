@@ -258,7 +258,7 @@ test("成员交回报但没附证据：照样进待审查（不再掉进 blocked
   kernel.memberChatFn = async (input) => {
     const script = [
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 月报\nGMV 100.00" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "【完成】月报写好了，内容在工作区 report.md", evidence: [] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "【完成】月报写好了，内容在工作区 report.md", say: "任务清楚了，我准备开工交回结果", evidence: [] })] },
     ];
     const step = script[Math.min(i++, script.length - 1)];
     input.messages.push({ role: "assistant", content: step.content ?? null, tool_calls: step.toolCalls ?? [] });
@@ -294,7 +294,7 @@ test("消耗看板：成员跑完一单，编制快照带命中率与缓存读�
   kernel.memberChatFn = async (input) => {
     const script = [
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 月报\nGMV 100.00" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "【完成】月报写好了，内容在工作区 report.md", evidence: [] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "【完成】月报写好了，内容在工作区 report.md", say: "任务清楚了，我准备开工交回结果", evidence: [] })] },
     ];
     const step = script[Math.min(i++, script.length - 1)];
     input.messages.push({ role: "assistant", content: step.content ?? null, tool_calls: step.toolCalls ?? [] });

@@ -120,7 +120,7 @@ test("runMemberTask：标【完成】但核对表缺条 → 拒收；补齐后 r
     {
       toolCalls: [
         tc("2", "submit_report", {
-          text: "【完成】写好了",
+          text: "【完成】写好了", say: "任务清楚了，我准备开工交回结果",
           deliverables: ["out.md"],
           checks: [{ checkId: "A1", pass: true, evidence: "out.md 第 1 节" }],
         }),
@@ -129,7 +129,7 @@ test("runMemberTask：标【完成】但核对表缺条 → 拒收；补齐后 r
     {
       toolCalls: [
         tc("3", "submit_report", {
-          text: "【完成】补齐核对",
+          text: "【完成】补齐核对", say: "任务清楚了，我准备开工交回结果",
           deliverables: ["out.md"],
           checks: [
             { checkId: "A1", pass: true, evidence: "out.md 第 1 节" },

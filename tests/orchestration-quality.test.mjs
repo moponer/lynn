@@ -115,7 +115,7 @@ test("结论型任务（无产物文件）→ 轻验收自动归档 done，不�
     brief:
       "【目标】把'一发消息就报错'的根因定到一个可执行的下一步，定位并用最小请求复现，给出三选一判定\n【完成标准】一句结论+一条依据\n【材料与位置】工作区\n【限制】不许改配置",
     script: [
-      { toolCalls: [tc("1", "submit_report", { text: "【完成】根因是账号被上游停用；依据：上游返回 suspended 原文。", evidence: [] })] },
+      { toolCalls: [tc("1", "submit_report", { text: "【完成】根因是账号被上游停用；依据：上游返回 suspended 原文。", say: "任务清楚了，我准备开工交回结果", evidence: [] })] },
     ],
   });
   assert.equal(status, "done", "结论型应被轻验收自动归档为 done");
@@ -128,7 +128,7 @@ test("产物型任务（写文件）→ 必须停在 in_review，绝不被轻验
     brief: "【目标】产出 report.md\n【完成标准】report.md 存在且内容完整\n【材料与位置】工作区\n【限制】只动工作区",
     script: [
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 骨架\nTODO\n" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "【完成】报告写好了", evidence: ["report.md"], deliverables: ["report.md"] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "【完成】报告写好了", say: "任务清楚了，我准备开工交回结果", evidence: ["report.md"], deliverables: ["report.md"] })] },
     ],
   });
   assert.equal(status, "in_review", "产物型必须 in_review 等风铃读正文验收");
@@ -138,7 +138,7 @@ test("产物型任务（写文件）→ 必须停在 in_review，绝不被轻验
 test("成员报【受阻】→ 停 blocked，不进验收队列（受阻不是交付）", async () => {
   const { status } = await runTask({
     brief: BRIEF,
-    script: [{ toolCalls: [tc("1", "submit_report", { text: "【受阻】需要读取 C:\\Program Files 下的配置，但没有授权。", evidence: [] })] }],
+    script: [{ toolCalls: [tc("1", "submit_report", { text: "【受阻】需要读取 C:\\Program Files 下的配置，但没有授权。", say: "任务清楚了，我准备开工交回结果", evidence: [] })] }],
   });
   assert.equal(status, "blocked", "受阻回报应停 blocked 待风铃决策，而不是 in_review");
 });
@@ -150,7 +150,7 @@ test("对话流无原始技术动作：进度卡是人话，不露路径/命令�
       { toolCalls: [tc("1", "list_dir", { path: "." })] },
       { toolCalls: [tc("2", "read_file", { path: "src/config.json" })] },
       { toolCalls: [tc("3", "write_file", { path: "report.md", content: "# 报告\n" })] },
-      { toolCalls: [tc("4", "submit_report", { text: "【完成】报告写好", evidence: ["report.md"], deliverables: ["report.md"] })] },
+      { toolCalls: [tc("4", "submit_report", { text: "【完成】报告写好", say: "任务清楚了，我准备开工交回结果", evidence: ["report.md"], deliverables: ["report.md"] })] },
     ],
   });
   const cards = cardsOf(kernel, id);
@@ -169,7 +169,7 @@ test("对话流无原始技术动作：进度卡是人话，不露路径/命令�
 test("卡片标题不把内部任务号暴露给用户（task-xxxx-N 不可见）", async () => {
   const { kernel, id } = await runTask({
     brief: BRIEF,
-    script: [{ toolCalls: [tc("1", "submit_report", { text: "【完成】好了", evidence: [] })] }],
+    script: [{ toolCalls: [tc("1", "submit_report", { text: "【完成】好了", say: "任务清楚了，我准备开工交回结果", evidence: [] })] }],
   });
   // 后端 title 这里是 "林工 · task-xxx-1"，前端渲染时剥离；此处断言后端仍带 id（前端负责隐藏），
   // 并确认前端源码确实有剥离逻辑（防回退）。
@@ -187,7 +187,7 @@ test("相同步骤折叠成 ×N，不堆 8 行一模一样（去噪）", async (
       { toolCalls: [tc("1", "list_dir", { path: "." })] },
       { toolCalls: [tc("2", "list_dir", { path: "." })] },
       { toolCalls: [tc("3", "list_dir", { path: "." })] },
-      { toolCalls: [tc("4", "submit_report", { text: "【完成】好了", evidence: [] })] },
+      { toolCalls: [tc("4", "submit_report", { text: "【完成】好了", say: "任务清楚了，我准备开工交回结果", evidence: [] })] },
     ],
   });
   const prog = cardsOf(kernel, id)
@@ -229,7 +229,7 @@ test("同一卡点重做后再次受阻 → 累计并停手（收敛，不无限
   const stuck = "【受阻】需要读取 C:\\Program Files 下的配置，但没有授权。";
   kernel.memberChatFn = async () => ({
     content: "",
-    toolCalls: [tc("1", "submit_report", { text: stuck, evidence: [] })],
+    toolCalls: [tc("1", "submit_report", { say: "任务清楚了，我准备开工交回结果", text: stuck, evidence: [] })],
     promptTokens: 10,
     completionTokens: 5,
   });
@@ -277,7 +277,7 @@ test("成员提问 → 风铃 reply → 成员下一轮收到并完成（往返�
     const hasInbox = input.messages.some((m) => m.role === "user" && /风铃补充指示/.test(String(m.content || "")));
     if (hasInbox) sawInbox = true;
     if (hasInbox) {
-      return { content: "", toolCalls: [tc("2", "submit_report", { text: "【完成】按不含税口径完成", evidence: [] })], promptTokens: 10, completionTokens: 5 };
+      return { content: "", toolCalls: [tc("2", "submit_report", { text: "【完成】按不含税口径完成", say: "任务清楚了，我准备开工交回结果", evidence: [] })], promptTokens: 10, completionTokens: 5 };
     }
     if (!qDone) {
       qDone = true;
@@ -326,7 +326,7 @@ test("群隔离：旧群后台回报卡带正确 threadId，不串进新建群",
   // 慢成员：期间用户切到新群
   kernel.memberChatFn = async () => {
     await new Promise((rr) => setTimeout(rr, 300));
-    return { content: "", toolCalls: [tc("1", "submit_report", { text: "【完成】A群报告", evidence: [] })], promptTokens: 10, completionTokens: 5 };
+    return { content: "", toolCalls: [tc("1", "submit_report", { text: "【完成】A群报告", say: "任务清楚了，我准备开工交回结果", evidence: [] })], promptTokens: 10, completionTokens: 5 };
   };
   const res = kernel.runTool("assign_task", { teamId: "t1", member: "林工", brief: "【目标】写报告\n【完成标准】有结论\n【材料与位置】工作区\n【限制】只动工作区", deadline: "30 分钟" });
   const threadA = kernel.handle("session.snapshot").thread.id;

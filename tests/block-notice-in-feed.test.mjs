@@ -68,11 +68,19 @@ test("拦截：落一条 kind=lynn 的对话流消息，说清谁/什么命令/�
     assert.equal(said.length, 1, `应有一条'我拦了'的对话流消息，实际 ${said.length}`);
     const card = said[0];
     assert.match(card.text, /林工/, "要说清是谁的命令");
-    assert.match(card.text, /Get-ChildItem/, "要说清是什么命令");
     assert.match(card.text, /该由你放行/, "要说清怎么处理 / 结果、以及放行权在谁手上");
-    // 2026-11-25：命令必须走围栏代码块，读起来是 bash 样式而不是糊成一行纯文本
-    assert.ok(card.text.includes("```"), "命令要包进围栏代码块");
-    assert.ok(card.text.includes("```\nGet-ChildItem 'D:\\qcc\\Hermix Desktop'\n```"), "代码块里是完整命令原样");
+    /**
+     * 2026-11-26：对话流统一说人话——正文只留一句"我拦了谁的一条命令：为什么"，
+     * 原始命令收进 detail（默认折叠）。三段代码围栏糊在群里没人读。
+     * 所以"是什么命令"这条断言改看 detail。
+     */
+    assert.match(String(card.detail ?? ""), /Get-ChildItem/, "要说清是什么命令（detail 里）");
+    assert.ok(String(card.detail ?? "").includes("```"), "命令要包进围栏代码块（detail 里）");
+    assert.ok(
+      String(card.detail ?? "").includes("```\nGet-ChildItem 'D:\\qcc\\Hermix Desktop'\n```"),
+      "代码块里是完整命令原样",
+    );
+    assert.ok(!card.text.includes("```"), "正文不该再糊代码围栏");
     assert.ok(!card.text.includes("右键这张单"), "不再每拦截一次就复读整段授权说明");
     assert.ok(card.speak && card.speak.includes("林工"), "要带可播报的一句话");
     assert.ok(card.speak.includes("没放行"), "播报要说清结果");

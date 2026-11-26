@@ -57,7 +57,7 @@ test("Kernel：派单写 running/attempt=1；回报进 verifying；验收后 don
     await kernel.init();
     kernel.memberChatFn = scriptedChat([
       { toolCalls: [tc("1", "write_file", { path: "out.md", content: "# 结论\n完成" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "【完成】写好了", evidence: ["out.md"], deliverables: ["out.md"] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "【完成】写好了", say: "任务清楚了，我准备开工交回结果", evidence: ["out.md"], deliverables: ["out.md"] })] },
     ]);
     const tasks = new TaskStore(root);
     const out = String(kernel.runTool("assign_task", {

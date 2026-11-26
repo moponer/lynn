@@ -81,7 +81,7 @@ test("runMemberTask：request_permission 授权后同轮继续，不停手回报
   const chat = scriptedChat([
     { toolCalls: [tc("1", "request_permission", { kind: "write", target: extra, reason: "写产物" })] },
     { toolCalls: [tc("2", "write_file", { path: path.join(extra, "out.md"), content: "ok" })] },
-    { toolCalls: [tc("3", "submit_report", { text: "【完成】写好了", deliverables: [path.join(extra, "out.md")] })] },
+    { toolCalls: [tc("3", "submit_report", { text: "【完成】写好了", say: "任务清楚了，我准备开工交回结果", deliverables: [path.join(extra, "out.md")] })] },
   ]);
   const r = await runMemberTask({
     profile: profile(),
@@ -106,7 +106,7 @@ test("runMemberTask：request_permission 被拒时返回原因，不崩", async 
   const wd = tmp();
   const chat = scriptedChat([
     { toolCalls: [tc("1", "request_permission", { kind: "write", target: "C:\\Windows", reason: "x" })] },
-    { toolCalls: [tc("2", "submit_report", { text: "【受阻】没有权限", evidence: [] })] },
+    { toolCalls: [tc("2", "submit_report", { text: "【受阻】没有权限", say: "任务清楚了，我准备开工交回结果", evidence: [] })] },
   ]);
   const r = await runMemberTask({
     profile: profile(),

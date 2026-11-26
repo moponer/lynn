@@ -91,7 +91,7 @@ test("模拟任务全链路：派单 → 骨架稿被拒 → checks 回报 → �
       { toolCalls: [tc("1", "write_file", { path: "data.csv", content: "月份,GMV\n9月,100\n10月,120\n" })] },
       {
         toolCalls: [
-          tc("2", "submit_report", { text: "# 月报\n## 结论\nTODO 待补充\n## 明细\n待补充", evidence: [] }),
+          tc("2", "submit_report", { text: "# 月报\n## 结论\nTODO 待补充\n## 明细\n待补充", say: "任务清楚了，我准备开工交回结果", evidence: [] }),
         ],
       },
       {
@@ -102,7 +102,7 @@ test("模拟任务全链路：派单 → 骨架稿被拒 → checks 回报 → �
       {
         toolCalls: [
           tc("4", "submit_report", {
-            text: "月报完成：GMV 与源材料一致",
+            text: "月报完成：GMV 与源材料一致", say: "任务清楚了，我准备开工交回结果",
             evidence: ["data.csv"],
             deliverables: ["report.md"],
             checks: [
@@ -149,11 +149,12 @@ test("模拟任务全链路：派单 → 骨架稿被拒 → checks 回报 → �
     assert.ok(fs.existsSync(path.join(ws, "report.md")), "report.md 真的被写进工作区");
     assert.ok(fs.existsSync(path.join(ws, "data.csv")), "data.csv 真的被写进工作区");
 
-    // 4) 骨架稿确实被挡回去了：最终回报不含 TODO，且带核对清单
+    // 4) 骨架稿确实被挡回去了：最终回报不含 TODO；核对清单在 detail（默认折叠）
+    //    2026-11-26 起对话正文只说人话，状态标记/逐步核对进 detail——断言要跟着看 detail。
     const reportCards = kernel.handle("session.snapshot").feed.filter((c) => c.jobId === simId);
-    const joined = reportCards.map((c) => `${c.title ?? ""}${c.body ?? ""}`).join("\n");
+    const joined = reportCards.map((c) => `${c.title ?? ""}${c.body ?? ""}${c.detail ?? ""}`).join("\n");
     assert.ok(!joined.includes("TODO 待补充"), "骨架稿不能成为最终回报");
-    assert.match(joined, /核对清单/, "核对清单进了回报");
+    assert.match(joined, /核对清单/, "核对清单进了回报（detail）");
     assert.match(joined, /\[过\] 数字可对账/, "checks 逐条展开成可读清单");
 
     // 5) 顾问独立审了一次，且只审一次

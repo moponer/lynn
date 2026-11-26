@@ -101,7 +101,7 @@ test("同一份成员回报只落一张卡（此前 registerReport 与派单收�
     await kernel.init();
     kernel.memberChatFn = scriptedChat([
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 报告\n两条隐患" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "审计完成：两条隐患", evidence: ["report.md"] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "审计完成：两条隐患", say: "任务清楚了，我准备开工交回结果", evidence: ["report.md"] })] },
     ]);
     const id1 = assign(kernel, "task-1");
     start(kernel, id1);
@@ -147,7 +147,7 @@ test("验收归档了却没汇报 → 收轮时按卷宗事实补一张汇报卡
     await kernel.init();
     kernel.memberChatFn = scriptedChat([
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 报告" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "审计完成", evidence: ["report.md"] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "审计完成", say: "任务清楚了，我准备开工交回结果", evidence: ["report.md"] })] },
     ]);
     const id1 = assign(kernel, "task-1");
     start(kernel, id1);
@@ -198,7 +198,7 @@ test("叫醒她之前，成员那张带轮次的回报卡必须已经落好", as
     await kernel.init();
     kernel.memberChatFn = scriptedChat([
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "x" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "审计完成", evidence: ["report.md"] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "审计完成", say: "任务清楚了，我准备开工交回结果", evidence: ["report.md"] })] },
     ]);
     // 把"叫醒"换成探针：记录被叫醒那一刻，回报卡到底在不在
     let reportCardReady = null;
@@ -246,7 +246,7 @@ test("交付物右键删除：只移除记录 vs 连文件一起删，越界拒�
     kernel.wakeLynnForReview = () => {};
     kernel.memberChatFn = scriptedChat([
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 报告" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "写完了", evidence: [], deliverables: ["report.md"] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "写完了", say: "任务清楚了，我准备开工交回结果", evidence: [], deliverables: ["report.md"] })] },
     ]);
     const id1 = assign(kernel, "task-1");
     start(kernel, id1);
@@ -302,7 +302,7 @@ test("同一目录同名交付物：两条记录的 path 一致且都带固化�
         { toolCalls: [tc("1", "write_file", { path: "audit-report.md", content })] },
         {
           toolCalls: [
-            tc("2", "submit_report", { text, evidence: [], deliverables: ["audit-report.md"] }),
+            tc("2", "submit_report", { say: "任务清楚了，我准备开工交回结果", text, evidence: [], deliverables: ["audit-report.md"] }),
           ],
         },
       ]);
@@ -334,7 +334,7 @@ test("成员已自交回报时，风铃的 review_result 不许重复登记（�
     await kernel.init();
     kernel.memberChatFn = scriptedChat([
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "x" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "审计完成", evidence: ["report.md"] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "审计完成", say: "任务清楚了，我准备开工交回结果", evidence: ["report.md"] })] },
     ]);
     kernel.wakeLynnForReview = () => {}; // 这一轮不真叫她，只看登记语义
     const id1 = assign(kernel, "task-1");

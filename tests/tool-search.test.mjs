@@ -133,7 +133,7 @@ test("运行期：搜到的工具下一轮出现在工具面里，且这一轮�
         ? { toolCalls: [tc("1", "tool_search", { query: "表格" })] }
         : round === 2
           ? { toolCalls: [tc("2", "office_write_table", { path: "out.csv", rows: [["a", "1"]] })] }
-          : { toolCalls: [tc("3", "submit_report", { text: "【完成】表已写", evidence: [], deliverables: [] })] };
+          : { toolCalls: [tc("3", "submit_report", { text: "【完成】表已写", say: "任务清楚了，我准备开工交回结果", evidence: [], deliverables: [] })] };
     input.messages.push({ role: "assistant", content: null, tool_calls: step.toolCalls });
     for (const c of step.toolCalls) input.messages.push({ role: "tool", tool_call_id: c.id, name: c.name, content: "（占位）" });
     return { content: "", toolCalls: step.toolCalls, promptTokens: 10, completionTokens: 5 };
@@ -164,7 +164,7 @@ test("运行期：工具面本来就小时，模型调 tool_search 会被明确�
     const step =
       round === 1
         ? { toolCalls: [tc("1", "tool_search", { query: "表格" })] }
-        : { toolCalls: [tc("2", "submit_report", { text: "【完成】没工具也能干完", evidence: [], deliverables: [] })] };
+        : { toolCalls: [tc("2", "submit_report", { text: "【完成】没工具也能干完", say: "任务清楚了，我准备开工交回结果", evidence: [], deliverables: [] })] };
     input.messages.push({ role: "assistant", content: null, tool_calls: step.toolCalls });
     for (const c of step.toolCalls) input.messages.push({ role: "tool", tool_call_id: c.id, name: c.name, content: "（占位）" });
     return { content: "", toolCalls: step.toolCalls, promptTokens: 10, completionTokens: 5 };

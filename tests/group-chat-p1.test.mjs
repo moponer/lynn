@@ -349,7 +349,7 @@ test("群列表未读：别群有动静 → 红点 +1；切进去清零", async 
     await kernel.init();
     kernel.memberChatFn = scriptedChat([
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 月报\nGMV 100.00" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "月报完成，数字来自源表", evidence: ["report.md"] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "月报完成，数字来自源表", say: "任务清楚了，我准备开工交回结果", evidence: ["report.md"] })] },
     ]);
     const threadA = kernel.handle("session.snapshot").thread.id;
     const id1 = assign(kernel, "task-1");

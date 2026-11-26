@@ -44,8 +44,8 @@ test("派单卡：正文只有一句人话，没有契约/授权清单，也不�
     const card = feed.find((c) => c.badge === "派单");
     assert.ok(card, "应该有派单卡");
 
-    // 一句话人话
-    assert.match(card.body ?? "", /开工了，交给林工|接着做/);
+    // 一句话人话（点名 @ 是群聊纪律，人话里带 @ 正常）
+    assert.match(card.body ?? "", /开工了，交给 @?林工|接着做/);
     // 契约/授权清单一个字都不许出现
     const text = `${card.body ?? ""}${card.text ?? ""}${card.detail ?? ""}`;
     for (const banned of ["任务契约", "本次授权", "可写：", "可读：", "产物：", "[x]"]) {

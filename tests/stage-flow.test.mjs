@@ -118,13 +118,14 @@ const WORKER_SCRIPT = [
   {
     toolCalls: [
       tc("2", "submit_report", {
-        text: "【完成】散文已写好",
+        text: "【完成】散文已写好", say: "任务清楚了，我准备开工交回结果",
         deliverables: ["article.md"],
         evidence: ["article.md"],
         checks: [
-          { name: "主题句清楚", pass: true, evidence: "article.md 首段" },
-          { name: "季节意象不少于 3 处", pass: true, evidence: "稻穗/晚霞/桂香" },
-          { name: "通读无占位符", pass: true },
+          // 验收标准按 A1/A2/A3 编号核对（2026-11-24 起必须带 checkId，否则"标完成但没判定"会被拒收）
+          { checkId: "A1", name: "主题句清楚", pass: true, evidence: "article.md 首段" },
+          { checkId: "A2", name: "季节意象不少于 3 处", pass: true, evidence: "稻穗/晚霞/桂香" },
+          { checkId: "A3", name: "通读无占位符", pass: true, evidence: "通读一遍无 TODO" },
         ],
       }),
     ],
@@ -206,6 +207,13 @@ test("成员回报推进产出段；通过后验收段完成；汇报齐了由�
   const { kernel, tasks } = setup();
   try {
     await kernel.init();
+    /**
+     * 这条测的是**阶段账**（产出段完成 → 验收段激活 → 汇报齐了收尾），
+     * 不是"作者不自证"的确认者闸。2026-11-24 起确认者会自动建，
+     * 于是验收被"核对表还没过"挡住——那道闸有自己的测试（acceptance-delegation）。
+     * 这里按测试意图关掉它，才能验到阶段推进本身。
+     */
+    kernel.teamHasAcceptor = () => false;
     kernel.memberChatFn = scriptedChat(WORKER_SCRIPT);
     const out = String(kernel.runTool("assign_task", { ...ASSIGN_MEDIUM, taskId: "task-s2" }));
     // 工单 ID 系统生成：从派单回报里解析真 ID
@@ -263,8 +271,21 @@ test("打回：产出段拉回执行中，未过项落在单上并进重派简�
     assert.equal(rec.stagePlan.stages.find((s) => s.id === "verify").status, "pending", "旧验收作废");
     assert.deepEqual(rec.reworkFocus.items, ["季节意象不少于 3 处"]);
 
-    const rework = kernel.runTool("assign_task", { ...ASSIGN_MEDIUM, taskId: "task-s3", reworkTaskId: idS3 });
-    assert.match(rework, /本轮只重做未过项：季节意象不少于 3 处/, "重派时必须把未过项写在成员看得到的地方");
+    /**
+     * 2026-11-26：打回后改为**自动回炉**（P2）——不等风铃再手动 assign_task，
+     * 原单原成员直接重派。所以这里不再手工重派（手工重派会被"成员还在跑"正确拒绝）。
+     * 未过项要"写在成员看得到的地方"：自动回炉卡的正文就是那份重做清单。
+     */
+    assert.match(rej, /已自动回炉|只重做/, "打回要立刻回炉，不留在原地");
+    const reworkCard = kernel
+      .handle("session.snapshot")
+      .feed.find((c) => /自动回炉/.test(`${c.title ?? ""}${c.body ?? ""}`));
+    assert.ok(reworkCard, "要有一张自动回炉卡说明重派了什么");
+    assert.match(
+      `${reworkCard.title ?? ""}${reworkCard.body ?? ""}${reworkCard.detail ?? ""}`,
+      /季节意象不少于 3 处/,
+      "未过项必须写在成员看得到的地方",
+    );
     assert.equal(tasks.get(idS3).stagePlan.stages.length, 4, "重做不新建阶段");
   } finally {
     await kernel.dispose();

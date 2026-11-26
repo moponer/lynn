@@ -107,7 +107,7 @@ test("派单：成员工作区 = 会话项目目录（可写），简报不污�
     kernel.handle("project.setRoot", { root: proj });
     kernel.memberChatFn = scripted([
       { toolCalls: [tc("1", "write_file", { path: "src/new.ts", content: "export const x = 2;\n" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "改好了", evidence: ["src/new.ts"] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "改好了", say: "任务清楚了，我准备开工交回结果", evidence: ["src/new.ts"] })] },
     ]);
 
     const out = String(kernel.runTool("assign_task", {

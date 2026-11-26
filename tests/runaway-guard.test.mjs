@@ -160,7 +160,7 @@ test("成员单轮模型失败 → 同一单内续跑，不把已读的成果作
   const chatFn = async () => {
     calls += 1;
     if (calls === 1) throw new Error("模型 120s 没有任何输出（idle 超时），已断开");
-    return { content: "", toolCalls: [tc("submit_report", { text: "已完成", evidence: [] })], promptTokens: 10, completionTokens: 5 };
+    return { content: "", toolCalls: [tc("submit_report", { text: "已完成", say: "任务清楚了，我准备开工交回结果", evidence: [] })], promptTokens: 10, completionTokens: 5 };
   };
   const res = await runMemberTask(
     memberInput(wd, { chatFn, onEvent: (e) => { if (e.kind === "note") notes.push(e.text); } }),
@@ -330,7 +330,7 @@ test("成员跑多轮后折叠早期工具结果；折叠后重读能拿到全�
     }
     const lastTool = [...inp.messages].reverse().find((m) => m.role === "tool");
     if (lastTool && String(lastTool.content).includes("文件1的首行")) rereadFull = true;
-    return { content: "", toolCalls: [tc("submit_report", { text: "完成", evidence: [] })], promptTokens: 10, completionTokens: 5 };
+    return { content: "", toolCalls: [tc("submit_report", { text: "完成", say: "任务清楚了，我准备开工交回结果", evidence: [] })], promptTokens: 10, completionTokens: 5 };
   };
   const p = profile();
   p.limits.maxTurns = 24;
@@ -349,18 +349,18 @@ test("折叠窗口可由 LYNN_COMPACT_KEEP 调参，非法/过小回默认", () 
   assert.equal(compactKeepRecent({ LYNN_COMPACT_KEEP: "abc" }), 6);
 });
 
-test("巡检回合的工具轮次上限低于主会话：默认 10、有界、可调", () => {
+test("巡检回合的工具轮次上限低于主会话：默认 4、有界、可调", () => {
   const k = seedKernel(tmp());
   const saved = process.env.LYNN_PATROL_ROUNDS;
   try {
     delete process.env.LYNN_PATROL_ROUNDS;
-    assert.equal(k.patrolRounds(), 10);
+    assert.equal(k.patrolRounds(), 4, "2026-11-26 依据实测收紧到 4");
     process.env.LYNN_PATROL_ROUNDS = "4";
     assert.equal(k.patrolRounds(), 4);
     process.env.LYNN_PATROL_ROUNDS = "99";
     assert.equal(k.patrolRounds(), 24);
-    process.env.LYNN_PATROL_ROUNDS = "3";
-    assert.equal(k.patrolRounds(), 10, "低于 4 视为非法，回默认");
+    process.env.LYNN_PATROL_ROUNDS = "0";
+    assert.equal(k.patrolRounds(), 4, "低于 1 视为非法，回默认");
     assert.ok(k.patrolRounds() <= k.agentRounds(), "巡检上限不能超过主会话上限");
   } finally {
     if (saved === undefined) delete process.env.LYNN_PATROL_ROUNDS;
@@ -395,7 +395,7 @@ test("分代折叠：未满阈值不折（每轮折会把缓存命中率打穿�
     if (call <= 16) {
       return { content: "", toolCalls: [tc("read_file", { path: files[call - 1] })], promptTokens: 10, completionTokens: 5 };
     }
-    return { content: "", toolCalls: [tc("submit_report", { text: "完成", evidence: [] })], promptTokens: 10, completionTokens: 5 };
+    return { content: "", toolCalls: [tc("submit_report", { text: "完成", say: "任务清楚了，我准备开工交回结果", evidence: [] })], promptTokens: 10, completionTokens: 5 };
   };
   const p = profile();
   p.limits.maxTurns = 24;

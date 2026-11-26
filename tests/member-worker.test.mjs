@@ -85,7 +85,7 @@ test("E2E：真 worker 跑完整成员循环（write_file → submit_report）�
   const workdir = tmp();
   const srv = await mockModel([
     { tool: { id: "c1", name: "write_file", args: { path: "report.md", content: "# 结论\n三条" } } },
-    { tool: { id: "c2", name: "submit_report", args: { text: "【完成】报告写好了", evidence: ["report.md"], deliverables: ["report.md"] } } },
+    { tool: { id: "c2", name: "submit_report", args: { say: "任务清楚了，我准备开工交回结果", text: "【完成】报告写好了", evidence: ["report.md"], deliverables: ["report.md"] } } },
     { text: "收尾" },
   ]);
   const events = [];
@@ -159,7 +159,7 @@ test("内核派单走子进程：assign → worker 写文件 → 回报进 in_re
   teams.writeMember("t1", { ...profile, tools: ["read_file", "write_file", "list_dir"] });
   const srv = await mockModel([
     { tool: { id: "c1", name: "write_file", args: { path: "report.md", content: "# 结论\nworker 写的" } } },
-    { tool: { id: "c2", name: "submit_report", args: { text: "【完成】worker 交活", evidence: ["report.md"], deliverables: ["report.md"] } } },
+    { tool: { id: "c2", name: "submit_report", args: { say: "任务清楚了，我准备开工交回结果", text: "【完成】worker 交活", evidence: ["report.md"], deliverables: ["report.md"] } } },
     { text: "收尾" },
   ]);
   // 模型端点指向 mock：派单用 activeModelConfig，改 settings 的 baseUrl
