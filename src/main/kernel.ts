@@ -5672,6 +5672,85 @@ export class Kernel {
   }
 
   /**
+   * 自动回炉（P2，2026-11-26）：打回后不等风铃手动 assign_task，直接原单原成员重派。
+   *
+   * 边界：只重做未过项；不新建工单；不越过 rejectLimit（第 3 轮由 taskStore.reject 升级 blocked，
+   * 这里拿不到 escalated 的单）；失败一律回退为手动指引，并如实把单标成 blocked（不让它假"在跑"）。
+   */
+  private autoReworkTask(
+    taskId: string,
+    member: string,
+    focus: string[],
+    deadline: string,
+    threadId: string,
+    fromNotDone: boolean,
+  ): string {
+    const rec = this.taskStore.get(taskId);
+    if (!rec) return `自动回炉没起来：工单 ${taskId} 不存在。请手动重派。`;
+    if (rec.status !== "in_progress") return `自动回炉没起来：${taskId} 当前 ${rec.status}，不在可重派状态。`;
+    if (!member) return "自动回炉没起来：没有可重派的执行成员。";
+    if (this.memberRuns.has(taskId)) return `自动回炉没起来：${taskId} 还有成员在跑。`;
+    if (!this.teamStore.listMembers(rec.teamId).some((p) => p.name === member)) {
+      return `自动回炉没起来：${member} 已不在编制里。请换人或手动重派。`;
+    }
+    if (!focus.length) return "自动回炉没起来：没有未过项可重做。";
+
+    const lastAssign = this.teamStore.readAssignments(rec.teamId, taskId).filter((r) => r.kind === "assign").at(-1);
+    const tools = lastAssign ? effectiveToolsOf(lastAssign) ?? undefined : undefined;
+    const reworkDeadline = deadline.trim() || "10 分钟";
+    const brief = this.buildReworkBrief(rec, focus);
+    // 与手动重派同一条账：UI/卷宗能看到这一轮派单
+    this.tools.assignTask(rec.teamId, { taskId, member, brief, deadline: reworkDeadline, tools });
+    const kickoff = this.dispatchMember(rec.teamId, taskId, member, brief, reworkDeadline, tools);
+    if (!kickoff.ok) {
+      try {
+        this.taskStore.transition(taskId, "blocked", {
+          blockedReason: "model_error",
+          note: `自动回炉未开工：${kickoff.message}`,
+        });
+        this.setTaskRun(taskId, { type: "block", reason: "自动回炉未开工" });
+      } catch {
+        /* 状态已不可迁移 */
+      }
+      return `自动回炉没起来：${kickoff.message}。请手动 assign_task 带 reworkTaskId=${taskId} 重派。`;
+    }
+    this.artifactsInspected.delete(taskId);
+    this.progressPolls.delete(taskId);
+    this.insp.resetTask(taskId);
+    this.noteLedgerDecision({
+      question: `打回 ${taskId}`,
+      decision: `自动回炉第 ${rec.rejectRounds} 轮：只重做 ${focus.length} 条未过项`,
+      by: "lynn",
+    });
+    this.cardTo(threadId, {
+      kind: "tool", badge: "派单", jobId: taskId,
+      title: `自动回炉 · ${member} · ${taskId}`,
+      meta: `第 ${rec.rejectRounds} 轮 · ${focus.length} 条未过项`,
+      body:
+        `已自动重派，只重做：\n${focus.map((f) => `- ${f}`).join("\n")}\n\n` +
+        "不要再手动 assign_task；等它回报后验收。",
+      speak: `${member}已按打回清单自动回炉，这轮只重做 ${focus.length} 条。`,
+    });
+    return (
+      `已自动回炉（第 ${rec.rejectRounds} 轮）：${member} 只重做 ${focus.length} 条未过项，已开工。` +
+      `${fromNotDone ? "（未过项来自成员 notDone）" : ""}` +
+      "不要再 assign_task，等它回报后验收。"
+    );
+  }
+
+  /** 自动回炉的简报：原四段 + 本轮未过项（不推翻已通过部分） */
+  private buildReworkBrief(rec: TaskRecord, focus: string[]): string {
+    const base =
+      (rec.brief ?? "").trim() ||
+      `【目标】${rec.title}（重做）\n【完成标准】${(rec.acceptance ?? []).join("；") || "按原验收点"}\n【材料与位置】原工作区\n【限制】只改未过项`;
+    return (
+      `${base}\n\n【本轮只重做未过项（打回第 ${rec.rejectRounds} 轮）】\n` +
+      focus.map((f) => `- ${f}`).join("\n") +
+      "\n\n要求：只改这些未过项，已通过的部分不要推翻；改完重新用 submit_report 交回报（未完成也交，写清卡在哪）。"
+    );
+  }
+
+  /**
    * 这个岗位过去踩过的坑（L2），按「同域 + 简报关键词」挑。
    *
    * 失败一律吞掉返回空：老档案没有 memberId、池子里没这个人、或文件坏了，
@@ -8997,6 +9076,9 @@ export class Kernel {
         const tidForStage = String(args.taskId);
         let reworkCount = 0;
         let reworkAuto = false;
+        let reworkItems: string[] = [];
+        let reworkBlocked = false;
+        let autoReworkNote = "";
         if (args.verdict === "reject") {
           try {
             const cur = this.taskStore.get(tidForStage);
@@ -9013,6 +9095,7 @@ export class Kernel {
             const failed = (explicit.length ? explicit : auto).slice(0, 12);
             reworkCount = failed.length;
             reworkAuto = !explicit.length && failed.length > 0;
+            reworkItems = failed;
             if (failed.length) {
               this.taskStore.setReworkFocus(tidForStage, failed);
               this.taskCase.append(tidForStage, {
@@ -9027,6 +9110,7 @@ export class Kernel {
             const sigText = failed.length ? failed.join("；") : rejectReasonFor.what;
             const blocker = this.taskStore.noteBlocker(tidForStage, blockerFingerprint(sigText, "reject"));
             if (blocker.repeated) {
+              reworkBlocked = true;
               this.cardTo(this.taskStore.get(tidForStage)?.threadId ?? this.currentThreadId, {
                 kind: "system",
                 jobId: tidForStage,
@@ -9048,6 +9132,21 @@ export class Kernel {
               taskId: tidForStage,
               error: String(err instanceof Error ? err.message : err).slice(0, 200),
             });
+          }
+          /**
+           * 自动回炉（P2，2026-11-26）：非升级、有未过项、未撞同一卡点时，
+           * 直接原单原成员重派（最多 2 轮；第 3 轮由 rejectLimit 升级 blocked）。
+           */
+          if (!r.escalated && reworkCount > 0 && !reworkBlocked) {
+            const ownerThread = this.taskStore.get(tidForStage)?.threadId || this.currentThreadId;
+            autoReworkNote = this.autoReworkTask(
+              tidForStage,
+              String(args.member ?? ""),
+              reworkItems,
+              String(args.deadline ?? ""),
+              ownerThread,
+              reworkAuto,
+            );
           }
         } else {
           const stageRec = this.taskStore.get(tidForStage);
@@ -9117,10 +9216,14 @@ export class Kernel {
             ? archived
               ? "已代验归档：这张单结案，不再占用用户。整件事做完后用 report_to_user 把最终结果汇报给她，她只对那一份拍板。"
               : `验收结论已记录，但没能归档（${whyNot}）。先补齐可说清的证据，或确认这张单确实在待验状态。`
-            : `已打回，并写清了改什么、期望什么、时限。让 ${args.taskId ?? "这张单"} 的原成员重做时，用 assign_task 带 reworkTaskId=${String(args.taskId ?? "")} 在同一张单上重派（状态与卷宗都留在这张单里），不要新开工单。` +
-              (reworkCount
-                ? `已记下未过项${reworkAuto ? "（来自成员 notDone）" : ""}：重派时成员只重做这几条，已通过的部分不推翻。`
-                : "没填 failedChecks：成员拿不到「只改哪几条」，会整段重做——下次填上。");
+            : reworkBlocked
+              ? "同一卡点已连续两次：已停止返工；换方法/补能力/升级用户，不要重派。"
+              : autoReworkNote
+                ? autoReworkNote
+                : `已打回，并写清了改什么、期望什么、时限。让 ${args.taskId ?? "这张单"} 的原成员重做时，用 assign_task 带 reworkTaskId=${String(args.taskId ?? "")} 在同一张单上重派（状态与卷宗都留在这张单里），不要新开工单。` +
+                  (reworkCount
+                    ? `已记下未过项${reworkAuto ? "（来自成员 notDone）" : ""}：重派时成员只重做这几条，已通过的部分不推翻。`
+                    : "没填 failedChecks：成员拿不到「只改哪几条」，会整段重做——下次填上。");
         return stageTail ? `${reply}\n阶段：${stageTail}` : reply;
       }
       case "set_group_notice": {

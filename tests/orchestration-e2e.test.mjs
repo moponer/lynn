@@ -111,6 +111,7 @@ test("端到端：打回已 done 的单被拒（状态校验），in_review 正�
     // in_review 正常打回
     const rej = String(kernel.runTool("accept_or_reject", { teamId: "t1", taskId: tid, member: "林工", verdict: "reject", what: "缺章节", expect: "补全", deadline: "10 分钟" }));
     assert.equal(tasks.get(tid).rejectRounds, 1, "in_review 打回轮次+1");
+    assert.doesNotMatch(rej, /已自动回炉/, "没有未过项时不自动回炉（避免整段盲重做）");
     // 归档后再打回 → 拒（打回后是 in_progress，先回待审再归档）
     kernel.taskStore.transition(tid, "in_review", {});
     kernel.taskStore.approve(tid, "user", "test");
@@ -147,8 +148,7 @@ test("端到端：submit_report v2 的 notDone 进 check_progress，并在打回
   } finally { await kernel.dispose(); }
 });
 
-test("端到端：dispatch 预派发结果进成员简报，契约卡/工单 goal 保持四段", async () => {
-  const { root, kernel, tasks } = setup();
+test("端到端：dispatch 预派发结果进成员简报，契约卡/工单 goal 保持四段", async () => {  const { root, kernel, tasks } = setup();
   try {
     await kernel.init();
     const proj = tmp(); fs.writeFileSync(path.join(proj, "src.txt"), "材料：型号 X-42\n", "utf-8");
@@ -170,5 +170,35 @@ test("端到端：dispatch 预派发结果进成员简报，契约卡/工单 goa
     assert.match(seenBrief, /<pre-dispatch>/, "成员简报应带预派发块");
     assert.match(seenBrief, /型号 X-42/, "预派发要真读到材料");
     assert.ok(!String(tasks.get(tid)?.brief ?? "").includes("<pre-dispatch>"), "工单 goal 不带预派发块");
+  } finally { await kernel.dispose(); }
+});
+
+test("端到端：打回自动回炉（原单原成员，只重做 notDone，不新建工单）", async () => {
+  const { root, kernel, tasks } = setup();
+  try {
+    await kernel.init();
+    const proj = tmp(); kernel.handle("project.setRoot", { root: proj });
+    kernel.memberChatFn = scriptedChat([
+      { toolCalls: [tc("1", "write_file", { path: "out.md", content: "# 产物\n" })] },
+      { toolCalls: [tc("2", "submit_report", {
+        text: "【完成有保留】先交一版，表 B 还差日期列",
+        deliverables: ["out.md"],
+        notDone: ["补 2024 年数据"],
+      })] },
+      { toolCalls: [tc("3", "submit_report", { text: "【完成】补好了", deliverables: ["out.md"] })] },
+    ]);
+    const tid = dispatch(kernel, "WO-AUTO");
+    await until(() => tasks.get(tid)?.status === "in_review", 10000, "待审");
+    const beforeCount = tasks.list().length;
+
+    const rej = String(kernel.runTool("accept_or_reject", {
+      teamId: "t1", taskId: tid, member: "林工", verdict: "reject",
+      what: "表 B 缺日期列", expect: "补 2024 年数据", deadline: "10 分钟",
+    }));
+    assert.match(rej, /已自动回炉/, rej);
+    assert.match(rej, /来自成员 notDone/, "回执要说明未过项来源");
+    assert.equal(tasks.get(tid)?.run?.attempt, 2, "自动回炉应把 attempt +1");
+    assert.deepEqual(tasks.get(tid)?.reworkFocus?.items, ["补 2024 年数据"]);
+    assert.equal(tasks.list().length, beforeCount, "自动回炉不得新建工单");
   } finally { await kernel.dispose(); }
 });
