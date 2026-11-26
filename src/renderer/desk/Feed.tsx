@@ -225,45 +225,6 @@ function FoldBody({ text }: { text: string }) {
 }
 
 /**
- * 派单卡的人话摘要（原型 B，2026-11-26）。
- *
- * 派单 body 是四段内部契约（【目标】【完成标准】【材料与位置】【限制】），
- * 展开后整篇铺在群里，像交接文档不像对话。这里只取【目标】第一句，
- * 拼成"让 X 去 Y"——和 speak 同口径。完整简报仍在 task.brief 与卷宗里。
- */
-function DispatchBrief({ body, title }: { body: string; title: string }) {
-  const t = useT();
-  const [open, setOpen] = useState(false);
-  const raw = String(body ?? "").trim();
-  // 从【目标】段取第一句
-  const m = /【目标】\s*([\s\S]*?)(?=【|$)/.exec(raw);
-  const goal = (m?.[1] ?? "")
-    .split(/(?<=[。！？\n])/)[0]
-    .replace(/[*_`>#]/g, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 80);
-  const who = String(title ?? "")
-    .replace(/^\s*@?([^\s·]+)/, "$1")
-    .split("·")[0]
-    .trim();
-  const line = goal ? `让 ${who || "成员"} ${goal}` : `交给 ${who || "成员"} 处理`;
-  return (
-    <div className="dispatch-brief">
-      <div className="feed-text">↳ {line}</div>
-      <button type="button" className="feed-more" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        {open ? t("feed.foldLess") : t("feed.dispatchFull")}
-      </button>
-      {open && (
-        <div className="feed-body md-wrap">
-          <RichText text={raw} />
-        </div>
-      )}
-    </div>
-  );
-}
-
-/**
  * 技术细节折叠（原型 B，2026-11-26）：
  * 正文只显示人话（c.text），原始数据（c.detail）挂在这里，默认收起。
  * 用户看到干净的对话，需要核对时点"查看依据"展开。
@@ -283,37 +244,7 @@ function DetailFold({ text }: { text?: string }) {
   );
 }
 
-/**
- * 风铃说话的精简呈现（原型 B，2026-11-26）。
- *
- * 用户："群是对话，不是交接文档。" 风铃的话此前走 FoldBody，只有 >420 字才折叠，
- * 于是 200 字的一段分析铺满屏，还常常复述成员刚说过的内容。
- * 这里只露**结论前两句**（到句号/分号为止，≤140 字），其余收进"展开"。
- * 完整正文仍在 card.text 里（复制、卷宗、回放都不受影响），只是不占对话的主视觉。
- */
-function LynnBrief({ text }: { text: string }) {
-  const t = useT();
-  const [open, setOpen] = useState(false);
-  const raw = String(text ?? "").trim();
-  if (!raw || raw.length <= 120) return <FoldBody text={raw} />;
 
-  // 取前两句（中文句号/分号/换行），不切断词
-  const parts = raw.split(/(?<=[。！？；\n])/).filter((s) => s.trim());
-  const head = (parts.length > 1 ? parts.slice(0, 2).join("") : raw).trim().slice(0, 140);
-  const trimmed = head.length < raw.length;
-  return (
-    <div className={`lynn-brief${open ? " open" : ""}`}>
-      <div className="feed-body md-wrap">
-        <RichText text={open ? raw : head} />
-      </div>
-      {trimmed && (
-        <button type="button" className="feed-more" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-          {open ? t("feed.foldLess") : t("feed.foldMore", { n: raw.length })}
-        </button>
-      )}
-    </div>
-  );
-}
 
 /**
  * 谁在说话：**一行**说完（2026-11-13）。
@@ -651,29 +582,10 @@ function gapMinutes(prev: string, cur: string): number {
 }
 
 /**
- * 历史卡现场清洗（原型 B，2026-11-26）：
- * 老卡落盘时 body 是四段简报/长分析原文、没有 detail 字段，界面直接铺全文。
- * 这里在渲染前把"任务契约"类卡转成一句人话 + detail，旧卡也立刻变干净。
- * 只处理命中契约特征且无 detail 的卡，其它卡零开销（同一引用返回）。
+ * 源头重构（2026-11-26）：不做任何渲染层清洗。
+ * 干净内容由生成侧保证（成员 say、卡片 speak、风铃 persona 纪律）；
+ * 老卡按原样显示——历史数据如实呈现，不靠过滤器假装干净。
  */
-function humanizeCardForRender(c: FeedCard): FeedCard {
-  // 流式卡不动（正在补字，清洗会打断）
-  if (c.streaming) return c;
-  const raw = String(c.text ?? c.body ?? "").trim();
-  if (c.detail || raw.length <= 200) return c;
-
-  // 任务契约：抽【目标】一句
-  if (/任务契约|【目标】[\s\S]*【完成标准】/.test(raw)) {
-    const goal = /【目标】\s*([\s\S]*?)(?=【|$)/.exec(raw)?.[1]?.trim().slice(0, 60) ?? "";
-    const who = String(c.title ?? "").split("·")[0].replace(/^@/, "").trim() || "成员";
-    return { ...c, text: goal ? `让 ${who} ${goal}` : `交给 ${who} 处理`, detail: raw };
-  }
-
-  // 其它长文（验收分析/还差什么/大段回报）：只留第一句人话，全文进 detail
-  const first = raw.split(/(?<=[。！？；\n])/).find((s) => s.trim())?.trim() ?? raw;
-  return { ...c, text: first.slice(0, 80), detail: raw };
-}
-
 function buildRows(cards: readonly FeedCard[], jobTitles?: Record<string, string>): FeedRowSpec[] {
   const rows: FeedRowSpec[] = [];
   let run: FeedCard[] = [];
@@ -689,8 +601,7 @@ function buildRows(cards: readonly FeedCard[], jobTitles?: Record<string, string
     run = [];
     runStart = -1;
   };
-  cards.forEach((rawCard, i) => {
-    const c = humanizeCardForRender(rawCard);
+  cards.forEach((c, i) => {
     // 时间分隔（2026-11-22）：距上一条超过 10 分钟，插一条居中时间线（飞书同款）
     if (lastAt && gapMinutes(lastAt, c.createdAt) >= 10) {
       flush();
@@ -908,7 +819,7 @@ const FeedRow = memo(function FeedRow({
                   <span className="caret" />
                 </>
               ) : (
-                <LynnBrief text={c.text ?? ""} />
+                <FoldBody text={c.text ?? ""} />
               )}
               <DetailFold text={c.detail} />
             </div>
@@ -1050,12 +961,8 @@ const FeedRow = memo(function FeedRow({
           <ReportBlock card={c} onPreview={onPreview} onRefMenu={onRefMenu} />
         ) : progress ? (
           <TrackLines text={c.body ?? ""} />
-        ) : badge === "派单" && c.body ? (
-          // 派单卡（原型 B）：四段简报是内部契约，不该铺在群里。
-          // 展开只给一句人话："让 谁 去 做什么"，全文仍在卷宗/task.brief 里。
-          <DispatchBrief body={c.body ?? ""} title={String(c.title ?? "")} />
         ) : (c.text || c.body) ? (
-          // 人话/详情分流（原型 B）：c.text 是清洗后的主文本，c.body 是原文兜底。
+          // 源头重构（2026-11-26）：正文即生成侧的人话/数据，不做前端清洗
           <FoldBody text={c.text || c.body || ""} />
         ) : null}
         <DetailFold text={c.detail} />

@@ -45,7 +45,7 @@ test("runMemberTask：facts 记录读过的区间与写过的文件", async () =
     { toolCalls: [tc("1", "read_file", { path: "big.txt", offset: 1, limit: 100 })] },
     { toolCalls: [tc("2", "read_file", { path: "big.txt", offset: 101, limit: 100 })] },
     { toolCalls: [tc("3", "write_file", { path: "out.md", content: "# 结论\n已读 1-200 行。" })] },
-    { toolCalls: [tc("4", "submit_report", { text: "【完成】写好了", deliverables: ["out.md"] })] },
+    { toolCalls: [tc("4", "submit_report", { text: "【完成】写好了", deliverables: ["out.md"] , say: "任务清楚了，我准备开工交回结果" })] },
   ]);
   const r = await runMemberTask({
     profile: profile(),

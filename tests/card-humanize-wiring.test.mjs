@@ -1,5 +1,5 @@
-// 卡片人话/详情强制分流（原型 B，2026-11-26）：card() 是所有卡的统一出口。
-// 验证：技术原文进 detail，主文本是人话。
+// 源头对话式输出（2026-11-26 重构）：干净内容在生成侧保证，前端不清洗。
+// 验证三个源头点：派单卡 speak 即正文、契约进 detail；回报卡 say 即正文；无兜底改写。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Kernel } from "../dist/main/kernel.js";
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "lynn-card-human-"));
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "lynn-src-"));
 function setup() {
   const root = tmp();
   fs.writeFileSync(
@@ -21,46 +21,22 @@ function setup() {
   return { root, kernel: new Kernel(root) };
 }
 
-test("card()：有 speak 用它当主文本，原文进 detail", async () => {
+test("card()：透传调用方给的 text/body/detail，不做任何清洗", async () => {
   const { root, kernel } = setup();
   await kernel.init();
   try {
-    const raw = "【完成】详见 F:\\proxy\\facts\\a.md，第 8 轮，20K tokens。";
+    const raw = "【完成有保留】详见 F:\\proxy\\facts\\a.md，第 8 轮，20K tokens。";
     const card = kernel["card"]({
       kind: "tool",
       badge: "汇报",
       title: "测试",
-      body: raw,
-      speak: "看完了，是空壳。",
+      body: "看完了，是空壳。",
+      detail: raw,
     });
-    assert.equal(card.text, "看完了，是空壳。", "主文本必须是人话 speak");
-    assert.equal(card.detail, raw, "原文进 detail 供展开");
-  } finally {
-    await kernel.dispose();
-  }
-});
-
-test("card()：没有 speak → 从 body 清洗出人话，原文进 detail", async () => {
-  const { root, kernel } = setup();
-  await kernel.init();
-  try {
-    const raw = "【完成有保留】desktop-client 是 Electron 空壳：只接了 4 个 IPC 通道。详见 F:\\proxy\\facts\\a.md。";
-    const card = kernel["card"]({ kind: "tool", badge: "回报", title: "测试", body: raw });
-    assert.match(card.text ?? "", /Electron 空壳/);
-    assert.ok(!(card.text ?? "").includes("F:\\proxy"), "主文本不含路径");
-    assert.equal(card.detail, raw, "原文完整保留在 detail");
-  } finally {
-    await kernel.dispose();
-  }
-});
-
-test("card()：短人话不重复拆 detail", async () => {
-  const { root, kernel } = setup();
-  await kernel.init();
-  try {
-    const card = kernel["card"]({ kind: "lynn", text: "看完了。" });
-    assert.equal(card.text, "看完了。");
-    assert.equal(card.detail, undefined, "本身就是人话就不加 detail");
+    // 源头给了什么，卡片就是什么——没有过滤器
+    assert.equal(card.body, "看完了，是空壳。");
+    assert.equal(card.detail, raw);
+    assert.equal(card.text, undefined, "不再自动生成 text");
   } finally {
     await kernel.dispose();
   }

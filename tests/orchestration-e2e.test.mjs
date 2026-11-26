@@ -71,7 +71,7 @@ test("端到端：成员读→写→回报，facts 账本记录已读/已写（�
     kernel.memberChatFn = scriptedChat([
       { toolCalls: [tc("1", "read_file", { path: "src.txt" })] },
       { toolCalls: [tc("2", "write_file", { path: "out.md", content: "# 产物\n基于材料\n" })] },
-      { toolCalls: [tc("3", "submit_report", { text: "【完成】产物已写", evidence: ["out.md"], deliverables: ["out.md"], checks: [{ name: "完成", pass: true, evidence: "out.md" }] })] },
+      { toolCalls: [tc("3", "submit_report", { text: "【完成】产物已写", say: "任务清楚了，我准备开工交回结果", evidence: ["out.md"], deliverables: ["out.md"], checks: [{ name: "完成", pass: true, evidence: "out.md" }] })] },
     ]);
     const tid = dispatch(kernel, "WO-OK");
     await until(() => tasks.get(tid)?.status === "in_review", 10000, "进入待审");
@@ -104,7 +104,7 @@ test("端到端：打回已 done 的单被拒（状态校验），in_review 正�
     const proj = tmp(); kernel.handle("project.setRoot", { root: proj });
     kernel.memberChatFn = scriptedChat([
       { toolCalls: [tc("1", "write_file", { path: "out.md", content: "# 产物\n" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "【完成】", deliverables: ["out.md"], checks: [{ name: "完成", pass: true, evidence: "out.md" }] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "【完成】", say: "产物写完了，交回核对", deliverables: ["out.md"], checks: [{ name: "完成", pass: true, evidence: "out.md" }] })] },
     ]);
     const tid = dispatch(kernel, "WO-REJ");
     await until(() => tasks.get(tid)?.status === "in_review", 10000, "待审");
@@ -133,7 +133,7 @@ test("端到端：submit_report v2 的 notDone 进 check_progress，并在打回
         deliverables: ["out.md"],
         notDone: ["表 B 缺日期列"],
         nextSteps: ["补 2024 年数据"],
-      })] },
+       say: "任务清楚了，我准备开工交回结果" })] },
     ]);
     const tid = dispatch(kernel, "WO-V2");
     await until(() => tasks.get(tid)?.status === "in_review", 10000, "待审");
@@ -159,7 +159,7 @@ test("端到端：dispatch 预派发结果进成员简报，契约卡/工单 goa
         .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? "")))
         .join("\n");
       return {
-        content: "", toolCalls: [tc("1", "submit_report", { text: "【完成】看到了", evidence: [] })],
+        content: "", toolCalls: [tc("1", "submit_report", { text: "【完成】看到了", evidence: [] , say: "任务清楚了，我准备开工交回结果" })],
         promptTokens: 1, completionTokens: 1,
       };
     };
@@ -183,8 +183,8 @@ test("端到端：打回自动回炉（原单原成员，只重做 notDone，不
         text: "【完成有保留】先交一版，表 B 还差日期列",
         deliverables: ["out.md"],
         notDone: ["补 2024 年数据"],
-      })] },
-      { toolCalls: [tc("3", "submit_report", { text: "【完成】补好了", deliverables: ["out.md"] })] },
+       say: "任务清楚了，我准备开工交回结果" })] },
+      { toolCalls: [tc("3", "submit_report", { text: "【完成】补好了", deliverables: ["out.md"] , say: "任务清楚了，我准备开工交回结果" })] },
     ]);
     const tid = dispatch(kernel, "WO-AUTO");
     await until(() => tasks.get(tid)?.status === "in_review", 10000, "待审");
@@ -222,7 +222,7 @@ test("端到端：上下文继承快照进成员首条 user（medium 任务）",
     let seen = "";
     kernel.memberChatFn = async (input) => {
       seen = (input.messages ?? []).map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? ""))).join("\n");
-      return { content: "", toolCalls: [tc("1", "submit_report", { text: "【完成】看到了", evidence: [] })], promptTokens: 1, completionTokens: 1 };
+      return { content: "", toolCalls: [tc("1", "submit_report", { text: "【完成】看到了", evidence: [] , say: "任务清楚了，我准备开工交回结果" })], promptTokens: 1, completionTokens: 1 };
     };
     const tid = dispatch(kernel, "WO-CTX", { scale: "medium" });
     await until(() => tasks.get(tid)?.status === "in_review", 10000, "待审");
@@ -243,8 +243,8 @@ test("端到端：打回后写入 L2 编排教训（项目卷）", async () => {
         text: "【完成有保留】还差来源",
         deliverables: ["out.md"],
         notDone: ["证据：缺少日期列来源"],
-      })] },
-      { toolCalls: [tc("3", "submit_report", { text: "【完成】补了", deliverables: ["out.md"] })] },
+       say: "任务清楚了，我准备开工交回结果" })] },
+      { toolCalls: [tc("3", "submit_report", { text: "【完成】补了", deliverables: ["out.md"] , say: "任务清楚了，我准备开工交回结果" })] },
     ]);
     const tid = dispatch(kernel, "WO-LESSON");
     await until(() => tasks.get(tid)?.status === "in_review", 10000, "待审");
@@ -280,7 +280,7 @@ test("端到端：派单注入同项目最近编排经验（≤3 条）", async 
     let seen = "";
     kernel.memberChatFn = async (input) => {
       seen = (input.messages ?? []).map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? ""))).join("\n");
-      return { content: "", toolCalls: [tc("1", "submit_report", { text: "【完成】看到了", evidence: [] })], promptTokens: 1, completionTokens: 1 };
+      return { content: "", toolCalls: [tc("1", "submit_report", { text: "【完成】看到了", evidence: [] , say: "任务清楚了，我准备开工交回结果" })], promptTokens: 1, completionTokens: 1 };
     };
     const tid = dispatch(kernel, "WO-LESSON-INJ");
     await until(() => tasks.get(tid)?.status === "in_review", 10000, "待审");

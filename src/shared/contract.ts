@@ -927,6 +927,8 @@ export type KernelEvent =
       mentions?: FeedMention[];
       /** 语音播报用的一句人话（不渲染），见 FeedCard.speak */
       speak?: string;
+      /** 技术细节原文（不进正文，前端"查看依据"展开），见 FeedCard.detail */
+      detail?: string;
     }
   | { type: "turn"; turn: TurnState; threadId?: string }
   /** 另一个会话有新动静（后台成员回报写回了它的出发会话）：前端只刷新，不 upsert */

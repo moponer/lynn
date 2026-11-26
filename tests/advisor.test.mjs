@@ -169,7 +169,7 @@ test("成员交回报 → 顾问审一次并落卡；同一单不会审第二次
     await kernel.init();
     kernel.memberChatFn = scriptedChat([
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 报告\n两条隐患" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "审计完成：两条隐患", evidence: ["report.md"], deliverables: ["report.md"] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "审计完成：两条隐患", evidence: ["report.md"], deliverables: ["report.md"] , say: "任务清楚了，我准备开工交回结果" })] },
     ]);
     let calls = 0;
     kernel.advisorChatFn = async () => {
@@ -209,7 +209,7 @@ test("顾问关掉 / 调用失败：都不影响回报与工单状态", async ()
     kernel.handle("config.prefs", { autoStart: false, advisorEnabled: true });
     kernel.memberChatFn = scriptedChat([
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 报告" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "完成", evidence: ["report.md"] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "完成", evidence: ["report.md"] , say: "任务清楚了，我准备开工交回结果" })] },
     ]);
     kernel.advisorChatFn = async () => {
       throw new Error("顾问端点 500");

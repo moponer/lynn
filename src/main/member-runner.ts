@@ -375,6 +375,8 @@ export interface MemberRunInput {
 
 export interface MemberRunResult {
   status: "reported" | "turn_limit" | "aborted" | "error" | "timeout";
+  /** 给人看的一句人话（对话式回报）；report 是给系统判定的状态标记，不进界面 */
+  say?: string;
   report: string;
   evidence: string[];
   /** 交付物（与证据分开；验收后固化进卷宗，永久保留） */
@@ -477,11 +479,15 @@ const SUBMIT_REPORT_SCHEMA: ToolSchema = {
   function: {
     name: "submit_report",
     description:
-      `把这一单的结果交回给风铃：text 开头标状态（${MEMBER_REPORT_MARKER_SLASH}），写结论、交付了什么与未完成项；deliverables 列用户要带走的产物（会永久保留）；evidence 只做内部核对，可不填。中途进展用 post_message，不要拿它当回报。**text 是群里看的**：结论一句 + 关键 1-3 条 + 产物入口（≤5 句 / ≤120 字）；完整清单、表格、逐条核对写进 deliverables，群里不贴长文。**交付物含代码时必须先跑 verify 拿到 PASS，否则会被拒收**。`,
+      `【先说人话】say 必填：用一句同事能听懂的话说明——我做了什么/准备怎么做/交回什么。例：「目标清楚了，我先读现有配置再写对账表，交回一份三表勾稽结果」。say ≤80 字，不写工具名/路径/轮次/状态标记。
+text 只写状态标记（${MEMBER_REPORT_MARKER_SLASH}）供系统判定，不写人话、不贴长文。deliverables/evidence/checks/files/actions/notDone/nextSteps 是结构化数据，系统用，不进对话。
+中途进展或要权限用 post_message，也说人话（「read 工具总失败，怀疑是路径没授权，请给我 X 目录的只读权限」）。**交付物含代码必须先 verify 拿 PASS**。`,
     parameters: {
       type: "object",
+      required: ["say", "text"],
       properties: {
-        text: { type: "string", description: "结论 / 未完成 / 需要升级的说明" },
+        say: { type: "string", description: "必填·一句人话：我做了什么/准备怎么做/交回什么（≤80字，不写工具名路径轮次）" },
+        text: { type: "string", description: `状态标记（${MEMBER_REPORT_MARKER_SLASH}），仅系统解析用，不要写人话` },
         evidence: {
           type: "array",
           items: { type: "string" },
@@ -530,7 +536,7 @@ const SUBMIT_REPORT_SCHEMA: ToolSchema = {
           description: "可选（v2）：建议下一步（下一轮/下一次派单直接用）",
         },
       },
-      required: ["text", "evidence"],
+      // say/text 必填已写在顶部 required；evidence 早已可选（2026-11-11 起不强制）
     },
   },
 };
@@ -690,8 +696,8 @@ export function memberSystemPrompt(input: MemberRunInput): string {
     "【你的工具】",
     // 具体工具清单不写进 system（2026-11-19 C2 缓存修复）：工具集随单变，写进 system 会让
     // 每单整段前缀作废。清单在首条 user 的【本次授权】里给（已有）。这里只说纪律。
-    "- submit_report：回报通道（终局）。**剩最后 2 轮必须停手交回**，没做完也交（做到哪、卡在哪、需要什么）。不交 = 这张单白跑。",
-    "- post_message：群内中途发言（纪律见【群内发言】）；它不是回报，交活仍用 submit_report。",
+    "- submit_report（终局回报）：剩最后 2 轮必须停手交回。**必填 say**＝一句人话说清做了什么/交回什么（例「我先读现有配置再写对账表，交回勾稽结果」），不写工具名/路径/轮次。",
+    "- post_message（群内中途发言）：纪律见【群内发言】；要权限也说人话（例「XX 工具总失败，怀疑路径没授权，请给我 X 目录只读权限」）。",
     // 实机事故：简报给了 `src/components`，成员却用 `Get-ChildItem -Recurse` 扫整个仓库找 components，
     // 一条命令跑 100s 无输出，用户以为成员死了。
     // 2026-11-16 复核：光在提示词里点名 glob 不够——glob/grep 当时根本不在执行面里，
@@ -1121,6 +1127,8 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
   let finalDeliverables: string[] = [];
   let finalChecks: AcceptanceCheck[] = [];
   let finalStructured: MemberReportStructured | undefined;
+  /** 给人看的一句人话（对话式回报，2026-11-26）——状态标记走 finalReport，不进界面 */
+  let finalSay = "";
   /**
    * 中途发言的硬闸（2026-11-16）：每单 8 条、每轮 1 条、同句不重复。
    * 这些数字不是审美，是"终止条件"——AutoGen 的群聊教训：没有上限的对话会一直说到预算烧完。
@@ -1280,7 +1288,10 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
         notDone: normalizeReportList(args.notDone, 20, 200),
         nextSteps: normalizeReportList(args.nextSteps, 10, 200),
       };
-      if (!text) return "回报正文不能为空。";
+      if (!text) return "状态标记不能为空（text 填【完成】/【完成有保留】/【受阻】/【缺上下文】）。";
+      const scrubbedSay = scrubProfanity(String(args.say ?? "").trim());
+      const say = scrubbedSay.text.slice(0, 80);
+      if (!say) return "say 不能为空：用一句人话说明你做了什么/准备怎么做/交回什么。";
       if (/^【完成】/.test(text.trimStart()) && structured.notDone.length) {
         return (
           `拒收回报：正文标了【完成】，但 notDone 里还有 ${structured.notDone.length} 项未完成` +
@@ -1481,6 +1492,7 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
          */
       }
       finalReport = checksBlock ? `${text}\n\n核对清单：\n${checksBlock}` : text;
+      finalSay = say;
       finalEvidence = evidence;
       finalDeliverables = deliverables;
       if (structured.files.length || structured.actions.length || structured.notDone.length || structured.nextSteps.length) {
@@ -1986,6 +1998,7 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
           journalTurn(result.content ?? "", turnUsage);
           return {
             status: "reported",
+            say: finalSay,
             report: finalReport,
             evidence: finalEvidence,
             deliverables: deliverablesOut(finalDeliverables),
@@ -2017,6 +2030,7 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
       // 最后一轮口述收口（没走 submit_report）：照样算交回，证据/交付物为空
       return {
         status: "reported",
+        say: finalSay,
         report: finalReport,
         evidence: finalEvidence,
         deliverables: deliverablesOut(finalDeliverables),

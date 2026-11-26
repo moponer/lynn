@@ -164,7 +164,7 @@ test("runMemberTask：写文件→带证据回报，全程走通", async () => {
   const wd = tmpWorkdir();
   const chat = scriptedChat([
     { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 月报\nGMV 100.00" })] },
-    { toolCalls: [tc("2", "submit_report", { text: "月报完成", evidence: ["report.md"] })] },
+    { toolCalls: [tc("2", "submit_report", { text: "月报完成", evidence: ["report.md"] , say: "任务清楚了，我准备开工交回结果" })] },
   ]);
   const events = [];
   const r = await runMemberTask({
@@ -192,7 +192,7 @@ test("runMemberTask：缓存 token 按轮累计（成员命中率不再是黑盒
   const chat = async (input) => {
     const script = [
       { toolCalls: [tc("1", "write_file", { path: "out.md", content: "结果" })] },
-      { toolCalls: [tc("2", "submit_report", { text: "完成", evidence: ["out.md"] })] },
+      { toolCalls: [tc("2", "submit_report", { text: "完成", evidence: ["out.md"] , say: "任务清楚了，我准备开工交回结果" })] },
     ];
     const step = script[Math.min(i++, script.length - 1)];
     input.messages.push({ role: "assistant", content: step.content ?? null, tool_calls: step.toolCalls ?? [] });
@@ -219,9 +219,9 @@ test("runMemberTask：缓存 token 按轮累计（成员命中率不再是黑盒
 test("runMemberTask：假证据在成员侧就被拒（证据原则前置），补真证据后可回报", async () => {
   const wd = tmpWorkdir();
   const chat = scriptedChat([
-    { toolCalls: [tc("1", "submit_report", { text: "做完了", evidence: ["不存在的文件.csv"] })] },
+    { toolCalls: [tc("1", "submit_report", { text: "做完了", evidence: ["不存在的文件.csv"] , say: "任务清楚了，我准备开工交回结果" })] },
     { toolCalls: [tc("2", "write_file", { path: "out.txt", content: "结果" })] },
-    { toolCalls: [tc("3", "submit_report", { text: "做完了", evidence: ["out.txt"] })] },
+    { toolCalls: [tc("3", "submit_report", { text: "做完了", evidence: ["out.txt"] , say: "任务清楚了，我准备开工交回结果" })] },
   ]);
   const r = await runMemberTask({
     profile: profile(),
@@ -242,9 +242,9 @@ test("runMemberTask：未分配的工具在代码层被拒，白名单只能收�
   const wd = tmpWorkdir();
   const chat = scriptedChat([
     { toolCalls: [tc("1", "run_command", { command: "echo hi" })] }, // 档案有但本次没分配
-    { toolCalls: [tc("2", "submit_report", { text: "没有命令权限，口径如下…", evidence: [] })] },
+    { toolCalls: [tc("2", "submit_report", { text: "没有命令权限，口径如下…", evidence: [] , say: "任务清楚了，我准备开工交回结果" })] },
     { toolCalls: [tc("3", "write_file", { path: "note.md", content: "说明" })] },
-    { toolCalls: [tc("4", "submit_report", { text: "说明完成", evidence: ["note.md"] })] },
+    { toolCalls: [tc("4", "submit_report", { text: "说明完成", evidence: ["note.md"] , say: "任务清楚了，我准备开工交回结果" })] },
   ]);
   const r = await runMemberTask({
     profile: profile(),
@@ -280,7 +280,7 @@ test("runMemberTask：模型光说话不调工具会被要求走 submit_report�
   const chat = scriptedChat([
     { content: "我觉得做完了。" }, // 不调工具
     { toolCalls: [tc("1", "write_file", { path: "a.txt", content: "x" })] },
-    { toolCalls: [tc("2", "submit_report", { text: "完成", evidence: ["a.txt"] })] },
+    { toolCalls: [tc("2", "submit_report", { text: "完成", evidence: ["a.txt"] , say: "任务清楚了，我准备开工交回结果" })] },
   ]);
   const r = await runMemberTask({
     profile: profile(),
@@ -303,7 +303,7 @@ test("runMemberTask：只读根里的文件可以作为证据（审查项目不�
   const target = path.join(ro, "audit.csv");
   fs.writeFileSync(target, "科目,金额\n收入,100\n", "utf-8");
   const chat = scriptedChat([
-    { toolCalls: [tc("1", "submit_report", { text: "审查完成，见附件", evidence: [target] })] },
+    { toolCalls: [tc("1", "submit_report", { text: "审查完成，见附件", evidence: [target] , say: "任务清楚了，我准备开工交回结果" })] },
   ]);
   const r = await runMemberTask({
     profile: profile(),
@@ -323,9 +323,9 @@ test("runMemberTask：交付物里还有「待补/第一版」→ 拒收；补�
   const wd = tmpWorkdir();
   const chat = scriptedChat([
     { toolCalls: [tc("1", "write_file", { path: "facts.md", content: "# 事实\n\n## 组名\n待补：172–1235 行尚未读全。\n" })] },
-    { toolCalls: [tc("2", "submit_report", { text: "【完成有保留】已落盘", deliverables: ["facts.md"] })] },
+    { toolCalls: [tc("2", "submit_report", { text: "【完成有保留】已落盘", deliverables: ["facts.md"] , say: "任务清楚了，我准备开工交回结果" })] },
     { toolCalls: [tc("3", "write_file", { path: "facts.md", content: "# 事实\n\n## 组名\n共 17 组，逐条列全。\n" })] },
-    { toolCalls: [tc("4", "submit_report", { text: "【完成】已补全", deliverables: ["facts.md"] })] },
+    { toolCalls: [tc("4", "submit_report", { text: "【完成】已补全", deliverables: ["facts.md"] , say: "任务清楚了，我准备开工交回结果" })] },
   ]);
   const r = await runMemberTask({
     profile: profile(),
@@ -351,7 +351,7 @@ test("runMemberTask：命令行输出类证据不再被当路径判死", async (
           text: "【完成】勘察完成",
           evidence: ["命令行输出：node probe.js full tailwind.config.js → HTTP 200 lines=15"],
           deliverables: ["survey.md"],
-        }),
+         say: "任务清楚了，我准备开工交回结果" }),
       ],
     },
   ]);
@@ -370,10 +370,10 @@ test("runMemberTask：命令行输出类证据不再被当路径判死", async (
 test("runMemberTask：交付物与证据分开；交付物不存在同样拒收", async () => {
   const wd = tmpWorkdir();
   const chat = scriptedChat([
-    { toolCalls: [tc("1", "submit_report", { text: "完成", evidence: ["report.md"], deliverables: ["没有的表.xlsx"] })] },
+    { toolCalls: [tc("1", "submit_report", { text: "完成", evidence: ["report.md"], deliverables: ["没有的表.xlsx"] , say: "任务清楚了，我准备开工交回结果" })] },
     { toolCalls: [tc("2", "write_file", { path: "report.md", content: "# 报告" })] },
     { toolCalls: [tc("3", "write_file", { path: "交付/汇总.xlsx", content: "fake-xlsx" })] },
-    { toolCalls: [tc("4", "submit_report", { text: "完成", evidence: ["report.md"], deliverables: ["交付/汇总.xlsx"] })] },
+    { toolCalls: [tc("4", "submit_report", { text: "完成", evidence: ["report.md"], deliverables: ["交付/汇总.xlsx"] , say: "任务清楚了，我准备开工交回结果" })] },
   ]);
   const r = await runMemberTask({
     profile: profile(),
@@ -399,7 +399,7 @@ test("runMemberTask：带非零退出命令报【完成】被拒；同命令重�
         }),
       ],
     },
-    { toolCalls: [tc("2", "submit_report", { text: "【完成】跑完了", evidence: [] })] },
+    { toolCalls: [tc("2", "submit_report", { text: "【完成】跑完了", evidence: [] , say: "任务清楚了，我准备开工交回结果" })] },
     { toolCalls: [tc("3", "write_file", { path: "ok.flag", content: "x" })] },
     {
       toolCalls: [
@@ -408,7 +408,7 @@ test("runMemberTask：带非零退出命令报【完成】被拒；同命令重�
         }),
       ],
     },
-    { toolCalls: [tc("5", "submit_report", { text: "【完成】这次过了", evidence: [] })] },
+    { toolCalls: [tc("5", "submit_report", { text: "【完成】这次过了", evidence: [] , say: "任务清楚了，我准备开工交回结果" })] },
   ]);
   const r = await runMemberTask({
     profile: profile({ tools: ["run_command", "write_file"] }),
@@ -430,7 +430,7 @@ test("runMemberTask：工具失败由结构化 code 判定，不再靠开头正�
   const chat = scriptedChat([
     { toolCalls: [tc("1", "run_command", { command: 'node -e "process.exit(3)"' })] },
     { toolCalls: [tc("2", "write_file", { path: "out.txt", content: "ok" })] },
-    { toolCalls: [tc("3", "submit_report", { text: "完成", evidence: ["out.txt"] })] },
+    { toolCalls: [tc("3", "submit_report", { text: "完成", evidence: ["out.txt"] , say: "任务清楚了，我准备开工交回结果" })] },
   ]);
   const r = await runMemberTask({
     profile: profile({ tools: ["run_command", "write_file"] }),
@@ -455,7 +455,7 @@ test("runMemberTask：每轮追加 run journal（崩溃兜底能读到最后进�
   const chat = scriptedChat([
     { content: "先看材料", toolCalls: [] }, // 无工具轮也要记：崩溃时至少知道它最后说了什么
     { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 报告" })] },
-    { toolCalls: [tc("2", "submit_report", { text: "完成", evidence: ["report.md"] })] },
+    { toolCalls: [tc("2", "submit_report", { text: "完成", evidence: ["report.md"] , say: "任务清楚了，我准备开工交回结果" })] },
   ]);
   const r = await runMemberTask({
     profile: profile(),
@@ -507,7 +507,7 @@ test("submit_report v2：structured 进结果；【完成】带 notDone 被拒",
   const chat = scriptedChat([
     {
       toolCalls: [
-        tc("1", "submit_report", { text: "【完成】都做完了", evidence: [], notDone: ["表 B 日期列还没补"] }),
+        tc("1", "submit_report", { text: "【完成】都做完了", evidence: [], notDone: ["表 B 日期列还没补"] , say: "任务清楚了，我准备开工交回结果" }),
       ],
     },
     {
@@ -519,7 +519,7 @@ test("submit_report v2：structured 进结果；【完成】带 notDone 被拒",
           nextSteps: ["补 2024 年数据"],
           files: ["a.md"],
           actions: ["核对了表 A"],
-        }),
+         say: "任务清楚了，我准备开工交回结果" }),
       ],
     },
   ]);
@@ -551,7 +551,7 @@ test("循环闸：同工具同参第 3 次提示、第 5 次中止（只许交�
     { toolCalls: [tc("3", "list_dir", {})] },
     { toolCalls: [tc("4", "list_dir", {})] },
     { toolCalls: [tc("5", "list_dir", {})] },
-    { toolCalls: [tc("6", "submit_report", { text: "【完成有保留】循环闸触发", evidence: [] })] },
+    { toolCalls: [tc("6", "submit_report", { text: "【完成有保留】循环闸触发", evidence: [] , say: "任务清楚了，我准备开工交回结果" })] },
   ]);
   const r = await runMemberTask({
     profile: profile({ limits: { maxTurns: 6, budgetTokens: 100000, wallClockMin: 10 } }),

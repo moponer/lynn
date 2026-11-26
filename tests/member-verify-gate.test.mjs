@@ -41,7 +41,7 @@ test("代码交付物 + 没跑 verify → submit_report 被拒收（成员拿不
   const seen = [];
   const chat = scriptedChat([
     { toolCalls: [tc("1", "write_file", { path: "x.ts", content: "export const a = 1;" })] },
-    { toolCalls: [tc("2", "submit_report", { text: "【完成】改好了", deliverables: ["x.ts"] })] },
+    { toolCalls: [tc("2", "submit_report", { text: "【完成】改好了", deliverables: ["x.ts"] , say: "任务清楚了，我准备开工交回结果" })] },
   ]);
   const r = await runMemberTask({
     profile: profile(), brief: "改 x.ts", deadline: "今天",
@@ -60,7 +60,7 @@ test("非代码交付物（报告）→ 不受验收闸限制，正常 reported"
   const wd = tmpWorkdir();
   const chat = scriptedChat([
     { toolCalls: [tc("1", "write_file", { path: "r.md", content: "# 结论\nGMV 100" })] },
-    { toolCalls: [tc("2", "submit_report", { text: "【完成】写好了", deliverables: ["r.md"] })] },
+    { toolCalls: [tc("2", "submit_report", { text: "【完成】写好了", deliverables: ["r.md"] , say: "任务清楚了，我准备开工交回结果" })] },
   ]);
   const r = await runMemberTask({
     profile: profile({ outputContract: { deliverable: "r.md", evidence: ["报告"], acceptance: ["数字对账"] } }),

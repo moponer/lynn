@@ -117,14 +117,14 @@ const start = (kernel, taskId) => {
 
 const workerScript = [
   { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 报告\n两条隐患" })] },
-  { toolCalls: [tc("2", "submit_report", { text: "审计完成：两条隐患", evidence: ["report.md"], deliverables: ["report.md"] })] },
+  { toolCalls: [tc("2", "submit_report", { text: "审计完成：两条隐患", evidence: ["report.md"], deliverables: ["report.md"] , say: "任务清楚了，我准备开工交回结果" })] },
 ];
 const acceptorScript = [
   { toolCalls: [tc("3", "read_file", { path: "report.md" })] },
   {
     toolCalls: [
       tc("4", "submit_report", {
-        text: "【验收结论】通过：report.md 两条隐患齐全，逐项对完成标准一致",
+        text: "【验收结论】通过：report.md 两条隐患齐全，逐项对完成标准一致", say: "任务清楚了，我准备开工交回结果",
         checks: [
           { checkId: "A1", pass: true, evidence: "report.md 存在且已读正文" },
           { checkId: "A2", pass: true, evidence: "report.md 两条隐患" },
@@ -246,7 +246,7 @@ test("没验收员 + 产物型 medium 单：自动补独立确认者，作者不
       {
         toolCalls: [
           tc("4", "submit_report", {
-            text: "【验收结论】通过：report.md 正文齐全，逐条对完成标准一致",
+            text: "【验收结论】通过：report.md 正文齐全，逐条对完成标准一致", say: "任务清楚了，我准备开工交回结果",
             checks: [
               { checkId: "A1", pass: true, evidence: "report.md 存在且已读正文" },
               { checkId: "A2", pass: true, evidence: "report.md 正文结论清楚" },
