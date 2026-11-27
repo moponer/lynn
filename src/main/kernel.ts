@@ -5135,6 +5135,9 @@ export class Kernel {
    * 此前只有心跳巡检（默认 5 分钟一闸）或用户主动问，风铃才知道有人交了活——闭环断了。
    * 忙的时候先挂着，别打断正在跑的活。
    */
+  /** 最近一次为某张单叫醒验收的时刻（2026-11-27：心跳别把刚处理过的单再报一遍） */
+  private reviewWakeAt = new Map<string, number>();
+
   private wakeLynnForReview(taskId: string, member: string, text: string): void {
     const tid = this.taskStore.get(taskId)?.threadId;
     // 本群被用户终止：不叫醒（成员都已停机，这条只是迟到的事件）
@@ -5161,6 +5164,8 @@ export class Kernel {
     if (idx < 0) return; // 剩下的都属于别的群，等切过去再处理
     const [item] = this.reviewPending.splice(idx, 1);
     if (!item) return;
+    // 记下"刚为这张单叫醒过"，心跳 2 分钟内不再把同一张单报一遍（2026-11-27）
+    this.reviewWakeAt.set(item.taskId, Date.now());
     const stageNow = this.stageSummaryOf(item.taskId);
     /**
      * 回报口径分流（2026-11-20 打磨 B5：把成员回报四态真正落到「唤醒风铃」这一步）。
@@ -8207,6 +8212,23 @@ export class Kernel {
     } catch {
       return;
     }
+    /**
+     * 刚为某张单叫醒过验收 → 那次心跳别再把同一张单报上来（2026-11-27 真机）。
+     * 实机两次巡检只隔 16 秒、各烧 4 万 token：第一次是成员交活触发的验收叫醒，
+     * 第二次是心跳看到同一张单还在 in_review。同一件事叫两次，第二次没有新信息。
+     */
+    const REVIEW_QUIET_MS = 2 * 60_000;
+    const nowMs0 = Date.now();
+    for (const [tid, at] of this.reviewWakeAt) {
+      if (nowMs0 - at > REVIEW_QUIET_MS) this.reviewWakeAt.delete(tid);
+    }
+    facts = {
+      ...facts,
+      awaitingReview: facts.awaitingReview.filter((f) => {
+        const at = this.reviewWakeAt.get(f.taskId ?? "");
+        return !(typeof at === "number" && nowMs0 - at < REVIEW_QUIET_MS);
+      }),
+    };
     if (heartbeatIsEmpty(facts)) return;
     /**
      * 成员在生产就别叫醒（2026-11-26 复盘第二项）：
