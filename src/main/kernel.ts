@@ -73,7 +73,7 @@ import {
   type LessonFacts,
   type OrchestrationLessonKind,
 } from "./orchestration-lessons";
-import { decideIntent, verdictMessage, POLICY_VERSION, type Intent, type OrchestratorState } from "./orchestrator-policy";
+import { decideIntent, verdictMessage, POLICY_VERSION, countBriefDeliverables, type Intent, type OrchestratorState } from "./orchestrator-policy";
 import { LogGate } from "./log-policy";
 import { detectTrailingRepetition, stripTrailingRepetition } from "./repetition";
 import { estimateTaskScale, requiresEvidence, scaleLimits, type EvidencePolicy, type TaskScale } from "./task-scale";
@@ -5976,8 +5976,14 @@ export class Kernel {
   /** 从 args 里数出规模信号（不靠措辞猜）：验收项 / 产物 / 依赖段数 */
   private scaleSignalOf(args: Record<string, unknown>, brief: string): Intent["scale"] {
     const acceptance = Array.isArray(args.acceptance) ? args.acceptance.length : 0;
-    const deliverables = Array.isArray(args.tools) ? 0 : (String(brief).match(/产出|交付|生成|写出/gu) ?? []).length;
-    const deps = (String(brief).match(/先[^。]{0,14}再|拿到[^。]{0,10}后|基于上一步/gu) ?? []).length;
+    const text = String(brief);
+    const keyword = (text.match(/产出|交付|生成|写出/gu) ?? []).length;
+    /**
+     * 产物数按**简报里点名的目标文件**数（2026-11-27 真机，见 countBriefDeliverables 头注）。
+     * 文件名是客观信号，比"产出/交付"这类动词稳得多。
+     */
+    const deliverables = Math.max(keyword, countBriefDeliverables(text));
+    const deps = (text.match(/先[^。]{0,14}再|拿到[^。]{0,10}后|基于上一步/gu) ?? []).length;
     return { acceptance, deliverables, deps };
   }
 
@@ -11788,7 +11794,17 @@ export class Kernel {
       return { code: "auth_401", message: "API Key 被端点拒绝（401）。", action: "settings" };
     if (/429|rate.?limit|too many requests|quota|insufficient/i.test(raw))
       return { code: "rate_429", message: "端点限流或额度不足（429）。", action: "retry" };
-    if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|fetch failed|network|socket hang up|EAI_AGAIN/i.test(raw))
+    /**
+     * 连接类失败的文案很杂（2026-11-27 真机）：重启后本地端点短暂不可达，报的是
+     * 裸 `Connection error.`——旧正则只认 ENOTFOUND/ECONNREFUSED 这些 errno，
+     * 于是被判成 `unknown` + `retryable:false`：**既不自动重试也不走端点转移**，
+     * 用户只能干等。这条补上常见表述。
+     */
+    if (
+      /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|ECONNRESET|ECONNABORTED|EPIPE|fetch failed|network|socket hang up|EAI_AGAIN|connection error|connection (reset|refused|closed|aborted)|upstream (connect|error)/i.test(
+        raw,
+      )
+    )
       return { code: "network", message: "连不上你配置的模型端点。", action: "retry" };
     if (/未响应|timed? ?out|超时/i.test(raw))
       return { code: "timeout", message: "运行时超时未响应（已保留已产出内容）。", action: "retry" };

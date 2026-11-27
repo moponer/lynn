@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   decideIntent,
   verdictMessage,
+  countBriefDeliverables,
   REWORK_COOLDOWN_MS,
   SPLIT_THRESHOLD,
 } from "../dist/main/orchestrator-policy.js";
@@ -170,3 +171,20 @@ test("verdictMessage：allow 无回话；deny 带 code 与替代", () => {
   assert.match(msg, /编排闸 rework_no_changes/);
   assert.match(msg, /必选|可选：补 changes/);
 });
+
+
+// ---------- 产物数按文件名额（2026-11-27 真机） ----------
+
+test("countBriefDeliverables：按简报点名的文件数算，不靠动词", () => {
+  const brief = [
+    "1）新建 Word → 周报-新版.docx",
+    "2）编辑旧文档 → 周报-旧版.docx",
+    "3）新建 Excel → 台账-新版.xlsx",
+    "4）编辑旧表格 → 台账-旧版.xlsx",
+    "5）做一份 PPT → 周报.pptx",
+  ].join("\n");
+  assert.equal(countBriefDeliverables(brief), 5, "五种文件 = 5 个产物，应触发拆单阈值 4");
+  assert.equal(countBriefDeliverables("随便说两句，没有文件"), 0);
+  assert.equal(countBriefDeliverables("同一份 a.docx 提到两次"), 1, "去重");
+});
+

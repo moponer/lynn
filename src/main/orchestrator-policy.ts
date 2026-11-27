@@ -226,3 +226,18 @@ export function verdictMessage(v: Verdict): string | null {
   const alt = "alternatives" in v && v.alternatives?.length ? `\n可选：${v.alternatives.join("；")}` : "";
   return `【编排闸 ${v.code}】${v.reason}${alt}`;
 }
+
+/**
+ * 数一张简报里点名了几个目标产物（2026-11-27 真机）。
+ *
+ * 旧口径数的是「产出/交付/生成/写出」这几个词——实机那张单写的是
+ * 「新建 Word → 周报-新版.docx / 编辑旧文档 → 周报-旧版.docx / …」共 5 个文件，
+ * 一个关键词都没有，于是判成 0 个产物、没触发拆单；成员串行做五个文件，
+ * 12 轮耗尽 turn_limit 没交回报（文件其实都写出来了）。
+ *
+ * 文件名是客观信号：把简报里出现的文档类扩展名去重计数。
+ */
+export function countBriefDeliverables(brief: string): number {
+  const re = /[^\s，。；、"'（）()：:]+\.(?:docx|docm|xlsx|xlsm|pptx|md|pdf|csv|txt|html|json)/gi;
+  return new Set((String(brief ?? "").match(re) ?? []).map((s) => s.toLowerCase())).size;
+}
