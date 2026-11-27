@@ -62,6 +62,49 @@ export class TaskCase {
     return base;
   }
 
+  /**
+   * 同名产物的**最新一份**（2026-11-27 真机暴露）。
+   *
+   * 卷宗的规矩是"永不改写"：同名不同内容会加时间戳再存一份
+   * （`现状盘点.md` 与 `20261126234521-现状盘点.md` 并存）。
+   * 这对留证是对的，但**读的时候必须读最新**——否则重做后验收还在看旧稿。
+   *
+   * 实机后果：成员第二轮交了 12.7KB 的完整版，风铃 read_artifact 读到第一轮的
+   * 3.0KB 旧快照，看到满屏「待补」，判打回，又重派一次。三十分钟白跑。
+   *
+   * 这里按 mtime 取同名里最新的那份；没有任何同名版本时原样返回。
+   */
+  latestArtifactName(id: string, name: string): string {
+    const dir = this.artifactsDir(id);
+    const base = this.safeName(name);
+    if (!fs.existsSync(dir)) return base;
+    const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // 时间戳前缀形如 20261126234521-（14 位数字 + 连字符）
+    const re = new RegExp(`^(\\d{14}-)?${escaped}$`);
+    let best = base;
+    let bestAt = -1;
+    try {
+      for (const f of fs.readdirSync(dir)) {
+        if (!re.test(f)) continue;
+        const p = path.join(dir, f);
+        let st: fs.Stats;
+        try {
+          st = fs.statSync(p);
+        } catch {
+          continue;
+        }
+        if (!st.isFile()) continue;
+        if (st.mtimeMs > bestAt) {
+          bestAt = st.mtimeMs;
+          best = f;
+        }
+      }
+    } catch {
+      return base;
+    }
+    return best;
+  }
+
   /** 内容 hash 索引：同一份内容只存一份（同名不同内容仍然各存各的） */
   private hashIndexFile(id: string): string {
     return path.join(this.artifactsDir(id), "_hashes.json");

@@ -79,7 +79,7 @@ import { detectTrailingRepetition, stripTrailingRepetition } from "./repetition"
 import { estimateTaskScale, requiresEvidence, scaleLimits, type EvidencePolicy, type TaskScale } from "./task-scale";
 import { classifyAcceptanceMode, lightAcceptVerdict, splitAcceptanceMust } from "./light-accept";
 import { humanizeStep } from "./step-humanize";
-import { checkDispatchContract } from "./dispatch-contract";
+import { checkDispatchContract, requiresFileArtifact } from "./dispatch-contract";
 import {
   createStagePlan,
   finalizeStagePlan,
@@ -1272,6 +1272,16 @@ export function newSessionNotice(running: string[]): { text: string; action?: "s
     action: "stopRunning",
   };
 }
+
+/**
+ * 单个巡检回合的 token 天花板（2026-11-27 真机实测）。
+ *
+ * 实机一轮 6 分钟的任务里，5 次巡检吃了 30 万 token（单次 3–8 万），
+ * 比成员干活还贵。巡检的定位是"看一眼、顶多催一句"——
+ * 花到 4 万就该收口，继续跑多半是在反复重读同一批产物。
+ * 触顶不硬停：跳出循环后仍走"补一次只总结"，收口照样有结论。
+ */
+export const PATROL_TOKEN_CEILING = 40_000;
 
 /** C3：会话 → 工单归属计数（纯函数）。老单没记 threadId 就不归到任何会话，不猜。 */
 export function countTasksByThread(tasks: { threadId?: string; status: TaskStatus }[]): Map<string, { active: number; archived: number }> {
@@ -7755,6 +7765,25 @@ export class Kernel {
   }
 
   /**
+   * 某张单上成员实际可用的执行工具集（2026-11-27）。
+   * 用于"这句要求它做不到"的前置判定：只读岗被要求写文件、没 GUI 工具的岗被要求点界面。
+   * 读不到档案就返回 null（调用方据此放行——不因为读不到档案就拦业务）。
+   */
+  private memberToolsOf(taskId: string): Set<string> | null {
+    try {
+      const rec = this.taskStore.get(taskId);
+      if (!rec?.member) return null;
+      const teamId = this.teamForTask(taskId, rec.teamId);
+      if (!teamId) return null;
+      const profile = this.teamStore.readMember(teamId, rec.member);
+      if (!profile?.tools?.length) return null;
+      return new Set(profile.tools);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * 给在跑的成员补一句指示（风铃催办）：进收件箱，成员下一轮开头就会看到。
    * 不杀进程、不重派，已写出的文件与进度都保留。
    */
@@ -7763,6 +7792,24 @@ export class Kernel {
     if (!text) return "补充指示不能为空：要它改什么、先交什么，写清楚。";
     if (!this.memberRuns.has(taskId)) {
       return `${taskId} 没有在跑（可能已结束/已停）：要改要求就用 assign_task 带 reworkTaskId=${taskId} 在原单上重做，不要新开单；或 check_progress 看它交了什么。`;
+    }
+    /**
+     * 补话也要过契约闸（2026-11-27 真机）：实机风铃给一个**只读评审员**补了
+     * 「把 §2/§3 的待补全填上、写进文件」——成员如实回「本岗只读、没有写文件工具，
+     * 改别人的交付物属越界」，白跑一轮，还得再解释一次。
+     * 派单有闸、补话没闸，等于留了个后门。这里同一把尺子：
+     * 要求产出文件而该成员没有写工具 → 当场退回，并指给能写的人。
+     */
+    const recForNudge = this.taskStore.get(taskId);
+    const memberTools = this.memberToolsOf(taskId);
+    if (memberTools && requiresFileArtifact(text) && !memberTools.has("write_file") && !memberTools.has("edit_file")) {
+      const who = recForNudge?.member ?? "该成员";
+      return (
+        `这句指示退回：它要求「写文件/落盘」，但 ${who} 是只读岗（没有 write_file/edit_file）。` +
+        "它只能核对、不能改稿——派给它只会得到一句「我无写权限」。两条出路：" +
+        "(1) 用 assign_task 带 reworkTaskId 在原单上让**有写工具的执行成员**重做；" +
+        "(2) 真要它参与，就只给它只读的活（核对/挑错/给结论），写稿仍归原作者。"
+      );
     }
     const box = this.memberInbox.get(taskId) ?? [];
     box.push(text);
@@ -8364,12 +8411,32 @@ export class Kernel {
           .replace(/\s+/g, " ")
           .trim()
           .slice(0, 120);
+        /**
+         * 重派的"这次改了什么"（2026-11-27 真机）：实机两次重派都被记成
+         * `rework_no_changes`，但风铃其实说清了要补什么——它只是没填 changes 字段。
+         * 硬要求模型每次手填这个字段，等于让闸去罚"措辞没对齐"，而不是罚真盲重试。
+         *
+         * 现在先从机器事实里推导：工单上的未过项（reworkFocus）优先，
+         * 其次本轮未过的核对项。推导得出就当作 changes——它就是"这次要改什么"。
+         */
+        const explicitChanges = Array.isArray(args.changes) ? (args.changes as unknown[]).map(String).filter(Boolean) : [];
+        let derivedChanges: string[] = [];
+        if (gateRework && !explicitChanges.length) {
+          const recGate = this.taskStore.get(gateRework);
+          const focus = recGate?.reworkFocus?.items ?? [];
+          const failed = (recGate?.run?.verification ?? [])
+            .filter((c) => !c.pass)
+            .map((c) => String(c.checkId ?? "").trim())
+            .filter(Boolean);
+          derivedChanges = (focus.length ? focus : failed).slice(0, 6);
+        }
+        const gateChanges = explicitChanges.length ? explicitChanges : derivedChanges;
         const gateBlocked = this.gateIntent({
           kind: gateRework ? "rework" : "dispatch",
           ...(gateRework ? { taskId: gateRework } : {}),
           member,
           ...(gateGoal ? { title: gateGoal } : {}),
-          ...(Array.isArray(args.changes) ? { changes: (args.changes as unknown[]).map(String) } : {}),
+          ...(gateChanges.length ? { changes: gateChanges } : {}),
           scale: this.scaleSignalOf(args as Record<string, unknown>, brief),
         });
         if (gateBlocked) return gateBlocked;
@@ -9191,6 +9258,24 @@ export class Kernel {
           target = path.resolve(pick.ref);
         }
         if (!fs.existsSync(target) || !fs.statSync(target).isFile()) return `产物文件不存在（可能已被移动）：${pick.ref}`;
+        /**
+         * 读最新版（2026-11-27 真机）：卷宗"永不改写"，同名产物会加时间戳另存一份，
+         * 而 deliverables/evidence 里仍留着旧版本的名字。直接按名字读就会读到第一轮的旧稿——
+         * 实机因此把 12.7KB 的完整版当成 3.0KB 的「待补」稿打回，白跑两轮。
+         * 这里把目标重定向到同名里最新的那份。
+         */
+        let versionNote = "";
+        if (target.startsWith(base + path.sep)) {
+          const curName = path.basename(target);
+          const newest = this.taskCase.latestArtifactName(taskId, curName);
+          if (newest !== curName) {
+            const cand = path.join(path.dirname(target), newest);
+            if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+              target = cand;
+              versionNote = `（同名产物有 ${newest === curName ? 1 : 2} 个版本，已读最新：${newest}）`;
+            }
+          }
+        }
         const size = fs.statSync(target).size;
         const kb = size >= 1024 ? `${(size / 1024).toFixed(1)}KB` : `${size}B`;
         const limit = Math.max(1000, Math.min(Number(args.maxChars) || 8000, 20_000));
@@ -9221,7 +9306,8 @@ export class Kernel {
             ? `\n（已到文末，共 ${body.length} 字）`
             : "";
         return [
-          `产物：${pick.ref}（${kb}${note ? `，${note}` : ""}）` +
+          `产物：${pick.ref}（${kb}，写入于 ${new Date(fs.statSync(target).mtimeMs).toLocaleString("zh-CN", { hour12: false })}${note ? `，${note}` : ""}）` +
+            versionNote +
             (files.length > 1 ? `\n这张单共 ${files.length} 件产物，读其它件就传 ref` : ""),
           "-".repeat(48),
           head + page + tail,
@@ -11116,6 +11202,16 @@ export class Kernel {
       /** 本回合消息的起点：折叠只折这之后的工具往返，历史前缀原样（缓存不被折碎） */
       const foldFrom = messages.length;
       for (let round = 0; round < maxRounds; round++) {
+        /**
+         * 巡检 token 天花板（2026-11-27 真机）：实机一轮任务里 5 次巡检吃了
+         * 30 万 token（单次 3–8 万），比成员干活还贵。巡检的定位是"看一眼、顶多催一句"，
+         * 花到一个量级就该收口——继续跑多半是在反复重读同一批产物。
+         * 触顶不再发起新轮，交给循环之后的"补一次只总结"。
+         */
+        if (patrol && patrolTokens >= PATROL_TOKEN_CEILING) {
+          this.log("patrol_token_cap", { tokens: patrolTokens, rounds: patrolRoundsUsed, cap: PATROL_TOKEN_CEILING });
+          break;
+        }
         /**
          * 巡检轮折叠（2026-11-16）：实测巡检平均每回合跑 11.4 次模型调用，
          * 每次都要重放本回合前面所有工具输出（单次 in 从 6.6K 涨到 46K）。

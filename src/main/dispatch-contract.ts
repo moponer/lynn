@@ -37,11 +37,13 @@ const FILE_ARTIFACT_PATTERNS: readonly RegExp[] = [
   /产出文件/,
   /新建文件/,
   // 写到哪里（实机事故的原话形态：「写入本单 sandbox 卷宗」）
-  /(写入|写到|写进|保存到|保存至|存到|存至|导出到|导出为|输出到|输出至)[^。；\n]{0,28}(卷宗|目录|文件夹|工作区|workspace|deliverables)/i,
+  /(写入|写到|写进|写回|补进|保存到|保存至|存到|存至|导出到|导出为|输出到|输出至)[^。；\n]{0,40}(卷宗|目录|文件夹|工作区|workspace|deliverables)/i,
+  // 写 + 具体路径（实机补话原话：「写进 F:\proxy\facts\现状盘点.md」）
+  /(写入|写到|写进|写回|补进|保存到|保存至|存到|导出到|输出到)[^。；\n]{0,40}([A-Za-z]:[\\/]|\/[\w.-]+\/)/,
   // 点名文件名（「文件名为 kernel-audit.md」）
   /文件名(为|是|叫)/,
   // 明确的写动作 + 文档类扩展名（「产出 deliverables/report.md」）
-  /(产出|交付|生成|写入|保存|导出|输出)[^。；\n]{0,20}\.(md|markdown|docx|xlsx|pptx|json|csv|txt|html|pdf)\b/i,
+  /(产出|交付|生成|写入|写进|写到|保存|导出|输出|补进)[^。；\n]{0,24}\.(md|markdown|docx|xlsx|pptx|json|csv|txt|html|pdf)\b/i,
 ];
 
 /**
