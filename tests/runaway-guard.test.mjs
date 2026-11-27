@@ -349,18 +349,18 @@ test("折叠窗口可由 LYNN_COMPACT_KEEP 调参，非法/过小回默认", () 
   assert.equal(compactKeepRecent({ LYNN_COMPACT_KEEP: "abc" }), 6);
 });
 
-test("巡检回合的工具轮次上限低于主会话：默认 4、有界、可调", () => {
+test("巡检回合的工具轮次上限低于主会话：默认 3、有界、可调", () => {
   const k = seedKernel(tmp());
   const saved = process.env.LYNN_PATROL_ROUNDS;
   try {
     delete process.env.LYNN_PATROL_ROUNDS;
-    assert.equal(k.patrolRounds(), 4, "2026-11-26 依据实测收紧到 4");
+    assert.equal(k.patrolRounds(), 3, "2026-11-27 依据真机再收紧到 3（第 4 轮最贵）");
     process.env.LYNN_PATROL_ROUNDS = "4";
     assert.equal(k.patrolRounds(), 4);
     process.env.LYNN_PATROL_ROUNDS = "99";
     assert.equal(k.patrolRounds(), 24);
     process.env.LYNN_PATROL_ROUNDS = "0";
-    assert.equal(k.patrolRounds(), 4, "低于 1 视为非法，回默认");
+    assert.equal(k.patrolRounds(), 3, "低于 1 视为非法，回默认");
     assert.ok(k.patrolRounds() <= k.agentRounds(), "巡检上限不能超过主会话上限");
   } finally {
     if (saved === undefined) delete process.env.LYNN_PATROL_ROUNDS;

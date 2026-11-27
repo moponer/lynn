@@ -7410,13 +7410,15 @@ export class Kernel {
   private patrolRounds(): number {
     const raw = Number(process.env.LYNN_PATROL_ROUNDS);
     /**
-     * 巡检轮次上限（2026-11-26 依据实测收紧）：原来是 10，实测每轮巡检平均 6.3 次模型调用，
-     * 3 小时窗口里巡检吃掉了根 agent 的绝大部分 token（144 次调用 / 2.47M）。
-     * 巡检的定位是「看一眼、顶多催一句」，4 轮够做完 查看→催办→汇报；
-     * 需要更多轮才能处理的，本质上不是巡检，应该走正常任务。
-     * env 保留把手上调，范围 1–24（把下限从 4 放到 1，方便再收紧验证）。
+     * 巡检轮次上限（2026-11-26 依据实测收紧；2026-11-27 再收紧到 3）。
+     *
+     * 11-26：10 → 4（实测每轮巡检平均 6.3 次模型调用，3 小时吃掉 144 次 / 2.47M token）。
+     * 11-27 真机再看：4 轮里**最后一轮最贵**（单轮 2.5 万 token，把总账从 3.8 万顶到 6.3 万）。
+     * 「看一眼、顶多催一句」用 3 轮（查事实 → 处置 → 汇报）足够，第 4 轮几乎总是在重复读同一批产物。
+     * 真需要更多轮的事，本质上不是巡检，应该走正常任务。
+     * env 仍可覆盖，范围 1–24。
      */
-    const cap = Number.isFinite(raw) && raw >= 1 ? Math.min(Math.floor(raw), 24) : 4;
+    const cap = Number.isFinite(raw) && raw >= 1 ? Math.min(Math.floor(raw), 24) : 3;
     return Math.max(1, Math.min(cap, this.agentRounds()));
   }
 
