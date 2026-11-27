@@ -1456,7 +1456,15 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
        */
       const CODE_FILE = /\.(tsx?|jsx?|mjs|cjs|css|vue|svelte|py|rs|go|java|c|cc|cpp|h|hpp)$/i;
       const codeDeliverables = deliverables.filter((d) => CODE_FILE.test(d));
-      if (codeDeliverables.length > 0 && !verifyPassed) {
+      /**
+       * 只有**这一单真的发了 verify 工具**才卡（2026-11-27 真机死锁）：
+       * 实机风铃给"实现工程师"的工具有写文件但不含 verify，而这条闸要求
+       * 「交付物含代码必须先 verify PASS」——成员连试 8 次 submit_report 全被拒，
+       * 两轮 8 轮全部耗尽、文件其实都写好了（我自己跑 `node --test` 是 10/10 通过）。
+       * 闸不能要求一个它拿不到的证明：没有 verify 就放行，验收交给风铃/验收员。
+       */
+      const hasVerifyTool = input.tools.includes("verify");
+      if (hasVerifyTool && codeDeliverables.length > 0 && !verifyPassed) {
         const why = verifyRanAt < 0 ? "你这一单还没跑过 verify。" : "你最近一次 verify 没通过。";
         return (
           `拒收回报：交付物含代码文件（${codeDeliverables.join("、")}），但${why}\n` +

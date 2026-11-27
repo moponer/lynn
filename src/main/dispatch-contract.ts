@@ -59,6 +59,23 @@ export function requiresFileArtifact(text: string | undefined): boolean {
   return FILE_ARTIFACT_PATTERNS.some((re) => re.test(s));
 }
 
+/**
+ * 按简报点名的文件类型，算出**必须要有的办公工具**（2026-11-27 真机）。
+ *
+ * 实机：风铃把"产出 docx/xlsx/pptx 五个文件"派给了一名工具集里没有 office_* 的成员，
+ * 成员只能如实回报「当前工具集不含 office_*，无法生成」，整单 5 个文件一个没做。
+ * 和"验收要落盘却没给写工具"是同一类错：契约要求一个它够不着的产物。
+ * 调用方据此**自动补齐**（成员本来就能写文件时）或**当场拒派**（只读岗）。
+ */
+export function officeToolsFor(input: { brief: string; acceptance?: readonly string[] }): string[] {
+  const text = [input.brief, ...(input.acceptance ?? [])].join("\n").toLowerCase();
+  const need: string[] = [];
+  if (/\.docx\b/.test(text)) need.push("office_write_docx");
+  if (/\.xlsx\b/.test(text)) need.push("office_write_table");
+  if (/\.pptx\b/.test(text)) need.push("office_write_pptx");
+  return need;
+}
+
 export interface DispatchContractInput {
   /** 简报全文（【目标】【完成标准】【材料与位置】【限制】） */
   brief: string;

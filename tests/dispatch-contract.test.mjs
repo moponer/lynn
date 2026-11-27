@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { requiresFileArtifact, checkDispatchContract } from "../dist/main/dispatch-contract.js";
+import { requiresFileArtifact, checkDispatchContract, officeToolsFor } from "../dist/main/dispatch-contract.js";
 
 /**
  * 派单契约校验（2026-11-26）：验收要求产出文件但成员无写工具 → 拒派。
@@ -69,4 +69,14 @@ test("checkDispatchContract：只读审计单（不要求文件）→ 放行", (
 test("checkDispatchContract：explore 模式不吃这条闸", () => {
   const v = checkDispatchContract({ brief: briefNeedsFile, tools: RO_READONLY, mode: "explore" });
   assert.equal(v.ok, true);
+});
+
+// ---------- 办公工具按需补齐（2026-11-27 真机） ----------
+
+test("officeToolsFor：按扩展名算出该补哪几件办公工具", () => {
+  assert.deepEqual(officeToolsFor({ brief: "产出 周报.docx 和 台账.xlsx" }), ["office_write_docx", "office_write_table"]);
+  assert.deepEqual(officeToolsFor({ brief: "做一份 汇报.pptx" }), ["office_write_pptx"]);
+  assert.deepEqual(officeToolsFor({ brief: "写一份 report.md" }), [], "markdown 不需要办公工具");
+  // 验收标准里点名也算
+  assert.deepEqual(officeToolsFor({ brief: "出个报告", acceptance: ["交付 out.docx"] }), ["office_write_docx"]);
 });

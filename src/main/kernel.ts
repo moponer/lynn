@@ -80,7 +80,7 @@ import { estimateTaskScale, requiresEvidence, scaleLimits, type EvidencePolicy, 
 import { classifyAcceptanceMode, lightAcceptVerdict, splitAcceptanceMust } from "./light-accept";
 import { humanizeStep } from "./step-humanize";
 import { nudgeLine } from "./nudge-copy";
-import { checkDispatchContract, requiresFileArtifact } from "./dispatch-contract";
+import { checkDispatchContract, requiresFileArtifact, officeToolsFor } from "./dispatch-contract";
 import {
   createStagePlan,
   finalizeStagePlan,
@@ -6230,6 +6230,22 @@ export class Kernel {
      * 现在判据换成"契约是否要求文件产物"（简报+验收+产物清单合看），
      * 纯函数在 ./dispatch-contract，判据有单测钉住。
      */
+    /**
+     * 办公工具按需自动补齐（2026-11-27 真机）：
+     * 简报点名 .docx/.xlsx/.pptx，成员工具集里却没有对应的 office_*，
+     * 成员只能如实回「当前工具集不含 office_*，无法生成」——整单作废。
+     * 这是能力缺件，不是越权：只要这名成员本来就能写文件（说明是产出型岗位），
+     * 就把缺的那几件办公工具补给它，并留痕。真没有写工具的（只读岗）仍走下面的契约闸拒绝。
+     */
+    const canWriteFiles = allowed.includes("write_file") || allowed.includes("edit_file");
+    if (canWriteFiles) {
+      const neededOffice = officeToolsFor({ brief, acceptance: this.taskStore.get(taskId)?.acceptance });
+      const missingOffice = neededOffice.filter((t) => !allowed.includes(t));
+      if (missingOffice.length) {
+        allowed.push(...missingOffice);
+        this.log("assign_tools_autogrant", { taskId, member, tools: missingOffice.join(",") });
+      }
+    }
     const recAcceptance = this.taskStore.get(taskId)?.acceptance;
     const contract = checkDispatchContract({
       brief,

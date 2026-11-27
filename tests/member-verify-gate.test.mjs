@@ -45,7 +45,8 @@ test("代码交付物 + 没跑 verify → submit_report 被拒收（成员拿不
   ]);
   const r = await runMemberTask({
     profile: profile(), brief: "改 x.ts", deadline: "今天",
-    tools: ["write_file", "submit_report"], workdir: wd,
+    // 2026-11-27：闸只对"本单真的发了 verify"生效——拿不到的证明不能被要求
+    tools: ["write_file", "verify", "submit_report"], workdir: wd,
     model: { baseUrl: "http://x", apiKey: "k", model: "m" },
     chatFn: chat,
     // 捕获工具结果文本
@@ -54,6 +55,22 @@ test("代码交付物 + 没跑 verify → submit_report 被拒收（成员拿不
   });
   // 没跑 verify → 不该 reported（被闸挡在门外，最后轮次耗尽）
   assert.notEqual(r.status, "reported", "代码交付未验证却被收下 = 闸失效");
+});
+
+test("没发 verify 工具 → 代码交付物不再死等（真机死锁回归）", async () => {
+  const wd = tmpWorkdir();
+  const chat = scriptedChat([
+    { toolCalls: [tc("1", "write_file", { path: "y.mjs", content: "export const b = 2;" })] },
+    { toolCalls: [tc("2", "submit_report", { text: "【完成】写好了", deliverables: ["y.mjs"], say: "工具写完了，交回" })] },
+  ]);
+  const r = await runMemberTask({
+    profile: profile(), brief: "改 y.mjs", deadline: "今天",
+    tools: ["write_file", "submit_report"], workdir: wd,
+    model: { baseUrl: "http://x", apiKey: "k", model: "m" },
+    chatFn: chat,
+  });
+  // 实机：风铃没发 verify，闸要 verify PASS，成员连试 8 次全被拒、两轮耗尽
+  assert.equal(r.status, "reported", "没有 verify 工具时不该卡死：闸不能要求拿不到的证明");
 });
 
 test("非代码交付物（报告）→ 不受验收闸限制，正常 reported", async () => {
