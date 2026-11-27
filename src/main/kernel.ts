@@ -697,13 +697,15 @@ const TOOL_JSON: ToolSchema[] = [
     function: {
       name: "read_artifact",
       description:
-        "读任务产物的正文（docx / md / txt / csv…）。验收前必须看一眼内容：'文件存在 + 成员说结构齐全'不是验收，骨架稿、占位符（undefined）、空章节都只能靠读正文发现。缺省读最后一件交付物。",
+        "读任务产物（docx/md/txt/csv…）。验收前必须看一眼内容：'文件存在 + 成员说结构齐全'不是验收，骨架稿、占位符、空章节只有读正文才发现。缺省读最后一件交付物。" +
+        "巡检轮默认只回摘要（标题/大小/结构），要正文须显式传 full=true。",
       parameters: {
         type: "object",
         required: ["taskId"],
         properties: {
           taskId: { type: "string", description: "工单 ID" },
           ref: { type: "string", description: "产物在卷宗里的路径（如 artifacts/报告.docx）；省略=最后一件交付物" },
+          full: { type: "boolean", description: "巡检轮要读正文必须设 true（默认只回摘要）" },
           maxChars: { type: "number", description: "最多读多少字（默认 8000，上限 20000）" },
           offset: { type: "number", description: "从第几个字开始读（被截断后要读后续就传上次的 offset+maxChars）" },
         },
@@ -1805,6 +1807,12 @@ export class Kernel {
   private set chatAbort(v: AbortController | null) { const c = this.turnCtx(); if (c) c.chatAbort = v; else this._chatAbort = v; }
   /** 本轮是「看一眼就走」的巡检轮（心跳/卡住处置）：结束后从 history 摘掉、不写时间线 */
   private ephemeralFrom = -1;
+  /**
+   * 当前这一轮是不是巡检轮（2026-11-27）。
+   * 巡检只该"看一眼、顶多催一句"，不该把产物正文整段读进上下文——
+   * read_artifact 据此默认只回摘要，要正文得显式传 full=true。
+   */
+  private patrolTurn = false;
   /** 语音播报端口（壳层注入）：不注入就完全不发声，内核只管决定该说什么 */
   private voice: VoicePort | null = null;
   /** 工单落盘后的合并窗口定时器（秒级事件心跳用） */
@@ -5137,6 +5145,11 @@ export class Kernel {
    */
   /** 最近一次为某张单叫醒验收的时刻（2026-11-27：心跳别把刚处理过的单再报一遍） */
   private reviewWakeAt = new Map<string, number>();
+  /**
+   * 确认者补交核对表的次数与时刻（2026-11-27）。
+   * 验收闸发现 run.verification 为空时先自动请确认者补一次；补过还是空就升级，别无限重试。
+   */
+  private acceptorRefill = new Map<string, { n: number; at: number }>();
 
   private wakeLynnForReview(taskId: string, member: string, text: string): void {
     const tid = this.taskStore.get(taskId)?.threadId;
@@ -5563,6 +5576,50 @@ export class Kernel {
         body: `验收员开始核对 ${workerMember} 的交付物，结论出来后会汇报给你。`,
         // 说清"哪件事在验收、谁验的"，不要只念一个成员名
         speak: `${acc.name}开始核对「${(task?.title ?? taskId).replace(/\s+/g, " ").slice(0, 20)}」，${workerMember}交的东西我让他逐条验。`,
+      });
+    }, 0);
+  }
+
+  /**
+   * 请确认者补交结构化核对表（2026-11-27）。
+   *
+   * 实机：三张办公单全部卡在 in_review——确认者跑了，但只给散文结论、没交 A1/A2/A3 表，
+   * 于是 run.verification 为空，验收闸一直拒绝，任务永远差最后一步，还被心跳反复叫醒。
+   * 闸只回一句"不能验收"等于把死结留给模型。这里让闸自己推一把：叫一次确认者补表。
+   */
+  private requestAcceptorTable(teamId: string, taskId: string): void {
+    const acc = this.teamStore.listMembers(teamId).find((m) => m.acceptor);
+    if (!acc) return;
+    const task = this.taskStore.get(taskId);
+    const items = numberAcceptance(task?.acceptance ?? []);
+    const brief =
+      `你之前验收 ${taskId} 时没有交出结构化核对表，现在风铃要按表签字，缺表签不了。\n` +
+      "只做一件事：对照下面的完成标准逐条给判定，用 submit_report 交回，checks 必须是 " +
+      "`{checkId:'A1', pass:true|false, evidence:'在哪能看出来'}` 形状——不交表这次验收就不算完。\n" +
+      `${renderAcceptanceTable(items)}\n` +
+      "交付物已经在任务卷宗里（list_dir 能看到），最多读 2 个文件；不用重做、不用改稿、不要继续勘察。";
+    setTimeout(() => {
+      const res = this.dispatchMember(teamId, taskId, acc.name, brief, "", [
+        "read_file",
+        "list_dir",
+        "grep",
+        "read_symbol",
+        "submit_report",
+      ]);
+      if (!res.ok) {
+        this.cardTo(this.currentThreadId, {
+          kind: "system",
+          title: "叫不动确认者",
+          text: `${acc.name} 没能起补表轮：${res.message ?? "未知原因"}。这张单可以打回重做或关单，别一直挂着。`,
+        });
+        return;
+      }
+      this.cardTo(this.currentThreadId, {
+        kind: "tool",
+        badge: "验收",
+        title: `补交核对表 · ${acc.name} · ${taskId}`,
+        body: `让 ${acc.name} 把 ${items.map((a) => a.id).join("/")} 逐条判定补交上来（只核对，不改稿）。`,
+        speak: `我让${acc.name}补交核对表，交回来我就签字。`,
       });
     }, 0);
   }
@@ -9303,6 +9360,42 @@ export class Kernel {
         const size = fs.statSync(target).size;
         const kb = size >= 1024 ? `${(size / 1024).toFixed(1)}KB` : `${size}B`;
         const limit = Math.max(1000, Math.min(Number(args.maxChars) || 8000, 20_000));
+        /**
+         * 巡检轮默认不读正文（2026-11-27 用户定）：巡检是"看一眼、顶多催一句"，
+         * 把产物正文整段读进上下文，单轮就要多付几万 token（实测巡检 4 万/次，大头在这）。
+         * 只给摘要：标题行 + 大小 + 写入时刻 + 结构线索，够它判断"要不要细看"。
+         * 真要读正文就显式传 full=true——一个显式动作，模型会和"要不要花这个钱"绑定。
+         */
+        const wantBody = this.patrolTurn !== true || args.full === true;
+        if (!wantBody) {
+          let brief = "";
+          try {
+            if (ext === "docx" || ext === "docm") {
+              brief = readDocxText(fs.readFileSync(target));
+            } else if (!/^(png|jpe?g|gif|webp|bmp|pdf|zip|xlsx|pptx|doc)$/.test(ext)) {
+              brief = fs.readFileSync(target, "utf8");
+            }
+          } catch {
+            /* 摘要拿不到就算了，下面的通用回复照样有信息 */
+          }
+          const heads = brief
+            .split(/\r?\n/)
+            .map((s) => s.trim())
+            .filter((s) => /^#{1,3}\s+/.test(s) || /^[一二三四五六七八九十]+[、.]/.test(s))
+            .slice(0, 6)
+            .map((s) => s.replace(/^#{1,3}\s+/, ""));
+          const firstLine = brief.split(/\r?\n/).find((s) => s.trim())?.trim().slice(0, 60) ?? "";
+          const placeholders = (brief.match(/待补|TODO|待补充|占位/g) ?? []).length;
+          return [
+            `产物：${pick.ref}（${kb}，写入于 ${new Date(fs.statSync(target).mtimeMs).toLocaleString("zh-CN", { hour12: false })}）` + versionNote,
+            `摘要（巡检轮默认不读正文）：${firstLine || "（读不出文本）"}`,
+            heads.length ? `结构：${heads.join(" / ")}` : "",
+            placeholders ? `⚠ 正文里出现 ${placeholders} 处「待补/占位」字样——像是没写完，值得细看` : "",
+            `要读正文就再调一次 read_artifact 并传 full=true（会把这件产物的文字读进上下文，按需再花）。`,
+          ]
+            .filter(Boolean)
+            .join("\n");
+        }
         let body = "";
         let note = "";
         try {
@@ -9427,8 +9520,36 @@ export class Kernel {
           const hasConfirmer = this.teamHasAcceptor(teamId);
           const artifactTask = (recGate?.deliverables?.length ?? 0) > 0 && recGate?.scale !== "small";
           if (recGate && items.length && hasConfirmer && artifactTask) {
-            const v = validateAcceptanceChecks(recGate.run?.verification ?? [], items, true);
+            const table = recGate.run?.verification ?? [];
+            const v = validateAcceptanceChecks(table, items, true);
             if (!v.ok) {
+              const gateTaskId = String(args.taskId);
+              /**
+               * 兜底（2026-11-27 用户定）：核对表**根本没交**时，光回一句拒绝等于把死结
+               * 留给模型——实机三张办公单就这么卡在 in_review，还被心跳反复叫醒。
+               * 第一次：闸自己叫一次确认者补表（落卡，让人看得见）；
+               * 补过还是空：升级给风铃，给三条明确动作，别再空转。
+               */
+              if (table.length === 0) {
+                const prev = this.acceptorRefill.get(gateTaskId);
+                const fresh = prev && Date.now() - prev.at < 10 * 60_000;
+                if (!fresh) {
+                  this.acceptorRefill.set(gateTaskId, { n: (prev?.n ?? 0) + 1, at: Date.now() });
+                  this.requestAcceptorTable(teamId, gateTaskId);
+                  return (
+                    `确认者还没交结构化核对表（run.verification 为空），这张单现在签不了。` +
+                    "我已经让它补交 " +
+                    items.map((a) => a.id).join("/") +
+                    " 的逐条判定——等它交回来再验收，这轮不要硬签，也不要重复叫它。"
+                  );
+                }
+                return (
+                  `确认者补交过一次，核对表**仍然是空的**，这张单不能再挂着。三选一，立刻做一件：\n` +
+                  `1) 让执行成员重做：assign_task 带 reworkTaskId=${gateTaskId}，changes 写清要补什么；\n` +
+                  `2) 让它补交后立刻验收：等确认者回报（别重复叫），回来再 accept_or_reject；\n` +
+                  `3) 如实关单：stop_task taskId=${gateTaskId} dismiss=true，reason 写「确认者未交核对表」。`
+                );
+              }
               return (
                 `独立确认者的核对表还没过，不能验收：${v.error ?? "核对表不完整"}。\n` +
                 "先让独立确认者按 A1/A2 逐条交判定（通过/打回 + 证据），再回来验收。"
@@ -11146,6 +11267,8 @@ export class Kernel {
     this.repetitionAborted = false;
     this.lastRepetitionScan = 0;
     this.progressPolls.clear();
+    // 巡检轮标记（2026-11-27）：read_artifact 据此默认只回摘要，不把正文整段读进上下文
+    this.patrolTurn = patrol;
     // 软上限降级（M2-11）：达软限且有备用模型就换；没有就如实提示继续用（不静默停机）
     const budget = evaluateBudget(this.usage.sessionIn + this.usage.sessionOut, this.settings.getPrefs().softBudgetTokens);
     const picked = pickModel(cfg, this.settings.getPrefs().fallbackModel, budget.mode);
@@ -11408,6 +11531,7 @@ export class Kernel {
       }
       if (this.chatAbort === controller) this.chatAbort = null;
       if (this.curLive() === live) this.setCurLive(null);
+      this.patrolTurn = false;
       this.setTurn({ activity: undefined, activityName: undefined, activityAt: undefined });
     }
   }
