@@ -4307,8 +4307,9 @@ html[data-mode="light"] { color-scheme: light; }
 .chat-bubble:not(.me).grp-bottom { padding-top: var(--sp-3); }
 .chat-bubble .md p { font-size: var(--fs-body-lg); line-height: var(--lh-relaxed); }
 /* 列表与段落同字号：此前 li 停在 13px，一条消息里出现两种正文大小 */
-.chat-bubble .md li { font-size: var(--fs-body-lg); line-height: var(--lh-relaxed); }
-.chat-bubble .md { gap: var(--sp-5); }
+.chat-bubble .md li { font-size: var(--fs-body-lg); line-height: var(--lh-relaxed); margin-bottom: var(--sp-5); }
+/* 2026-11-27：长文阅读的呼吸——段间距 10→14（原来 10px 太挤，读起来像一坨） */
+.chat-bubble .md { gap: var(--sp-8); }
 /* 气泡内的代码块/表格横向滚动：不撑破圆角，也不让长行顶出气泡 */
 .chat-bubble .md-code-wrap,
 .chat-bubble .md-table-wrap { max-width: 100%; overflow-x: auto; }
@@ -4356,22 +4357,36 @@ html[data-mode="light"] { color-scheme: light; }
 .feed-item.msg.me .chat-bubble.grp-middle,
 .feed-item.msg.me .chat-bubble.grp-bottom { border-radius: var(--r-l); }
 
-/* ---------- 角色白卡（2026-11-24 用户）----------
-   "输出按角色，每次都是更白底的卡片；卡内 LLM 输出要有层次、有格式。"
-   风铃 / 成员的**一整条消息**（头像 + 名字 + 正文）收成一张纯白卡：
-   --sheet 底 + 一档投影 + 发丝线，落在略沉的对话画布（--canvas）上。
-   卡内正文走 Markdown（标题 / 列表 / 表格 / 代码），层次由排版给，不靠灰底。
-   你的消息仍是蓝气泡（那是"你"，不是 LLM 输出）；系统提示仍是居中细行，不做卡。 */
+/* ---------- 头像归头像、气泡归气泡（2026-11-27 用户）----------
+   "头像名字与内容分离的呢？内容渲染的层次感呢，灰蒙蒙一片谁愿意读啊？"
+   上一版把**整条消息**（头像 + 名字 + 正文）收进一张纯白卡，卡里再套一层白气泡：
+   白压白 → 没有边界，头像贴在卡角上，名字与正文同权重，读起来就是一坨。
+
+   现在按微信的结构拆开（但不用灰）：
+     行   = 布局（透明，只负责头像列 + 正文列）
+     气泡 = 那一层（白纸 + 发丝线 + 投影，贴着正文）
+     名字 = 头像右侧、气泡上方的一行小字
+   靠"边界在哪"分层，不靠加灰。 */
 .feed .feed-item.msg.lynn,
 .feed .feed-item.msg.talk {
-  background: var(--sheet);
-  border-radius: var(--r-l);
-  padding: var(--sp-5) var(--sp-6);
-  box-shadow: var(--sh-1), inset 0 0 0 1px var(--edge);
-  /* 左右分栏（2026-11-24 用户："全屏下没有分别左右对齐"）：
-     风铃 / 成员靠左、按内容收窄，不铺满整列——铺满那是"报告"，不是对话。 */
+  background: transparent;
+  border-radius: 0;
+  padding: 0;
+  box-shadow: none;
+  /**
+   * 行宽（2026-11-27 第二次修）：原来只写 max-width，行宽会**收缩到内容**——
+   * 长消息被压到 360px 宽、一行二十来个字，读起来更累（等于把长文挤成窄条）。
+   * 现在占满可用宽度、只设上限：一行 40-45 个汉字，是舒服的阅读密度。
+   */
   align-self: flex-start;
-  max-width: 82%;
+  width: 100%;
+  max-width: var(--feed-measure);
+}
+/* 正文列要能撑满这一行，否则气泡仍按内容收窄 */
+.feed .feed-item.msg.lynn .msg-body,
+.feed .feed-item.msg.talk .msg-body {
+  width: 100%;
+  min-width: 0;
 }
 /* 你自己的消息靠右收窄，对侧自然留白，左右两边一眼分得开 */
 .feed .feed-item.msg.me { align-self: flex-end; max-width: 82%; }
@@ -4382,8 +4397,12 @@ html[data-mode="light"] { color-scheme: light; }
 .feed .feed-item.msg.talk .msg-body { max-width: 100%; }
 .feed .feed-item.msg.lynn .chat-bubble,
 .feed .feed-item.msg.talk .chat-bubble {
-  background: transparent; box-shadow: none; border-radius: 0;
-  padding: var(--sp-1) 0; width: 100%;
+  background: var(--sheet);
+  box-shadow: var(--sh-1), inset 0 0 0 1px var(--edge);
+  border-radius: var(--r-l);
+  border-top-left-radius: var(--r-xs);
+  padding: var(--sp-8) var(--sp-9);
+  width: 100%;
 }
 /* 事件与对话分层（2026-11-24）：工具卡 / 派单 / 回报比普通发言多一道留白。 */
 .feed-item.tool:not(.same-job) { margin-top: var(--sp-5); }
@@ -4939,3 +4958,23 @@ button.roster-note:focus-visible {
   background: var(--desk-3);
   border-radius: var(--r-m);
 }
+
+/* 2026-11-27：名字/时间是配角，正文是主角——层级先用字重与间距给出来 */
+.feed .feed-item.msg.lynn .msg-body > .fv-who,
+.feed .feed-item.msg.talk .msg-body > .fv-who {
+  margin: 0 0 var(--sp-4) var(--sp-1);
+}
+.chat-bubble .md > p:first-of-type { font-weight: 600; color: var(--ink); }
+.chat-bubble .md p { margin: 0 0 var(--sp-4); }
+.chat-bubble .md p:last-child { margin-bottom: 0; }
+.chat-bubble .md ul,
+.chat-bubble .md ol { margin: var(--sp-4) 0; padding-left: var(--sp-6); }
+/* 行内代码不再是"灰底灰字"：容器色打底、字保持正文色 */
+.chat-bubble .md code {
+  background: var(--desk-3);
+  color: var(--ink);
+  padding: 1px var(--sp-2);
+  border-radius: var(--r-xs);
+  font-size: .94em;
+}
+
