@@ -1119,6 +1119,12 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
   /** 连续模型失败次数（单轮超时/瞬时限流）：在同一个 run 里续跑，不把整单作废 */
   let modelFailures = 0;
   /**
+   * 死轮计数（2026-11-27 真机）：既没内容也没工具调用的轮次。
+   * 连 3 轮就停手——空转比失败更贵（实机 15 轮 12 万 token，什么都没干）。
+   */
+  let deadTurns = 0;
+  let deadStop = false;
+  /**
    * token 预算闸（2026-11-16 日志复盘）。
    * limits.budgetTokens 此前只用于编制表显示（budgetUsed/budgetTotal），执行时从不校验——
    * 实机出现单张单烧 135 万 prompt tokens（预算写着 30 万）后才因轮次耗尽退出。
@@ -1915,6 +1921,31 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
       if (result.toolCalls.length === 0) {
         // 无工具轮也记一条：崩溃时至少知道它最后说了什么
         journalTurn(result.content ?? "", turnUsage);
+        /**
+         * 死轮（2026-11-27 真机）：既没说话、也没调工具。
+         * 实机一张办公单就这么空转 15 轮——每轮 46 个 completion token、什么都没做，
+         * 累计吃掉 12 万输入 token，最后交回一句「受阻」。
+         * 旧代码这里照样 push 一条空的 assistant 消息再 continue，模型只会更懵。
+         * 现在：不推空消息；连说三次"没有任何动作"就当场停，并把原因讲清楚。
+         */
+        if (!String(result.content ?? "").trim()) {
+          deadTurns += 1;
+          if (deadTurns >= 3) {
+            deadStop = true;
+            break;
+          }
+          const canUse = input.tools.length ? input.tools.join("、") : "（本单没给工具）";
+          messages.push({
+            role: "user",
+            content:
+              `你上一轮**没有任何动作**（没说话也没调用工具）。现在必须二选一：\n` +
+              `① 直接调用工具把活干了——本单可用：${canUse}；\n` +
+              "② 用 submit_report 交回，正文写【受阻】并说清卡在哪一步、缺什么。\n" +
+              "不要空转，也不要只回一句「好的」。",
+          });
+          continue;
+        }
+        deadTurns = 0;
         if (lastTurn && result.content.trim()) {
           // 最后一轮它选择了口述：这段就是它的回报，别丢（丢了等于这一单白跑）
           finalReport = result.content.trim();
@@ -2099,6 +2130,30 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
       };
     }
     if (hardDeadline && deadlineAbort.signal.aborted) return buildTimeoutResult();
+    /**
+     * 死轮收尾（2026-11-27 真机）：连续三轮"没说话也没动手"就提前停。
+     * 实机一张办公单这样空转 15 轮、烧掉 12 万输入 token，最后只交回「受阻」。
+     * 判 turn_limit 会误导成"加轮次就能好"，所以给一条能对症的说明。
+     */
+    if (deadStop) {
+      return {
+        status: "turn_limit",
+        report:
+          `连续 ${deadTurns} 轮**没有任何动作**（既没说话也没调用工具），已提前停手——再跑只会继续烧预算。\n` +
+          `本单可用工具：${input.tools.join("、") || "（空）"}。\n` +
+          "问题多半在模型这一侧没吐出工具调用：换模型 / 换人重派比加轮次有效，把活拆小也管用。",
+        evidence: [],
+        deliverables: [],
+        turns,
+        promptTokens,
+        completionTokens,
+        cacheReadTokens,
+        cacheWriteTokens,
+        producedFiles: writtenFiles.slice(),
+        facts: facts.slice(),
+        error: "dead_turns",
+      };
+    }
     return {
       status: "turn_limit",
       report: budgetStop

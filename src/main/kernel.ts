@@ -99,6 +99,7 @@ import { MemberPool, lessonsFromOutcome, type Lesson } from "./member-pool";
 import { gateMemberCompile } from "./member-compile";
 import { errorCopy, shouldMergeError, ERROR_MERGE_WINDOW_MS, type ErrorAction } from "./error-copy";
 import { readDocxText } from "./docx-read";
+import { readPptxText } from "./pptx-read";
 // 写作规则（2026-11-15 重做）：可选外部插件 humanizer-stream，只往系统提示词里加一段约束，
 // 不改任何模型输出（0.1 的展示层改写已删除）
 import { humanizerStatus, loadHumanizer, setHumanizerEnabled, writingRulesSection } from "./humanizer";
@@ -9432,7 +9433,18 @@ export class Kernel {
             body = readDocxText(fs.readFileSync(target));
             note = "Word 正文；表格按 | 列分隔";
             if (!body.trim()) body = "（正文是空的：文档里没有段落也没有表格——这就是骨架稿/空稿）";
-          } else if (/^(png|jpe?g|gif|webp|bmp|pdf|zip|xlsx|pptx|doc)$/.test(ext)) {
+          } else if (ext === "pptx") {
+            /**
+             * PPT 也要能读（2026-11-27 真机）：实机 PPT 做出来了，但封面标题被写成工作区名，
+             * 风铃看不到幻灯片上的字，验收照样放行——"能产不能验"等于没有验收。
+             */
+            const ppt = readPptxText(fs.readFileSync(target));
+            body = ppt.slides
+              .map((pageText, i) => `【第 ${i + 1} 页】\n${pageText || "（这页没有文字）"}`)
+              .join("\n\n");
+            note = `PowerPoint 共 ${ppt.slides.length} 页`;
+            if (!body.trim()) body = "（每页都没有文字：只有图形/图片，内容无法核对）";
+          } else if (/^(png|jpe?g|gif|webp|bmp|pdf|zip|xlsx|doc)$/.test(ext)) {
             return `产物 ${pick.ref}（${kb}）是二进制，文本核对读不出内容。看它是否存在、大小是否合理，或让用户点内置预览。`;
           } else {
             body = fs.readFileSync(target, "utf8");

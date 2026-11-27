@@ -12,42 +12,18 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { MEMBER_EXEC_TOOLS } from "./member-runner";
 import { roleSpec, isKnownRoleId, type RoleDomain } from "./role-registry";
 
 /** 成员可用的执行工具（与 member-runner 的 MEMBER_EXEC_TOOLS 同源；这里只做校验） */
-const KNOWN_EXEC_TOOLS = new Set([
-  "read_file",
-  "write_file",
-  "list_dir",
-  "glob",
-  "grep",
-  "repo_map",
-  "find_symbol",
-  "read_symbol",
-  "find_references",
-  "run_command",
-  "office_read_table",
-  "office_write_table",
-  "office_write_docx",
-  "office_write_pptx",
-  "browser_navigate",
-  "browser_snapshot",
-  "browser_click",
-  "browser_fill",
-  "browser_extract",
-  "browser_close",
-  "kb_add",
-  "app_api",
-  "ssh_run",
-  "gui_windows",
-  "gui_screenshot",
-  "gui_click",
-  "gui_type",
-  "gui_keys",
-  "gui_wait",
-  "gui_uia",
-  "gui_ocr",
-]);
+/**
+ * 成员可用的执行工具清单（2026-11-27 修真机缺陷）：
+ * 这里原本是**手抄的第二份清单**，注释写着「与 MEMBER_EXEC_TOOLS 同源」，实际早漂了——
+ * 缺 edit_file，于是每次派单都静默记一条「工具面里有未知工具：edit_file」的假警告。
+ * 现在直接引用同一份数组，物理上不可能再漂。
+ */
+const KNOWN_EXEC_TOOLS = new Set<string>(MEMBER_EXEC_TOOLS as readonly string[]);
+
 
 /** 回报与发言通道：不占白名单，但也不算"未知工具" */
 const CHANNEL_TOOLS = new Set(["submit_report", "post_message"]);
