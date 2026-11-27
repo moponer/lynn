@@ -7,7 +7,6 @@ import { createPortal } from "react-dom";
 import { useT } from "../i18n";
 import type { I18nKey } from "../../shared/i18n-strings";
 import { Icon, IconTile } from "../components/Icon";
-import { FileIcon } from "../components/FileIcon";
 import { MemberAvatar } from "./MemberAvatar";
 import type { TaskStatus } from "../../shared/contract";
 import type { JobGroup } from "../../shared/task-groups";
@@ -27,9 +26,12 @@ import { groupArchived } from "../../shared/archive-groups";
 import { useUiPlugins } from "./ui-host";
 import type { UiPluginEntry } from "./ui-host";
 import { RunLedger } from "./RunLedger";
+import { OutputsPane } from "./Outputs";
 
 
 const THREAD_SEARCH_DEBOUNCE_MS = 300;
+/** 归档带只把最近这些天的单摆在明面上；更早的折起一行（不删，随时可展开） */
+const ARCHIVE_DAYS = 7;
 
 /** 验收状态徽标（与内核 acceptanceView 同一口径） */
 const ACCEPT_KEY: Record<string, I18nKey> = {
@@ -99,6 +101,8 @@ export function Ledger({
   const [wbOpen, setWbOpen] = useState(true); // 默认展开；点击标题可收起
   const [q, setQ] = useState("");
   const [showAllArchive, setShowAllArchive] = useState(false);
+  /** 较早归档是否展开（默认收起：它们在视觉上不该占位置） */
+  const [showOldArchive, setShowOldArchive] = useState(false);
   // 归档行右键删除确认（改动进行中）：先落状态位让编译过，确认 UI 接上后读这个值
   const [, setArchDeleting] = useState<string | null>(null);
   /** 归档删除两段确认：第一次点亮「确认」，第二次才真删 */
@@ -170,8 +174,17 @@ export function Ledger({
   const visible = desk.jobs.filter(match);
   const byGroup = (g: JobGroup) => visible.filter((j) => j.group === g);
   const archived = desk.archived.filter((a) => !q || `${a.id} ${a.title}`.toLowerCase().includes(q.toLowerCase()));
+  /**
+   * 自动归档（2026-11-27 用户：「没有自动归档、删除清理」）：
+   * 完成/取消的单本来就进归档带，但**越积越多**——一屏几十行照样没法看。
+   * 这里按完成时间分两段：近 ${ARCHIVE_DAYS} 天照常列，更早的折成一行「较早（N 张）」，
+   * 并给一个"清空较早"的批量入口。删的是记录（卷宗与文件都在），不是静默销毁。
+   */
+  const archivedRecent = archived.filter((a) => a.at && Date.parse(a.at) >= Date.now() - ARCHIVE_DAYS * 86_400_000);
+  const archivedOld = archived.filter((a) => !a.at || Date.parse(a.at) < Date.now() - ARCHIVE_DAYS * 86_400_000);
   // 分组只用于渲染；archived 里的每一条仍原样保留，展开后可逐张打开 / 删除。
-  const archiveGroups = groupArchived(archived);
+  const archiveGroups = groupArchived(archivedRecent);
+  const archiveOldGroups = groupArchived(archivedOld);
   /**
    * 交付箱：跨任务汇总「用户要带走的东西」，物理文件不搬家。
    *
@@ -182,10 +195,6 @@ export function Ledger({
   // 交付箱口径抽到 model.outputsOf（任务台与全景台共用）：按解析后的绝对路径合并，
   // 只认 deliverables，含归档单，后写的单上位。
   const outputs = useMemo<DeskOutput[]>(() => outputsOf(desk), [desk]);
-  const openableRef = (ref: string) => !!ref && !/^[a-zA-Z]:[\\/]/.test(ref) && !ref.startsWith("/");
-  const fmtB = (n?: number) =>
-    !n ? "" : n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)}MB` : n >= 1024 ? `${Math.round(n / 1024)}KB` : `${n}B`;
-
   /**
    * 三处删除共用同一张确认卡片（2026-11-15）：
    * 标题写清"删的是哪一个"，正文写清"连带什么、什么会留"，不可恢复单独一行警示。
@@ -550,6 +559,52 @@ export function Ledger({
                 );
               })}
             </ol>
+            {archiveOldGroups.length > 0 && (
+              <div className="arch-old">
+                <button
+                  type="button"
+                  className="strip-link"
+                  aria-expanded={showOldArchive}
+                  onClick={() => setShowOldArchive((v) => !v)}
+                >
+                  {showOldArchive
+                    ? t("ledger.archiveOldLess")
+                    : t("ledger.archiveOldMore", { n: archivedOld.length, days: ARCHIVE_DAYS })}
+                </button>
+                {showOldArchive && (
+                  <ol>
+                    {archiveOldGroups.map((g) => (
+                      <li className="arch-row" key={`old-${g.key}`}>
+                        <span className="arch-item">
+                          <span className="arch-title">{g.title}</span>
+                          <span className="arch-count mono">×{g.count}</span>
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                <button
+                  type="button"
+                  className="ghost-btn arch-purge"
+                  title={t("ledger.archivePurgeHint", { days: ARCHIVE_DAYS })}
+                  onClick={() => {
+                    void (async () => {
+                      const ok = await askConfirm({
+                        title: t("ledger.archivePurgeTitle", { n: archivedOld.length, days: ARCHIVE_DAYS }),
+                        body: t("ledger.archivePurgeBody"),
+                        confirmLabel: t("ledger.archivePurgeCta"),
+                        danger: true,
+                      });
+                      if (!ok) return;
+                      for (const a of archivedOld) onRemoveTask?.(a.id);
+                    })();
+                  }}
+                >
+                  {t("ledger.archivePurgeCta")}
+                </button>
+              </div>
+            )}
+
             {archiveGroups.length > ARCHIVE_PREVIEW && (
               <button type="button" className="strip-link" onClick={() => setShowAllArchive((v) => !v)}>
                 {showAllArchive ? t("ledger.archiveLess") : t("ledger.archiveAll", { n: archived.length })}
@@ -690,52 +745,17 @@ export function Ledger({
       {view === "ledger" && <RunLedger ledger={desk.ledger} onSelect={onSelect} />}
 
       {view === "outputs" && (
-        <div className="ledger-scroll">
-          {outputs.length === 0 && (
-            <div className="ledger-empty">
-              <span>{t("ledger.outputsEmpty")}</span>
-            </div>
-          )}
-          {outputs.map((o) => {
-            const openable = openableRef(o.ref);
-            const name = o.abs.split(/[\\/]/).filter(Boolean).pop() ?? o.path;
-            return (
-              <button
-                type="button"
-                key={o.abs}
-                className="out-card"
-                disabled={!openable}
-                title={
-                  `${o.abs}\n这是「${o.job.title}」的产出` +
-                  (o.jobs > 1 ? `（后续任务原地更新过，共 ${o.jobs} 次）` : "") +
-                  `${o.bytes ? `\n${fmtB(o.bytes)}` : ""}${openable ? "\n点击内置预览" : "\n（外部路径，去原位置查看）"}`
-                }
-                onClick={() => {
-                  if (openable) onPreview?.(o.job.id, o.ref);
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  setOutMenu({ out: o, x: e.clientX, y: e.clientY });
-                }}
-              >
-                <FileIcon name={name} />
-                <span className="out-card-main">
-                  <b className="out-card-name" title={o.abs}>{name}</b>
-                  <span className="out-card-job" title={o.job.title}>{o.job.title}</span>
-                  <span className="mono out-card-meta">
-                    {[
-                      o.jobs > 1 ? `更新 ${o.jobs} 次` : "",
-                      o.updatedAt ? fmtTime(o.updatedAt) : "",
-                      o.bytes ? fmtB(o.bytes) : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        <OutputsPane
+          outputs={outputs}
+          onPreview={onPreview ? (taskId, ref) => onPreview(taskId, ref) : undefined}
+          onContextMenu={(out, e) => {
+            e.preventDefault();
+            setOutMenu({ out, x: e.clientX, y: e.clientY });
+          }}
+          onRemove={(items, deleteFile) => {
+            for (const o of items) onRemoveDeliverable?.(o.job.id, o.ref, deleteFile);
+          }}
+        />
       )}
 
       {/* 插件工作台入口（2026-11-20 重做）：只列带 workbench 声明的已启用插件；

@@ -3094,36 +3094,7 @@ button.ev:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 /* 交付箱卡片（2026-11-20）：一条交付物一张卡。
    卡内三层：文件名（主）/ 出自哪张工单（次）/ 时间与大小（弱）。
    窄栏里所有文本都可截断，卡片本身吃满栏宽——不再横向溢出。 */
-.out-card {
-  display: flex; align-items: flex-start; gap: var(--sp-4);
-  width: 100%; min-width: 0;
-  padding: var(--sp-4);
-  margin-bottom: var(--sp-4);
-  border: 0; border-radius: var(--r-m);
-  background: var(--sheet);
-  color: var(--ink); font: inherit; text-align: left; cursor: pointer;
-}
-.out-card:hover { background: var(--hover-bg-2); }
-.out-card:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: var(--ring-off); }
-.out-card:disabled { cursor: default; opacity: .7; }
-.out-card .fic { flex: none; margin-top: 1px; }
-.out-card-main { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
-.out-card-name {
-  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: var(--fs-meta); font-weight: 600; color: var(--ink);
-}
-.out-card-job {
-  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: var(--fs-label); color: var(--ink-3);
-}
-.out-card-meta {
-  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: var(--fs-label); color: var(--ink-4);
-}
 
-/* 彩色类型图标（2026-11-15）：资源管理器那样一眼分清表格/音频/压缩包 */
-/* .fic 的尺寸与配色由 FileIcon 组件内联给出（实心块 + lucide 白字形），
-   这里只保留布局约束，不再写死 22/16/44 —— 两处尺寸互相打架时以谁为准说不清。 */
 .fic { flex: none; display: inline-grid; place-items: center; }
 .thread-row:hover { background: var(--hover-bg); }
 /* 选中：Notion 是灰底深字，不是蓝底 */
@@ -4978,3 +4949,81 @@ button.roster-note:focus-visible {
   font-size: .94em;
 }
 
+
+
+/* ---------- 交付箱（2026-11-27 重做） ----------
+   用户："任务多了之后列表一堆内容，无法区分、没有归档清理"。
+   结构：搜索 → 类型 chips → 分组（项目/时间/类型）→ 分组行 → 较早折叠 → 批量底栏。
+   零描边：分隔靠背景与间距，不画线。 */
+.out-pane { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.out-tools {
+  display: flex; flex-direction: column; gap: var(--sp-4);
+  padding: var(--sp-4) var(--sp-6) var(--sp-5);
+}
+.out-chips { display: flex; flex-wrap: wrap; gap: var(--sp-3); }
+.out-chip {
+  padding: var(--sp-2) var(--sp-5);
+  border-radius: var(--r-pill);
+  background: var(--desk-3);
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+.out-chip:hover { background: var(--hover-bg-2); }
+.out-chip.on { background: var(--blue-wash); color: var(--blue-text); font-weight: 600; }
+.out-tools-r { display: flex; align-items: center; gap: var(--sp-4); }
+.out-by {
+  flex: 1; min-width: 0;
+  padding: var(--sp-3) var(--sp-5);
+  border: 0; border-radius: var(--r-s);
+  background: var(--desk-3); color: var(--ink-2);
+  font: inherit; font-size: var(--fs-meta);
+  cursor: pointer;
+}
+.out-batch.on { background: var(--blue-wash); color: var(--blue-text); }
+
+.out-group { margin-bottom: var(--sp-5); }
+.out-group-h {
+  display: flex; align-items: center; gap: var(--sp-3);
+  width: 100%; padding: var(--sp-3) var(--sp-6);
+  background: none; border: 0; cursor: pointer;
+  color: var(--ink-2); font-size: var(--fs-meta); text-align: left;
+}
+.out-group-h:hover { color: var(--ink); }
+.out-caret { width: 10px; color: var(--ink-4); flex: none; }
+.out-group-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.out-group-n { margin-left: auto; color: var(--ink-4); font-size: var(--fs-meta); }
+
+.out-list { list-style: none; margin: 0; padding: 0 var(--sp-5); }
+.out-row { display: flex; align-items: center; gap: var(--sp-3); }
+.out-pick { flex: none; margin: 0 var(--sp-2); }
+.out-line {
+  display: flex; align-items: center; gap: var(--sp-5);
+  flex: 1; min-width: 0;
+  padding: var(--sp-4) var(--sp-4);
+  background: none; border: 0; border-radius: var(--r-s);
+  color: inherit; text-align: left; cursor: pointer;
+}
+.out-line:hover { background: var(--hover-bg); }
+.out-line:focus-visible { outline: var(--ring-w) solid var(--blue); outline-offset: var(--ring-off); }
+.out-line .fic { flex: none; }
+.out-line-main { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+.out-line-name {
+  font-size: var(--fs-body); color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.out-line-meta { color: var(--ink-4); font-size: var(--fs-meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.out-older { margin-top: var(--sp-5); padding-top: var(--sp-4); background: linear-gradient(to bottom, var(--desk-3), transparent); }
+
+.out-bulkbar {
+  display: flex; align-items: center; gap: var(--sp-5);
+  padding: var(--sp-5) var(--sp-6);
+  background: var(--sheet);
+  box-shadow: var(--sh-card);
+  border-radius: var(--r-m);
+  margin: var(--sp-4) var(--sp-5);
+}
+.out-bulkbar .mono { margin-right: auto; color: var(--ink-2); font-size: var(--fs-meta); }
+.out-bulkbar .danger-btn { background: var(--seal-wash); color: var(--seal-text); }
+.out-bulkbar button[disabled] { opacity: .5; cursor: default; }
