@@ -9701,7 +9701,7 @@ export class Kernel {
               const redoId = cur.mode === "explore" ? "survey" : "produce";
               this.taskStore.setStagePlan(
                 tidForStage,
-                reopenStage(cur.stagePlan, redoId, `打回：${String(args.what ?? "").slice(0, 120)}`),
+                reopenStage(cur.stagePlan, redoId, `打回：${rejectReasonFor.what.slice(0, 120)}`),
               );
             }
             const explicit = (Array.isArray(args.failedChecks) ? args.failedChecks : []).map(String).filter(Boolean);
@@ -9807,14 +9807,14 @@ export class Kernel {
           String(args.member ?? ""),
           args.verdict === "accept"
             ? undefined
-            : `不合格：${args.what}\n期望：${args.expect}\n时限：${args.deadline}`,
+            : `不合格：${rejectReasonFor.what}\n期望：${rejectReasonFor.expect}\n时限：${rejectReasonFor.deadline}`,
         );
         if (args.verdict !== "accept") {
           this.noteLedgerDecision({
             question: `验收 ${String(args.taskId)}`,
-            decision: `打回：${String(args.what ?? "").slice(0, 160)}`,
+            decision: `打回：${rejectReasonFor.what.slice(0, 160)}`,
             by: "lynn",
-            ...(args.expect ? { evidence: `期望：${String(args.expect).slice(0, 120)}` } : {}),
+            ...(rejectReasonFor.expect ? { evidence: `期望：${rejectReasonFor.expect.slice(0, 120)}` } : {}),
           });
         }
         this.emit({

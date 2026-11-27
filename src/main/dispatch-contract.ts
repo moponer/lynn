@@ -73,6 +73,8 @@ export function officeToolsFor(input: { brief: string; acceptance?: readonly str
   if (/\.docx\b/.test(text)) need.push("office_write_docx");
   if (/\.xlsx\b/.test(text)) need.push("office_write_table");
   if (/\.pptx\b/.test(text)) need.push("office_write_pptx");
+  // 有 docx/pptx 产出时把读工具也给上：改完能自己看一眼，是第 0 道自验
+  if (need.includes("office_write_docx") || need.includes("office_write_pptx")) need.push("office_read_doc");
   return need;
 }
 

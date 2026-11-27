@@ -14,6 +14,8 @@ import { extractPdfText } from "./pdf-text";
 import type { CommandFamily } from "../shared/contract";
 import { normalizeTargetPath } from "./member-path";
 import type { DocxBlock } from "./docx";
+import { readDocxText } from "./docx-read";
+import { readPptxText } from "./pptx-read";
 import { writeDocxFile, writeXlsxFile, writePptxFile, type PptSlide } from "./office-writers";
 import { insideBase } from "./path-guard";
 import { langOf, scanSymbols, matchSymbols, isScannable, receipt, type CodeSymbol } from "./symbols";
@@ -609,6 +611,7 @@ export class Toolkit {
     reg("verify", (a) => this.verify(a));
     reg("office_read_table", (a) => this.officeTool("office_read_table", a));
     reg("office_write_table", (a) => this.officeWriteTable(a));
+    reg("office_read_doc", (a) => this.officeReadDoc(a));
     reg("office_write_pptx", (a) => this.officePptx(a));
     reg("office_write_docx", (a) => this.officeDocx(a));
     reg("browser_navigate", (a) => this.browserTool("browser_navigate", a));
@@ -2037,6 +2040,45 @@ export class Toolkit {
   }
 
   /**
+   * 读 Word / PPT 的正文（2026-11-27 真机）。
+   *
+   * 为什么会缺：做出 docx/pptx 之后，成员**没有读它们的工具**——实机里成员只能
+   * 临时写一个 python 脚本去解包看标题（那台机器装了 python 才成，换台就废）。
+   * 而"改完自己看一眼"是最基本的自验动作，缺了它成员只能靠猜。
+   *
+   * 与风铃那边的 read_artifact 复用同一套解析器：docx 走 docx-read，pptx 走 pptx-read。
+   * 只读、只出文本，不渲染。
+   */
+  private officeReadDoc(args: Record<string, unknown>): string {
+    const rel = String(args.path ?? "").trim();
+    if (!rel) return "path 不能为空：要读工作区里哪个 docx / pptx。";
+    const m = /\.(docx?|pptx)$/i.exec(rel);
+    if (!m) return "只支持 .docx / .pptx（Excel 用 office_read_table）。";
+    let full: string;
+    try {
+      full = resolveReadable(this.root, this.getReadRoots(), rel).full;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+    const ext = m[1].toLowerCase();
+    try {
+      const buf = fs.readFileSync(full);
+      if (ext === "pptx") {
+        const ppt = readPptxText(buf);
+        if (!ppt.slides.length) return `${rel} 里没有幻灯片（或不是合法 pptx）。`;
+        const body = ppt.slides
+          .map((page, i) => `【第 ${i + 1} 页】\n${page || "（这页没有文字）"}`)
+          .join("\n\n");
+        return `共 ${ppt.slides.length} 页：\n\n${body}`;
+      }
+      const text = readDocxText(buf);
+      return text.trim() ? text : `${rel} 的正文是空的（没有段落也没有表格）。`;
+    } catch (err) {
+      return `读不出 ${rel}：${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  /**
    * 表格产出（2026-11-27 换库）：`.xlsx` 走 exceljs 直出（表头加粗、冻结首行、公式原样写入）；
    * `.csv` 仍走原来的 office 桥。此前 xlsx 只能靠本机 LibreOffice，缺引擎就写不了——
    * 实机是成员自己装 openpyxl 绕过去的，换台机器就废。
@@ -2308,6 +2350,19 @@ export const TOOLKIT_SCHEMAS = [
           },
         },
         required: ["path", "slides"],
+      },
+    },
+  },
+  {
+    type: "function" as const,
+    function: {
+      name: "office_read_doc",
+      description:
+        "读 Word（.docx）或 PPT（.pptx）的正文文字，用来**自验**自己刚做出来的文件（标题对不对、要点几条、有没有空页）。只读文本、不渲染；Excel 用 office_read_table。",
+      parameters: {
+        type: "object",
+        properties: { path: { type: "string", description: "工作区内相对路径（.docx / .pptx）" } },
+        required: ["path"],
       },
     },
   },

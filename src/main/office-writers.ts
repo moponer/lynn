@@ -251,12 +251,32 @@ const P = {
  */
 export async function writePptxFile(filePath: string, input: PptxInput): Promise<{ bytes: number }> {
   const PptxGenJS = (await import("pptxgenjs")).default ?? (await import("pptxgenjs"));
+  /**
+   * 先校验再画（2026-11-27 真机）：成员漏了内页 title，写入器**静默**产出一页
+   * 只有「条目1/条目2」的幻灯片；风铃靠着新加的 pptx 读取连打回三次才把它逼出来，
+   * 白烧三轮。缺标题这种错应当在写入那一刻就报出来，而不是等验收。
+   */
+  const slidesIn = input.slides.slice(0, 60);
+  slidesIn.forEach((s, i) => {
+    const page = i + 1;
+    const title = String((s as { title?: unknown }).title ?? "").trim();
+    if (!title) throw new Error(`第 ${page} 页缺 title（kind=${s.kind}）：每页都要有标题，不能只放要点。`);
+    if (s.kind === "bullets" && !(Array.isArray(s.bullets) ? s.bullets.filter((b) => String(b).trim()).length : 0)) {
+      throw new Error(`第 ${page} 页「${title}」没有要点：bullets 不能为空。`);
+    }
+    if (s.kind === "stats" && !(Array.isArray(s.stats) ? s.stats.length : 0)) {
+      throw new Error(`第 ${page} 页「${title}」没有数字：stats 不能为空。`);
+    }
+    if (s.kind === "table" && !(Array.isArray(s.rows) ? s.rows.length : 0)) {
+      throw new Error(`第 ${page} 页「${title}」没有数据行：rows 不能为空。`);
+    }
+  });
   const pptx = new PptxGenJS();
   pptx.layout = "LAYOUT_WIDE";
   pptx.title = input.title || "Lynn 演示";
   pptx.author = input.author || "Lynn";
 
-  const slides = input.slides.slice(0, 60);
+  const slides = slidesIn;
   for (const s of slides) {
     const slide = pptx.addSlide();
     if (s.kind === "cover") {

@@ -112,3 +112,25 @@ test("空 sheets 也产出合法工作簿（不留损坏文件）", async () => 
   assert.ok(names.includes("xl/workbook.xml"));
   assert.ok(fs.statSync(file).size > 1000);
 });
+
+test("pptx：内页缺 title 直接报错（不许静默产出无标题页）", async () => {
+  const dir = tmp();
+  await assert.rejects(
+    () => writePptxFile(path.join(dir, "bad.pptx"), {
+      slides: [
+        { kind: "cover", title: "复盘" },
+        // 2026-11-27 真机：成员漏了 title，旧写入器静默产出一页只有「条目1/条目2」的幻灯片
+        { kind: "bullets", bullets: ["条目1", "条目2"] },
+      ],
+    }),
+    /第 2 页缺 title/,
+  );
+});
+
+test("pptx：要点为空也报错", async () => {
+  const dir = tmp();
+  await assert.rejects(
+    () => writePptxFile(path.join(dir, "bad2.pptx"), { slides: [{ kind: "bullets", title: "进展", bullets: ["  "] }] }),
+    /没有要点/,
+  );
+});

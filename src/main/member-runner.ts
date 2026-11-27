@@ -57,6 +57,7 @@ export const MEMBER_EXEC_TOOLS = [
   "verify",
   "office_read_table",
   "office_write_table",
+  "office_read_doc",
   "office_write_docx",
   "office_write_pptx",
   "browser_navigate",
