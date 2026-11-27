@@ -4278,18 +4278,26 @@ html[data-mode="light"] { color-scheme: light; }
   width: fit-content; max-width: 100%;
   border-radius: var(--r-l);
   padding: var(--sp-5) var(--sp-7);
-  /* 只有「你」这一侧有面（见 .chat-bubble.me）。风铃与成员的正文直接落在纸上：
-     一条回报动辄两三百字，垫上灰底就是一块灰板，连说三条就是三块——
-     那正是用户说的"脏"。层级交给留白、字号与头像，不靠底色。 */
-  background: transparent;
+  /**
+   * 对方也有"一层"（2026-11-27 用户真机反馈，推翻 11-25 的"无底"决定）：
+   * 原做法是让风铃/成员的正文直接落在纸上，理由是"垫灰底就是一块灰板"。
+   * 实机看下来恰恰相反：没有面就没有边界，头像、名字、正文糊成一片，
+   * 一段命令和一段结论看起来一样重——用户的原话是「还是脏」「头像归头像、内容归内容」。
+   *
+   * 现在改成**白纸压在设计桌面上**（--sheet，不是灰），靠明度差分层：
+   * 一层是一个人的一段话，长文仍由折叠控制高度。
+   */
+  background: var(--sheet);
+  box-shadow: var(--sh-card);
   color: var(--ink);
   font-size: var(--fs-body-lg);
   line-height: var(--lh-relaxed);
   white-space: normal;
 }
-/* 无底的那一侧不再需要气泡内边距：文字左缘与名字对齐，读起来是一栏正文而不是一个盒子。
-   纵向留 2px 只为 hover 操作条落位，不产生可见的框。 */
-.chat-bubble:not(.me) { padding: var(--sp-1) 0; }
+/* 对方气泡已有面（白纸 + 阴影），内边距由上面的 .chat-bubble 统一给；
+   这里只把「同一人连说的后续几条」上边压紧，让一组话读起来连成一团。 */
+.chat-bubble:not(.me).grp-middle,
+.chat-bubble:not(.me).grp-bottom { padding-top: var(--sp-3); }
 .chat-bubble .md p { font-size: var(--fs-body-lg); line-height: var(--lh-relaxed); }
 /* 列表与段落同字号：此前 li 停在 13px，一条消息里出现两种正文大小 */
 .chat-bubble .md li { font-size: var(--fs-body-lg); line-height: var(--lh-relaxed); }
@@ -4309,7 +4317,23 @@ html[data-mode="light"] { color-scheme: light; }
 /* 无底正文里的行内代码：只留一枚极淡的标记底（它是"这是个标识符"的唯一提示）。
    代码块仍然有面 —— 那是真正需要与正文分开的另一种材质。 */
 .chat-bubble:not(.me) .md code { background: var(--hover-bg); }
-.chat-bubble.talk { padding: var(--sp-1) 0; }
+.chat-bubble.talk { padding: var(--sp-4) var(--sp-5); }
+
+/* @某人：主色标出来，和正文分层（2026-11-27 用户要求"比如蓝色"） */
+.at-name {
+  color: var(--blue-text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* 折叠态按行数截断（2026-11-27）：长段落默认只露 5 行，订阅"展开全文"看剩下的。
+   内容不改，只是不让一面字墙占满视野。 */
+.feed-body.clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 5;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 /* 组内每条仍是完整气泡（4px 间距 + 全圆角），只在第一条靠近头像的那只角收小。
    之前把组内中段/末段收成 3px 圆角，三条同色气泡会粘成一整块灰板——那不是群聊的读法。 */
 .chat-bubble.grp-single,

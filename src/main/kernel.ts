@@ -79,6 +79,7 @@ import { detectTrailingRepetition, stripTrailingRepetition } from "./repetition"
 import { estimateTaskScale, requiresEvidence, scaleLimits, type EvidencePolicy, type TaskScale } from "./task-scale";
 import { classifyAcceptanceMode, lightAcceptVerdict, splitAcceptanceMust } from "./light-accept";
 import { humanizeStep } from "./step-humanize";
+import { nudgeLine } from "./nudge-copy";
 import { checkDispatchContract, requiresFileArtifact } from "./dispatch-contract";
 import {
   createStagePlan,
@@ -7893,19 +7894,22 @@ export class Kernel {
     const rec = this.taskStore.get(taskId);
     const owner = rec?.threadId ?? this.currentThreadId;
     // 催促是风铃对某个成员说的话：走"她的话"而不是系统提示，并点名 @他
-    const at = this.atMember(
-      rec?.member ?? "",
-      byUser
-        ? `用户催了：${text.slice(0, 200)}（已转达，下一轮生效）`
-        : mode === "reply"
-          ? // 回答成员的提问 / 纠正他的做法：群里的措辞要让人看得出这是"回答"，不是催办
-            `答你刚才那句（下一轮生效）：${text.slice(0, 200)}`
-          : `补了一句（下一轮生效）：${text.slice(0, 200)}`,
-    );
+    /**
+     * 群里只说一句人话（2026-11-27 用户定）：
+     * 「补了一句（下一轮生效）」是系统腔，命令原文是执行细节——两者都不该进气泡。
+     * 正文 = nudgeLine 的一句；给成员的**原话**进 detail，需要时点开。
+     */
+    const at = this.atMember(rec?.member ?? "", nudgeLine({
+      member: rec?.member ?? "",
+      text,
+      mode,
+      byUser,
+    }));
     this.cardTo(owner, {
       kind: "lynn",
       jobId: taskId,
       text: at.body,
+      detail: `给 ${rec?.member ?? "成员"} 的原话：\n\n${text}`,
       author: { kind: "lynn", name: "风铃" },
       mentions: at.mentions,
     });

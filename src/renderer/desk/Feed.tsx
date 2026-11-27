@@ -198,7 +198,14 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
 function FoldBody({ text }: { text: string }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const long = text.length > 420;
+  /**
+   * 折叠阈值（2026-11-27 用户真机反馈：还是长篇大论）。
+   * 原来按 420 字判断——493 字的验收总结会整段铺开，一屏就是一面字墙。
+   * 改成**按行数**管：超过 5 行（或 160 字）就先折起来，露前 5 行 + 「展开全文」。
+   * 内容一个字不改，只是别让长段落占满视野。
+   */
+  const lines = (text.match(/\n/g)?.length ?? 0) + 1;
+  const long = text.length > 160 || lines > 5;
   const toggle = () => setOpen((v) => !v);
   return (
     <div
@@ -210,7 +217,7 @@ function FoldBody({ text }: { text: string }) {
         toggle();
       }}
     >
-      <div className="feed-body md-wrap">
+      <div className={`feed-body md-wrap${long && !open ? " clamp" : ""}`}>
         <RichText text={text} />
       </div>
       {long && (

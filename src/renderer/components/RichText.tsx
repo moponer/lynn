@@ -14,6 +14,7 @@ import yaml from "highlight.js/lib/languages/yaml";
 import markdown from "highlight.js/lib/languages/markdown";
 import sql from "highlight.js/lib/languages/sql";
 import go from "highlight.js/lib/languages/go";
+import { linkifyMentions } from "../../shared/mention-link";
 
 /**
  * 富文本底座（参考 tether-ai 的 FileDrawer）：
@@ -144,6 +145,18 @@ const COMPONENTS: Components = {
     return <p>{children}</p>;
   },
   a({ href, children, ...props }) {
+    /**
+     * @提及：mention:<名字> —— 用主色标出来，和正文分层（2026-11-27 用户要求）。
+     * 不是链接，不跳转，只是着色；点它没有副作用。
+     */
+    if (href && href.startsWith("mention:")) {
+      const name = decodeURIComponent(href.slice("mention:".length));
+      return (
+        <span className="at-name" title={name}>
+          @{name}
+        </span>
+      );
+    }
     return (
       <a
         {...props}
@@ -197,7 +210,12 @@ function closeFences(text: string): string {
 }
 
 export const RichText = memo(function RichText({ text, streaming }: { text: string; streaming?: boolean }) {
-  const source = streaming ? closeFences(String(text ?? "")) : String(text ?? "");
+  /**
+   * @提及着色（2026-11-27）：把 @某人 改写成 mention: 链接，由上面的 a 渲染器上色。
+   * 不开 rehype-raw，所以走的还是 markdown 语法，没有 HTML 注入面。
+   */
+  const base = linkifyMentions(String(text ?? ""));
+  const source = streaming ? closeFences(base) : base;
   if (!source.trim()) return null;
   return (
     <div className="md">
