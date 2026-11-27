@@ -129,8 +129,15 @@ test("create_member 的工具清单描述由 MEMBER_EXEC_TOOLS 生成（不再�
     const schema = kernel.allTools().find((t) => t.function.name === "create_member");
     assert.ok(schema, "create_member 必须在工具面里");
     const desc = String(schema.function.parameters.properties.tools.description ?? "");
+    /**
+     * 2026-11-27 精简常驻 prompt：清单仍由 MEMBER_EXEC_TOOLS 生成（单一来源），
+     * 但同名家族（browser_ / gui_）压成通配以省字数。所以"覆盖"的判定是：
+     * 出现全名，或被它所属家族的通配覆盖。
+     */
     for (const t of MEMBER_EXEC_TOOLS) {
-      assert.ok(desc.includes(t), `create_member 的 tools 说明漏了 ${t}——她就不会分配它`);
+      const fam = /^([a-z]+)_/.exec(t)?.[1];
+      const byFamily = fam ? desc.includes(`${fam}_*`) : false;
+      assert.ok(desc.includes(t) || byFamily, `create_member 的 tools 说明漏了 ${t}——她就不会分配它`);
     }
   } finally {
     await kernel.dispose();

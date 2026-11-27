@@ -193,6 +193,7 @@ import {
   runMemberTask,
   validateBrief,
   MEMBER_EXEC_TOOLS,
+  compactToolNames,
   type MemberRunResult,
   type MemberPost,
   type MemberRunInput,
@@ -481,8 +482,11 @@ const TOOL_JSON: ToolSchema[] = [
               // 2026-11-16：这份清单以前是手写的，与 MEMBER_EXEC_TOOLS 漂移——glob/grep 实际可用却没写进来，
               // 她因此从不分配，成员只能扫盘。改成从同一处生成，名字不会再对不上。
               // 2026-11-17 P2-1b：前缀压到最短（名字一个不能少——写错名字成员就带着空工具集开工）。
-              `只能填这些真实名字：${MEMBER_EXEC_TOOLS.join(" / ")}` +
-              "。可省略：不填按 roleId 默认给（开发默认含 edit_file）。",
+              // 工具清单用通配压缩（2026-11-27 精简）：逐个列全占 554 字，换行只省不损——
+              // 真实名字仍以 MEMBER_EXEC_TOOLS 为准，传错了代码会记 assign_tools_dropped。
+              `可选；只能填真实工具名：${compactToolNames()}` +
+                          "（`browser_*` / `gui_*` 表示该家族全部）。" +
+              "省略则按 roleId 默认（开发默认含 edit_file）。",
           },
           deliverable: { type: "string" },
           acceptance: { type: "array", items: { type: "string" } },
@@ -559,8 +563,8 @@ const TOOL_JSON: ToolSchema[] = [
               required: ["tool", "args"],
             },
             description:
-              "可选：派单前只读探路（最多 4 条），结果作 <pre-dispatch> 塞进成员简报，省掉它找材料的 1-2 轮。" +
-              "只允许 list_dir / read_file / probe_path；路径仍受工作区/只读根约束，不写、不跑命令",
+              // 精简（2026-11-27）：只保留"要不要用"，怎么用看参数定义与代码闸
+              "可选：派单前只读探路（≤4 条），结果塞进成员简报；只许 list_dir / read_file / probe_path",
           },
           acceptance: { type: "array", items: { type: "string" }, description: "验收标准（可验证；写进契约，用户点开始后生效）" },
           forbidden: {
@@ -609,8 +613,7 @@ const TOOL_JSON: ToolSchema[] = [
           network: {
             type: "boolean",
             description:
-              "本单是否放行联网（缺省 false，不给网）。只在**确实要抓数据/装依赖/克隆仓库**时置 true；" +
-              "**取网页数据优先用 browser_* 工具**，那不用开网。开了就要为这张单的出站负责",
+              "可选：本单是否放行联网（缺省 false）。只有确实要抓数据/装依赖/克隆仓库才置 true；网页数据优先用 browser_*（不用开网）。开了要为出站负责",
           },
           networkReason: { type: "string", description: "为什么需要联网（进审计；一句话说清要访问什么）" },
         },

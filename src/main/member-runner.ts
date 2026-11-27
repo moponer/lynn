@@ -81,6 +81,35 @@ export const MEMBER_EXEC_TOOLS = [
 ] as const;
 
 /**
+ * 成员可执行工具清单的**紧凑写法**（2026-11-27 精简常驻 prompt）。
+ *
+ * 单一来源仍是 MEMBER_EXEC_TOOLS：这里只把同名家族（browser_ / gui_）压成通配。
+ * 逐个列全要 554 字，压完约 340 字；真实名字依旧以数组为准，
+ * 传错的名字会被 assign_tools_dropped 记下来，不会静默丢。
+ */
+export function compactToolNames(list: readonly string[] = MEMBER_EXEC_TOOLS): string {
+  const counts = new Map<string, number>();
+  for (const name of list) {
+    const m = /^([a-z]+)_/.exec(name);
+    if (!m) continue;
+    counts.set(m[1], (counts.get(m[1]) ?? 0) + 1);
+  }
+  const out: string[] = [];
+  for (const name of list) {
+    const m = /^([a-z]+)_/.exec(name);
+    const fam = m ? m[1] : "";
+    // 家族里 ≥3 个才压（2 个写全更清楚），只在第一次遇到时输出一次通配
+    if (fam && (counts.get(fam) ?? 0) >= 3) {
+      const token = `${fam}_*`;
+      if (!out.includes(token)) out.push(token);
+      continue;
+    }
+    out.push(name);
+  }
+  return out.join(" / ");
+}
+
+/**
  * 功能验收岗位的最小纪律（2026-11-20 P0）：
  * 角色模板只用于准入判定，运行时的 system 由档案正文组成；这段保证
  * 「验收阶梯 / 四种判决 / 同一卡点两次即停」真的进了成员眼前。

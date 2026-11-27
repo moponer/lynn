@@ -45,7 +45,17 @@ import { estimateTokens } from "../dist/main/prompt-compiler.js";
  * 它换掉的是**每次巡检都整段读产物正文**——实测巡检单轮 4–5 万 token，大头在这里。
  * 19 tokens 的固定成本换几万 token 的可变成本，划算；上限 9450→9500（留 49 字符余量）。
  */
-const MAX_ALL_CHARS = 9500;
+const MAX_ALL_CHARS = 9250;
+
+/**
+ * 2026-11-27 精简：常驻 prompt 与工具面一起瘦身（用户要求「常驻 prompt 要精简」）。
+ * 砍的都是**与工具描述/代码闸重复**的话，语义一条没丢：
+ *  · 固定头 2755 → 1838 字：合并 20+ 条平铺，「简报四段/参数给全/团队规则/打回纪律」
+ *    这些代码已经在拦的条目压成一句；
+ *  · 工具面 9451 → 9209 字：create_member.tools 的工具清单改通配（真实名以
+ *    MEMBER_EXEC_TOOLS 为准，传错会记 assign_tools_dropped），dispatch/network 只留「要不要用」。
+ * 顺手加了一条「别把命令/XML/日志片段贴进正文」——腾出来的预算正好用它。
+ */
 /** 2026-11-17 实测：13 件 4,440 字符 ≈ 1,357 tokens（巡检带着 assign_task，所以也吃到了 network 参数那 217 字符） */
 const MAX_PATROL_CHARS = 4850;
 

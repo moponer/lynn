@@ -73,13 +73,14 @@ test("token 估算口径：CJK 一字≈1，其余≈4 字符 1，且随长度�
  *
  * 这条不是在管文风，是在管**每次调用的固定成本**：常驻段是 1,376 次调用都要付的。
  * 2026-11-17 由 35 条平铺合并到 19 条：4,266 → 2,987 字（-30%），约 3,133 → 2,237 tokens。
+ * 2026-11-27 再瘦身：2,999 → 2,082 字（-31%），上限收紧到 2,200 防反弹。
  * 要再加内容，先把等量的旧内容合并掉——别让它在没人注意的时候长回去。
  */
-test("风铃常驻 system prompt ≤3,000 字（固定成本的乘数）", () => {
+test("风铃常驻 system prompt ≤2,200 字（固定成本的乘数）", () => {
   const head = composeSystemPrompt(DEFAULT_PERSONA);
   assert.ok(
-    head.length <= 3000,
-    `常驻段涨到 ${head.length} 字（上限 3,000，≈${estimateTokens(head)} tokens）。` +
+    head.length <= 2200,
+    `常驻段涨到 ${head.length} 字（上限 2,200，≈${estimateTokens(head)} tokens）。` +
       "固定成本要乘以调用次数：新增规则时请先合并等量的旧规则，并更新 01 章与 PROGRESS 的数字",
   );
   // 指挥者身份是别处（lynn-bridge）依赖的锚点，重写时不许丢
