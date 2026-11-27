@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { requiresFileArtifact, checkDispatchContract, officeToolsFor } from "../dist/main/dispatch-contract.js";
+import { requiresFileArtifact, checkDispatchContract } from "../dist/main/dispatch-contract.js";
+import { deriveMemberTools } from "../dist/main/member-capabilities.js";
 
 /**
  * 派单契约校验（2026-11-26）：验收要求产出文件但成员无写工具 → 拒派。
@@ -71,20 +72,15 @@ test("checkDispatchContract：explore 模式不吃这条闸", () => {
   assert.equal(v.ok, true);
 });
 
-// ---------- 办公工具按需补齐（2026-11-27 真机） ----------
+// ---------- 工具箱按能力补齐（2026-11-27，取代只补 office 的旧口径） ----------
 
-test("officeToolsFor：按扩展名算出该补哪几件办公工具", () => {
-  // 2026-11-27：给 docx/pptx 时连"读"工具一起补齐——成员改完能自己看一眼，是第 0 道自验
-  assert.deepEqual(officeToolsFor({ brief: "产出 周报.docx 和 台账.xlsx" }), [
-    "office_write_docx",
-    "office_write_table",
-    "office_read_doc",
-  ]);
-  assert.deepEqual(officeToolsFor({ brief: "做一份 汇报.pptx" }), ["office_write_pptx", "office_read_doc"]);
-  assert.deepEqual(officeToolsFor({ brief: "写一份 report.md" }), [], "markdown 不需要办公工具");
-  // 验收标准里点名也算
-  assert.deepEqual(officeToolsFor({ brief: "出个报告", acceptance: ["交付 out.docx"] }), [
-    "office_write_docx",
-    "office_read_doc",
-  ]);
+test("deriveMemberTools：docx 产出会自动带上 office 写入 + 读取自验", () => {
+  const tools = deriveMemberTools({ brief: "产出 周报.docx", assigned: ["write_file"] });
+  assert.ok(tools.includes("office_write_docx"), tools.join(","));
+  assert.ok(tools.includes("office_read_doc"), "要能读回来自验：" + tools.join(","));
+});
+
+test("deriveMemberTools：markdown 不需要办公工具", () => {
+  const tools = deriveMemberTools({ brief: "写一份 report.md", assigned: ["write_file"] });
+  assert.ok(!tools.some((x) => x.startsWith("office_")), tools.join(","));
 });

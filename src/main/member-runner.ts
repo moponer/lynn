@@ -735,6 +735,11 @@ export function memberSystemPrompt(input: MemberRunInput): string {
     // 成员只能退回扫盘（实测此类命令 99 条）。现在两个工具真发下来了，这条才成立。
     "- 找东西别扫盘：目录 list_dir、按模式 glob、搜内容 grep；**定位代码先看结构**（repo_map 看目录里有什么 → find_symbol 按名字搜 → read_symbol 只读那一段 → 改前 find_references 查引用）。**别用 Get-ChildItem -Recurse / dir /s 扫全仓**。",
     "- 命令行要窄：限定目录、只读、一次说清目的；超过 60s 无输出算「可能卡住」，120s 超时终止——超时的命令不算证据。",
+    /**
+     * 交回前自验（2026-11-27 真机）：成员做完 docx/pptx 没读回来自查，
+     * 风铃靠着读文本连打回三次才逼出「内页没标题」。工具现在都发下来了，
+     * 这一句是告诉它"有工具要用"——不是能力问题，是没这个习惯。
+     */
     "- 你没有 ask_user，不能问用户；口径拿不准就选一种并写明理由。需要升级时在回报正文标 ESCALATE: 并说明。",
     // 命令载体口径（2026-11-16 按实测补齐）：run_command 的 shell 是 cmd.exe（非 Windows 是 sh），
     // 不是 bash —— 实测成员混用 POSIX 工具与 Windows 通配/反斜杠路径，命令直接失败；
@@ -770,8 +775,8 @@ export function memberSystemPrompt(input: MemberRunInput): string {
     ...(canOffice
       ? [
           // 实机事故：用户要 Word，主代理说「没装 python-docx 就做不了」并反问路径。
-          // 2026-11-27 换库后：三种格式全有内建工具，别再让成员装 Python 包。
-          "- 文档产出（三种格式都有内建工具，**别去装 python-docx/openpyxl/python-pptx**）：Word→office_write_docx（blocks: heading/paragraph/bullet/table）、Excel→office_write_table（path 用 .xlsx；单元格写 \"=SUM(B2:B4)\" 这种以 = 开头的字符串就是公式）、PPT→office_write_pptx（slides 每页 kind: cover/section/bullets/stats/table）。改既有文件不走这些工具（解包 zip 改 XML 再打包）。PDF 写脚本或先出 HTML/Word 再转。",
+          // 2026-11-27 换库后：三种格式全有内建工具；"交回前读回自验"也并在这一条里（省预算）。
+          "- 文档产出（**别装 python-docx/openpyxl/python-pptx**）：Word→office_write_docx、Excel→office_write_table（.xlsx；\"=SUM(B2:B4)\" 这样写就是公式）、PPT→office_write_pptx。**交回前必须读回自验**：docx/pptx 用 office_read_doc、表格用 office_read_table，对标题/条数/公式，对不上先修再交。改既有文件不走这些工具（解包改 XML）。",
         ]
       : []),
     ...(canWrite || canOffice

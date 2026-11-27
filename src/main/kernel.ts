@@ -80,7 +80,7 @@ import { estimateTaskScale, requiresEvidence, scaleLimits, type EvidencePolicy, 
 import { classifyAcceptanceMode, lightAcceptVerdict, splitAcceptanceMust } from "./light-accept";
 import { humanizeStep } from "./step-humanize";
 import { nudgeLine } from "./nudge-copy";
-import { checkDispatchContract, requiresFileArtifact, officeToolsFor } from "./dispatch-contract";
+import { checkDispatchContract, requiresFileArtifact } from "./dispatch-contract";
 import {
   createStagePlan,
   finalizeStagePlan,
@@ -101,6 +101,7 @@ import { errorCopy, shouldMergeError, ERROR_MERGE_WINDOW_MS, type ErrorAction } 
 import { readDocxText } from "./docx-read";
 import { readPptxText } from "./pptx-read";
 import { deriveRejectReason } from "./reject-reason";
+import { deriveMemberTools } from "./member-capabilities";
 // 写作规则（2026-11-15 重做）：可选外部插件 humanizer-stream，只往系统提示词里加一段约束，
 // 不改任何模型输出（0.1 的展示层改写已删除）
 import { humanizerStatus, loadHumanizer, setHumanizerEnabled, writingRulesSection } from "./humanizer";
@@ -2655,6 +2656,24 @@ export class Kernel {
     const view = opts?.view === true;
     // 同一张单反复出同一种事件（权限拦截 / 外呼审计）：聚合成一张卡计数，不再一屏刷 N 条
     const feed = view ? this.feed : this.curFeed();
+    /**
+     * 进度卡按工单合并（2026-11-27 全量实测）：同一张单先后落「卡住了」「自动验收」
+     * 两张进度卡，用户看到的是同一件事说两遍；测试的口径也是"一张单只有一张进度卡"。
+     * 这里改成**按 jobId 就地更新**（正文换成最新一条、位置留在原处），
+     * 时间线不刷屏，卷宗里的历史仍然完整。
+     */
+    if (c.badge === "进度" && c.jobId) {
+      const same = feed.find((x) => x.badge === "进度" && x.jobId === c.jobId);
+      if (same) {
+        same.body = c.body ?? same.body;
+        same.text = c.text ?? same.text;
+        same.meta = c.meta ?? same.meta;
+        same.createdAt = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+        this.notify({ type: "card", card: same, threadId: same.threadId ?? this.currentThreadId });
+        this.persistThreadSoon();
+        return same;
+      }
+    }
     if (AGGREGATED_BADGES.has(c.badge ?? "") && feed.length > 0) {
       // 聚合看的是"她那张 live 卡之前"的最后一条：live 卡永远在末尾（见下），
       // 直接取 feed 尾部会把聚合判给她的话，同一张单的拦截记录就重新一张张刷屏。
@@ -6233,19 +6252,23 @@ export class Kernel {
      * 纯函数在 ./dispatch-contract，判据有单测钉住。
      */
     /**
-     * 办公工具按需自动补齐（2026-11-27 真机）：
-     * 简报点名 .docx/.xlsx/.pptx，成员工具集里却没有对应的 office_*，
-     * 成员只能如实回「当前工具集不含 office_*，无法生成」——整单作废。
-     * 这是能力缺件，不是越权：只要这名成员本来就能写文件（说明是产出型岗位），
-     * 就把缺的那几件办公工具补给它，并留痕。真没有写工具的（只读岗）仍走下面的契约闸拒绝。
+     * 工具箱一次给齐（2026-11-27 用户：「工具给齐啊」）：
+     * 从简报反推这张单需要哪些能力（读/写/执行/代码/办公/网页/界面），缺什么补什么，
+     * 不再等"漏了什么就出一次事故再补"。只读岗位（本来没有写工具）仍然只补读。
+     * 规则与判据在 ./member-capabilities，有单测钉住。
      */
-    const canWriteFiles = allowed.includes("write_file") || allowed.includes("edit_file");
-    if (canWriteFiles) {
-      const neededOffice = officeToolsFor({ brief, acceptance: this.taskStore.get(taskId)?.acceptance });
-      const missingOffice = neededOffice.filter((t) => !allowed.includes(t));
-      if (missingOffice.length) {
-        allowed.push(...missingOffice);
-        this.log("assign_tools_autogrant", { taskId, member, tools: missingOffice.join(",") });
+    {
+      const derived = deriveMemberTools({
+        brief,
+        acceptance: this.taskStore.get(taskId)?.acceptance,
+        title: this.taskStore.get(taskId)?.title,
+        mode: String(this.taskStore.get(taskId)?.mode ?? ""),
+        assigned,
+      });
+      const missing = derived.filter((x) => !allowed.includes(x) && (MEMBER_EXEC_TOOLS as readonly string[]).includes(x));
+      if (missing.length) {
+        allowed.push(...missing);
+        this.log("assign_tools_autogrant", { taskId, member, tools: missing.join(","), by: "capability" });
       }
     }
     const recAcceptance = this.taskStore.get(taskId)?.acceptance;
