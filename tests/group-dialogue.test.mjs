@@ -176,7 +176,8 @@ test("成员提问叫醒风铃；她 reply_member 回答，回答进群也进成
     );
     const feed = kernel.handle("session.snapshot").feed;
     assert.ok(
-      feed.some((c) => c.kind === "lynn" && /答你刚才那句/.test(c.text ?? "")),
+      // 2026-11-27：去掉了「答你刚才那句（下一轮生效）」这种系统腔，改成人话（nudgeLine）
+      feed.some((c) => c.kind === "lynn" && /我回 审计员/.test(c.text ?? "")),
       "回答要作为她的话落群（不是系统提示）",
     );
     assert.equal(kernel.questionPending.size, 0, "答完就该从待答队列里消失");
