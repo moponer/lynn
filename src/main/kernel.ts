@@ -100,6 +100,7 @@ import { gateMemberCompile } from "./member-compile";
 import { errorCopy, shouldMergeError, ERROR_MERGE_WINDOW_MS, type ErrorAction } from "./error-copy";
 import { readDocxText } from "./docx-read";
 import { readPptxText } from "./pptx-read";
+import { deriveRejectReason } from "./reject-reason";
 // 写作规则（2026-11-15 重做）：可选外部插件 humanizer-stream，只往系统提示词里加一段约束，
 // 不改任何模型输出（0.1 的展示层改写已删除）
 import { humanizerStatus, loadHumanizer, setHumanizerEnabled, writingRulesSection } from "./humanizer";
@@ -9605,10 +9606,23 @@ export class Kernel {
          * 「已达上限」并把单停成卡住——用户看到的就是任务被莫名其妙打回。
          * 现在先把轮次落到工单上，再拿着同一个数去判上限，一处口径。
          */
+        /**
+         * 三要素能推就推（2026-11-27 真机，规则见 ./reject-reason 头注）：
+         * 风铃已说清哪不合格却没填 expect/deadline 时，旧逻辑直接拒绝打回，白费一轮、任务挂在原地。
+         */
+        const failedHint = (this.taskStore.get(String(args.taskId ?? ""))?.run?.structured?.notDone ?? [])
+          .map(String)
+          .filter(Boolean);
+        const derived = deriveRejectReason({
+          what: args.what,
+          expect: args.expect,
+          deadline: args.deadline,
+          failedHint,
+        });
         const rejectReasonFor = {
-          what: String(args.what ?? ""),
-          expect: String(args.expect ?? ""),
-          deadline: String(args.deadline ?? ""),
+          what: derived?.what ?? "",
+          expect: derived?.expect ?? "",
+          deadline: derived?.deadline ?? "",
           member: String(args.member),
         };
         // 先校验再落库：三要素不全就不该把工单打回（顺序反了会出现"单被打了、账本没记"）
