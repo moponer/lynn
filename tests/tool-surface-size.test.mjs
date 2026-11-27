@@ -40,8 +40,12 @@ import { estimateTokens } from "../dist/main/prompt-compiler.js";
  *
  * 2026-11-26 P2（预派发）：assign_task 增加可选 dispatch（只读探路），+191 字符（≈61 tokens）；
  * 换掉成员每单找材料的 1–2 轮。基线 9352，上限 9200→9450。
+ *
+ * 2026-11-27（巡检不读正文）：read_artifact 增加可选 full，+约 60 字符（≈19 tokens）。
+ * 它换掉的是**每次巡检都整段读产物正文**——实测巡检单轮 4–5 万 token，大头在这里。
+ * 19 tokens 的固定成本换几万 token 的可变成本，划算；上限 9450→9500（留 49 字符余量）。
  */
-const MAX_ALL_CHARS = 9450;
+const MAX_ALL_CHARS = 9500;
 /** 2026-11-17 实测：13 件 4,440 字符 ≈ 1,357 tokens（巡检带着 assign_task，所以也吃到了 network 参数那 217 字符） */
 const MAX_PATROL_CHARS = 4850;
 

@@ -73,7 +73,9 @@
     "@earendil-works/pi-ai": "1.4.0",
     "@earendil-works/pi-coding-agent": "1.4.0",
     "diff": "^9.0.0",
+    "docx": "^9.16.1",
     "electron-updater": "^6.8.11",
+    "exceljs": "^4.4.0",
     "execa": "^8.0.1",
     "iconv-lite": "^0.7.3",
     "jiti": "^2.7.0",
@@ -81,6 +83,7 @@
     "node-screenshots": "^0.2.8",
     "pdfjs-dist": "^6.5.438",
     "playwright-core": "^1.64.1",
+    "pptxgenjs": "^4.0.1",
     "web-tree-sitter": "^0.20.8"
   },
   "devDependencies": {

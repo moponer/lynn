@@ -29,6 +29,7 @@ const KNOWN_EXEC_TOOLS = new Set([
   "office_read_table",
   "office_write_table",
   "office_write_docx",
+  "office_write_pptx",
   "browser_navigate",
   "browser_snapshot",
   "browser_click",

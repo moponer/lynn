@@ -13,7 +13,8 @@ import { formatCommandResult } from "./cmd-output";
 import { extractPdfText } from "./pdf-text";
 import type { CommandFamily } from "../shared/contract";
 import { normalizeTargetPath } from "./member-path";
-import { buildDocx, type DocxBlock } from "./docx";
+import type { DocxBlock } from "./docx";
+import { writeDocxFile, writeXlsxFile, writePptxFile, type PptSlide } from "./office-writers";
 import { insideBase } from "./path-guard";
 import { langOf, scanSymbols, matchSymbols, isScannable, receipt, type CodeSymbol } from "./symbols";
 import { ToolRegistry, type ToolImpl } from "./tool-registry";
@@ -607,7 +608,8 @@ export class Toolkit {
     reg("run_command", (a) => this.runCommand(a));
     reg("verify", (a) => this.verify(a));
     reg("office_read_table", (a) => this.officeTool("office_read_table", a));
-    reg("office_write_table", (a) => this.officeTool("office_write_table", a));
+    reg("office_write_table", (a) => this.officeWriteTable(a));
+    reg("office_write_pptx", (a) => this.officePptx(a));
     reg("office_write_docx", (a) => this.officeDocx(a));
     reg("browser_navigate", (a) => this.browserTool("browser_navigate", a));
     reg("browser_snapshot", (a) => this.browserTool("browser_snapshot", a));
@@ -2035,10 +2037,49 @@ export class Toolkit {
   }
 
   /**
-   * Word 产出（2026-11-11）：进程内零依赖生成，不依赖机器装 Python / python-docx。
-   * 只接受结构化 blocks，不让模型自己拼 XML；路径仍然钉在工作区。
+   * 表格产出（2026-11-27 换库）：`.xlsx` 走 exceljs 直出（表头加粗、冻结首行、公式原样写入）；
+   * `.csv` 仍走原来的 office 桥。此前 xlsx 只能靠本机 LibreOffice，缺引擎就写不了——
+   * 实机是成员自己装 openpyxl 绕过去的，换台机器就废。
    */
-  private officeDocx(args: Record<string, unknown>): string {
+  private async officeWriteTable(args: Record<string, unknown>): Promise<string> {
+    const rel = String(args.path ?? "").trim();
+    if (!rel) return "path 不能为空：给工作区内的 .csv 或 .xlsx 相对路径。";
+    if (!/\.(csv|xlsx)$/i.test(rel)) return "path 必须以 .csv 或 .xlsx 结尾。";
+    if (/\.csv$/i.test(rel)) return this.officeTool("office_write_table", args);
+
+    const headers = (Array.isArray(args.headers) ? args.headers : []).map(String);
+    const rows = (Array.isArray(args.rows) ? args.rows : []) as (string | number | null)[][];
+    if (!headers.length && !rows.length) return "headers 与 rows 不能同时为空。";
+    let full: string;
+    try {
+      full = resolveWithin(this.root, rel);
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+    try {
+      const { bytes } = await writeXlsxFile(full, {
+        sheets: [
+          {
+            name: String(args.sheetName ?? "Sheet1"),
+            headers,
+            rows,
+            widths: Array.isArray(args.widths) ? (args.widths as number[]) : undefined,
+          },
+        ],
+      });
+      this.markWritten(full, fs.readFileSync(full));
+      return `已写入 ${rel}（${bytes} 字节，${headers.length} 列 × ${rows.length} 行）。公式以 "=..." 原样写入，打开时由 Excel 计算。`;
+    } catch (err) {
+      return `生成 xlsx 失败：${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  /**
+   * Word 产出（2026-11-27 换库）：底层从"手写 OOXML"换成 `docx`（npm，dolanmiu）——
+   * 与 Anthropic 生产 skill 同一套做法。入参形状保持不变（blocks），
+   * 但能力从"标题/段落/项目符号/表格"扩到库支持的全部（编号、页眉页脚、样式继承…）。
+   */
+  private async officeDocx(args: Record<string, unknown>): Promise<string> {
     const rel = String(args.path ?? "").trim();
     if (!rel) return "path 不能为空：给工作区内的 .docx 相对路径。";
     if (!/\.docx$/i.test(rel)) return "path 必须以 .docx 结尾（例如 reports/漏洞管理.docx）。";
@@ -2051,19 +2092,46 @@ export class Toolkit {
       return err instanceof Error ? err.message : String(err);
     }
     try {
-      const buf = buildDocx({
+      const { bytes } = await writeDocxFile(full, {
         title: args.title ? String(args.title) : undefined,
         author: args.author ? String(args.author) : undefined,
         blocks,
         footerText: args.footerText ? String(args.footerText) : undefined,
         pageNumbers: args.pageNumbers !== false,
       });
-      fs.mkdirSync(path.dirname(full), { recursive: true });
-      fs.writeFileSync(full, buf);
-      this.markWritten(full, buf);
-      return `已写入 ${rel}（${buf.length} 字节，${blocks.length} 个内容块）。`;
+      this.markWritten(full, fs.readFileSync(full));
+      return `已写入 ${rel}（${bytes} 字节，${blocks.length} 个内容块）。`;
     } catch (err) {
       return `生成 docx 失败：${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  /**
+   * PPT 产出（2026-11-27 新增）：`pptxgenjs`（与 Anthropic 生产 pptx skill 同款）。
+   * 此前根本没有 PPT 工具，实机是成员自己探到本机装了 python-pptx 才做出来的——换台机器就废。
+   */
+  private async officePptx(args: Record<string, unknown>): Promise<string> {
+    const rel = String(args.path ?? "").trim();
+    if (!rel) return "path 不能为空：给工作区内的 .pptx 相对路径。";
+    if (!/\.pptx$/i.test(rel)) return "path 必须以 .pptx 结尾（例如 汇报/季度分析.pptx）。";
+    const slides = Array.isArray(args.slides) ? (args.slides as PptSlide[]) : [];
+    if (!slides.length) return "slides 不能为空：至少一页（cover / section / bullets / stats / table）。";
+    let full: string;
+    try {
+      full = resolveWithin(this.root, rel);
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+    try {
+      const { bytes } = await writePptxFile(full, {
+        title: args.title ? String(args.title) : undefined,
+        author: args.author ? String(args.author) : undefined,
+        slides,
+      });
+      this.markWritten(full, fs.readFileSync(full));
+      return `已写入 ${rel}（${bytes} 字节，${slides.length} 页）。`;
+    } catch (err) {
+      return `生成 pptx 失败：${err instanceof Error ? err.message : String(err)}`;
     }
   }
 }
@@ -2187,13 +2255,16 @@ export const TOOLKIT_SCHEMAS = [
     type: "function" as const,
     function: {
       name: "office_write_table",
-      description: "把表格写为 CSV 文件（headers + rows）。xlsx 写入不支持时会如实拒绝。",
+      description:
+        "把表格写成文件。path 以 .xlsx 结尾 → 真 Excel（exceljs：表头加粗、冻结首行、列宽；单元格字符串以 \"=\" 开头按公式写入，如 \"=SUM(B2:B4)\"，由 Excel 打开时计算）；以 .csv 结尾 → 纯文本表格。",
       parameters: {
         type: "object",
         properties: {
-          path: { type: "string", description: "工作区内相对路径（.csv）" },
+          path: { type: "string", description: "工作区内相对路径（.xlsx 或 .csv）" },
+          sheetName: { type: "string", description: "xlsx 的工作表名（默认 Sheet1）" },
           headers: { type: "array", items: { type: "string" } },
           rows: { type: "array", items: { type: "array", items: { type: "string" } } },
+          widths: { type: "array", items: { type: "number" }, description: "可选：各列宽度（字符数）" },
         },
         required: ["path", "headers", "rows"],
       },
@@ -2202,9 +2273,50 @@ export const TOOLKIT_SCHEMAS = [
   {
     type: "function" as const,
     function: {
+      name: "office_write_pptx",
+      description:
+        "生成 PowerPoint（.pptx，16:9）。slides 每页 kind：cover（title/subtitle/meta）、section（title）、bullets（title+bullets+note）、stats（title+stats[{value,label}]）、table（title+headers+rows）。排版走模板，别画坐标。",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "工作区内相对路径，必须以 .pptx 结尾" },
+          title: { type: "string", description: "文档标题（元数据）" },
+          slides: {
+            type: "array",
+            description: "页数组，按顺序渲染（最多 60 页）",
+            items: {
+              type: "object",
+              properties: {
+                kind: { type: "string", enum: ["cover", "section", "bullets", "stats", "table"] },
+                title: { type: "string" },
+                subtitle: { type: "string" },
+                meta: { type: "string" },
+                note: { type: "string" },
+                bullets: { type: "array", items: { type: "string" } },
+                stats: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: { value: { type: "string" }, label: { type: "string" } },
+                  },
+                },
+                headers: { type: "array", items: { type: "string" } },
+                rows: { type: "array", items: { type: "array", items: { type: "string" } } },
+              },
+              required: ["kind"],
+            },
+          },
+        },
+        required: ["path", "slides"],
+      },
+    },
+  },
+  {
+    type: "function" as const,
+    function: {
       name: "office_write_docx",
       description:
-        "生成 Word（.docx），进程内零依赖，不依赖本机 Python。用结构化 blocks：heading（level 1-3）/ paragraph / bullet / table（headers+rows）；可给 title、footerText、pageNumbers。表格列宽按内容自动分配并撑满页宽、表头跨页重复。heading/paragraph/bullet 必须有非空 text（空值或 undefined 占位会直接报错）。复杂排版（图片、公式、目录域）再用 python-docx 脚本兜底。",
+        "生成 Word（.docx），纯 JS 零外部依赖（`docx` 库），不依赖本机 Python。用结构化 blocks：heading（level 1-3）/ paragraph / bullet / table（headers+rows）；可给 title、footerText、pageNumbers。表格列宽按内容自动分配并撑满页宽、表头跨页重复。heading/paragraph/bullet 必须有非空 text（空值或 undefined 占位会直接报错）。要**改既有 docx** 不在这个工具里：解包 zip 改 word/document.xml 再打包（库不支持打开现有文件）。",
       parameters: {
         type: "object",
         properties: {

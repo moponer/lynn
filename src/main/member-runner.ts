@@ -58,6 +58,7 @@ export const MEMBER_EXEC_TOOLS = [
   "office_read_table",
   "office_write_table",
   "office_write_docx",
+  "office_write_pptx",
   "browser_navigate",
   "browser_snapshot",
   "browser_click",
@@ -739,8 +740,8 @@ export function memberSystemPrompt(input: MemberRunInput): string {
     ...(canOffice
       ? [
           // 实机事故：用户要 Word，主代理说「没装 python-docx 就做不了」并反问路径。
-          // 文档产出是成员能干的活：写脚本 + 跑命令，零依赖也能生成最小 docx。
-          "- 文档产出：Word 用 office_write_docx（零依赖）；复杂排版才脚本兜底（先确认能 import docx，不能就说做不到，别手写 OOXML）。Excel 用 office_write_table。PDF 写脚本或先出 HTML/Word 再转。",
+          // 2026-11-27 换库后：三种格式全有内建工具，别再让成员装 Python 包。
+          "- 文档产出（三种格式都有内建工具，**别去装 python-docx/openpyxl/python-pptx**）：Word→office_write_docx（blocks: heading/paragraph/bullet/table）、Excel→office_write_table（path 用 .xlsx；单元格写 \"=SUM(B2:B4)\" 这种以 = 开头的字符串就是公式）、PPT→office_write_pptx（slides 每页 kind: cover/section/bullets/stats/table）。改既有文件不走这些工具（解包 zip 改 XML 再打包）。PDF 写脚本或先出 HTML/Word 再转。",
         ]
       : []),
     ...(canWrite || canOffice
