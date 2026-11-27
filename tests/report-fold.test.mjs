@@ -28,7 +28,8 @@ test("展开全文必须真解除限高：折叠正文的默认态不限高，�
   // 只有"收起 + 长文"才裁切
   const closed = css.slice(css.indexOf(".feed-item .feed-fold.long:not(.open) > .feed-body {"));
   const closedBlock = closed.slice(0, closed.indexOf("}"));
-  assert.match(closedBlock, /max-height:\s*300px/);
+  // 2026-11-27：写死的 300px（≈12 行）改成按行算的 6 行，长文不再是一堵字墙
+  assert.match(closedBlock, /max-height:\s*calc\(1em \* var\(--lh-relaxed\) \* 6\)/);
   assert.match(closedBlock, /overflow:\s*hidden/);
 });
 

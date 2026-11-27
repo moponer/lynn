@@ -3874,7 +3874,14 @@ html[data-mode="light"] { color-scheme: light; }
    —— 收起态按块裁切 + 底部渐隐；展开态彻底解除限高，全文一次读完。
    注意：这两条必须排在 `.feed-item.tool .feed-body` 之后，否则同权重会被它盖回 320px。 */
 .feed-item .feed-fold > .feed-body { position: relative; max-height: none; overflow: visible; }
-.feed-item .feed-fold.long:not(.open) > .feed-body { max-height: 300px; overflow: hidden; }
+/* 折叠高度按行算（2026-11-27）：原来写死 300px≈12 行，实机就是一堵字墙。
+   改成 6 行 + 底部渐隐（暗示还有），内容一字不改。 */
+.feed-item .feed-fold.long:not(.open) > .feed-body {
+  max-height: calc(1em * var(--lh-relaxed) * 6);
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 84%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 84%, transparent 100%);
+}
 .feed-fold.long:not(.open) > .feed-body::after {
   content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 46px;
   pointer-events: none;
@@ -4326,13 +4333,16 @@ html[data-mode="light"] { color-scheme: light; }
   white-space: nowrap;
 }
 
-/* 折叠态按行数截断（2026-11-27）：长段落默认只露 5 行，订阅"展开全文"看剩下的。
-   内容不改，只是不让一面字墙占满视野。 */
+/* 折叠态按高度截断（2026-11-27）：长段落默认只露约 5 行，点「展开全文」看剩下的。
+   为什么不用 -webkit-line-clamp：气泡里的正文是块级元素（p / ul / pre），
+   line-clamp 对块级子元素不生效——实机就是"设了没反应，还是一面字墙"。
+   改成 max-height 截断，对块级内容一定有效。 */
 .feed-body.clamp {
-  display: -webkit-box;
-  -webkit-line-clamp: 5;
-  -webkit-box-orient: vertical;
+  max-height: calc(var(--lh-relaxed) * 5em);
   overflow: hidden;
+  /* 底部渐隐，暗示"还有"，而不是硬切一刀 */
+  mask-image: linear-gradient(to bottom, #000 82%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 82%, transparent 100%);
 }
 /* 组内每条仍是完整气泡（4px 间距 + 全圆角），只在第一条靠近头像的那只角收小。
    之前把组内中段/末段收成 3px 圆角，三条同色气泡会粘成一整块灰板——那不是群聊的读法。 */

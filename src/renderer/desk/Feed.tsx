@@ -217,7 +217,7 @@ function FoldBody({ text }: { text: string }) {
         toggle();
       }}
     >
-      <div className={`feed-body md-wrap${long && !open ? " clamp" : ""}`}>
+      <div className="feed-body md-wrap">
         <RichText text={text} />
       </div>
       {long && (

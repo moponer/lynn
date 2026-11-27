@@ -371,31 +371,57 @@ export default function App() {
       const fe = typeof __LYNN_BUILD_AT__ === "string" ? Date.parse(__LYNN_BUILD_AT__) : Number.NaN;
       return Number.isFinite(fe); // 后端连可比时间都没有 → 当作旧
     };
-    rpc("app.info")
-      .then((r) => {
+    const check = (r: unknown): void => {
+      const res = r as { buildAt?: string; buildId?: string; error?: string };
+      if (res.error) {
+        setStaleBackend(true);
+        return;
+      }
+      const feId = typeof __LYNN_BUILD_ID__ === "string" ? __LYNN_BUILD_ID__ : undefined;
+      if (isGitId(feId) && isGitId(res.buildId)) {
+        // 每次拿到确定结果都显式写一次（ok 也写 false）：早先被误置的假警报会自愈
+        setStaleBackend(Number(res.buildId.slice(4)) < Number(feId.slice(4)));
+        return;
+      }
+      // 回落：旧内核没有 buildId / 无 git 环境——按时间戳比（旧行为）
+      if (!res.buildAt) {
+        setStaleBackend(staleByTimestamp());
+        return;
+      }
+      const fe = typeof __LYNN_BUILD_AT__ === "string" ? Date.parse(__LYNN_BUILD_AT__) : Number.NaN;
+      const be = Date.parse(res.buildAt);
+      setStaleBackend(Number.isFinite(fe) && Number.isFinite(be) && be + 60_000 < fe);
+    };
+    /**
+     * 启动竞态（2026-11-27 真机）：界面比内核先就绪，第一发 app.info 常常直接 reject，
+     * 旧代码把这一次失败当成"后台是旧版本"——于是每次启动都挂一条假警报，
+     * 而实测内核版本其实完全一致（verdict=ok）。
+     * 现在：失败只重试，**不再据此判定旧版**；真正的旧版由 res.error（方法不存在）
+     * 或构建号/时间戳比较来判——那两条都是确定性的。
+     */
+    const attempt = (left: number): void => {
+      /**
+       * 内核没就绪时，RPC **不是抛错**，而是正常 resolve 一个 `{error}`（实测）；
+       * 所以"错误也要重试"才拦得住启动竞态——旧代码只 catch 拒绝，于是第一发就把
+       * 「后台是旧版本」写死，之后再没人清。
+       */
+      const retry = (): void => {
         if (dead) return;
-        const res = r as { buildAt?: string; buildId?: string; error?: string };
-        if (res.error) {
-          setStaleBackend(true);
-          return;
-        }
-        const feId = typeof __LYNN_BUILD_ID__ === "string" ? __LYNN_BUILD_ID__ : undefined;
-        if (isGitId(feId) && isGitId(res.buildId)) {
-          if (Number(res.buildId.slice(4)) < Number(feId.slice(4))) setStaleBackend(true);
-          return;
-        }
-        // 回落：旧内核没有 buildId / 无 git 环境——按时间戳比（旧行为）
-        if (!res.buildAt) {
-          if (staleByTimestamp()) setStaleBackend(true);
-          return;
-        }
-        const fe = typeof __LYNN_BUILD_AT__ === "string" ? Date.parse(__LYNN_BUILD_AT__) : Number.NaN;
-        const be = Date.parse(res.buildAt);
-        if (Number.isFinite(fe) && Number.isFinite(be) && be + 60_000 < fe) setStaleBackend(true);
-      })
-      .catch(() => {
-        if (!dead) setStaleBackend(true);
-      });
+        if (left > 0) setTimeout(() => attempt(left - 1), 800);
+      };
+      rpc("app.info")
+        .then((r) => {
+          if (dead) return;
+          const res = r as { error?: string };
+          if (res?.error) {
+            retry();
+            return;
+          }
+          check(r);
+        })
+        .catch(retry);
+    };
+    attempt(5);
     return () => {
       dead = true;
     };
