@@ -3,9 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      CSP（2026-11-28 修正）：补 blob: —— 内置预览的两个渲染库
+      （@js-preview/excel、pptx-preview）会把解析工作放进 **blob: 起的 Web Worker**，
+      而 `default-src 'self'` 不覆盖 blob:，worker 直接起不来。
+      实机表现就是「PPT/Excel 点开渲染不了」，控制台里躺着
+      "Connecting to 'blob:file:///…' violates … default-src 'self'"，库只 reject 一个 0。
+
+      worker-src / child-src 放 blob: 是**本地进程内**的地址，不出网；
+      connect-src 仍限 'self'，外联一律禁止——安全性没有放开网络面。
+    -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; frame-src 'self' lynn-plugin:"
+      content="default-src 'self'; worker-src 'self' blob:; child-src 'self' blob:; connect-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; frame-src 'self' lynn-plugin:"
     />
     <link rel="icon" type="image/x-icon" href="/favicon.ico" />
     <title>风铃 Lynn · 指挥台</title>

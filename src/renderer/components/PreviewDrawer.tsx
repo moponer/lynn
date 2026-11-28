@@ -66,7 +66,6 @@ function OfficePane({ ext, content }: { ext: string; content: Uint8Array }) {
             ? (content.buffer as ArrayBuffer)
             : (content.slice().buffer as ArrayBuffer);
         if (gone || !holder.current) return;
-
         if (ext === "docx" || ext === "docm") {
           const docx = await import("docx-preview");
           if (gone || !holder.current) return;
@@ -82,19 +81,20 @@ function OfficePane({ ext, content }: { ext: string; content: Uint8Array }) {
           if (gone || !holder.current) return;
           holder.current.innerHTML = "";
           const previewer = excel.default.init(holder.current);
-          excelRef.current = previewer;
-          await previewer.preview(ab);
+          excelRef.current = previewer;          await previewer.preview(ab);
         } else {
           const pptx = await import("pptx-preview");
           if (gone || !holder.current) return;
           holder.current.innerHTML = "";
-          const previewer = pptx.init(holder.current, { width: 960 });
+          const previewer = pptx.init(holder.current, { width: 960, height: 540 });
           pptxRef.current = previewer;
           await previewer.preview(ab);
           if (gone) return;
         }
         if (!gone) setBusy(false);
       } catch (e) {
+        // 库可能 reject 一个数字（实机就是 0），只 String 出来查不了；留一条带类型的日志
+        console.error("[pv-office] render failed", ext, typeof e, e, (e as Error)?.stack);
         if (!gone) {
           setBusy(false);
           setErr(e instanceof Error ? e.message : String(e));

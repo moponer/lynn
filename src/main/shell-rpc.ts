@@ -196,7 +196,7 @@ function resolveTaskRef(
   const tidErr = taskIdError(p.taskId);
   if (tidErr) return { target: "", taskId: "", ref: "", error: tidErr };
   const base = path.resolve(ctx.kernel.dataRoot, "tasks", p.taskId);
-  const target = path.resolve(base, String(p.ref ?? ""));
+  let target = path.resolve(base, String(p.ref ?? ""));
   if (!insideBase(base, target)) {
     // 目录外的交付物（只读根原件 / 超 10MB 未复制进 artifacts）只登记绝对路径：
     // 认 task.json 里登记过的那几个，别的一律照旧拒绝。
@@ -204,6 +204,20 @@ function resolveTaskRef(
     if (!abs || !ctx.kernel.isTaskDeliverable(p.taskId, String(p.ref ?? ""))) {
       return { target, taskId: p.taskId, ref: String(p.ref ?? ""), guardError: "越界" };
     }
+  }
+  /**
+   * 按交付物登记表回查真实路径（2026-11-28 用户：「预览不完整，ppt/excel 无法渲染」）。
+   *
+   * 实机：界面把 `ref`（卷宗里的相对名，如 artifacts/台账.xlsx）发过来，而成员交上来的
+   * 交付物往往**只登记了绝对路径**（`path`），ref 只是个名字。于是路径拼出来不存在，
+   * 预览一律报「文件不存在（可能已被移动）」——PPT/Excel 看起来就是"渲染不了"。
+   *
+   * 这里补一步：按 ref 在 task.json 的 deliverables 里找回登记的 path，用它当目标。
+   * 仍然只在"该单自己登记的交付物"里找，越界照旧拒绝。
+   */
+  if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+    const real = ctx.kernel.taskDeliverablePath(p.taskId, String(p.ref ?? ""));
+    if (real && fs.existsSync(real) && fs.statSync(real).isFile()) target = real;
   }
   return { target, taskId: p.taskId, ref: String(p.ref ?? "") };
 }
@@ -303,9 +317,9 @@ rpc("preview.read", async (params, ctx) => {
   // 字节走 IPC 结构化克隆传 Uint8Array（2026-11-15 修正）：不走 base64（膨胀 33%），
   // 也不走自定义协议（file:// 页面 fetch 自定义 scheme 被 Chromium CORS 拦死，实测）。
   if (ext === "docx" || ext === "docm" || ext === "xlsx" || ext === "xlsm" || ext === "pptx") {
-    const OFFICE_LIMIT = 8 * 1024 * 1024;
+    const OFFICE_LIMIT = 16 * 1024 * 1024;
     if (bytes > OFFICE_LIMIT) {
-      return { ok: true, kind: "binary", ext, bytes, error: "文件超过 8MB，内置预览带不动，请用系统程序打开。" };
+      return { ok: true, kind: "binary", ext, bytes, error: "文件超过 16MB，内置预览带不动，请用系统程序打开。" };
     }
     const buf = await fs.promises.readFile(target);
     return { ok: true, kind: "office", ext, bytes, dataBytes: new Uint8Array(buf) };

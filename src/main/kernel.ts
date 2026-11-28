@@ -4331,6 +4331,25 @@ export class Kernel {
   }
 
   /**
+   * 按 ref 找回**真实存在的**交付物路径（2026-11-28 预览修复）。
+   *
+   * 界面手里的往往是 ref（卷宗相对名），而成品通常只登记了绝对路径：
+   * 直接拼路径会「文件不存在」，预览就报渲染不了。这里按 ref / basename 回查登记表。
+   * 只在"这张单自己登记过的交付物"里找——不是放宽越界，是把名字对回真身。
+   */
+  taskDeliverablePath(taskId: string, ref: string): string | null {
+    const t = this.taskStore.get(taskId);
+    if (!t?.deliverables?.length) return null;
+    const want = String(ref ?? "");
+    const wantBase = path.basename(want);
+    const exact = t.deliverables.find((d) => d.ref === want || d.path === want);
+    if (exact?.path && fs.existsSync(exact.path)) return exact.path;
+    const byBase = t.deliverables.find((d) => path.basename(d.path ?? "") === wantBase);
+    if (byBase?.path && fs.existsSync(byBase.path)) return byBase.path;
+    return null;
+  }
+
+  /**
    * 待你拍板的东西必须跨重启活着。
    * pendingPlans / decisions 原本只在内存里：进程一重启，"等用户确认契约"的单就没人认领，
    * 心跳会把一张本来在正常等你的单当成"停滞"去催风铃重做/关单——用户的决定被系统自己吃掉了。
