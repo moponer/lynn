@@ -4,6 +4,8 @@ import * as path from "node:path";
 import { streamChat, streamChatWithRetry, isQuotaError, type ChatMessage, type ToolSchema } from "./llm";
 import { compactKeepRecent, compactThreshold, compactToolHistory, countUnfoldedTools } from "./history-compact";
 import type { MemberProfile } from "./team-store";
+import { readDocxText } from "./docx-read";
+import { readPptxText } from "./pptx-read";
 import { Toolkit, TOOLKIT_SCHEMAS, resolveReadable, resolveWithin, type ToolkitOptions, type ToolResult } from "./toolkit";
 import { renderLessons, type Lesson } from "./member-pool";
 import { memberSurface, searchTools, TOOL_SEARCH_SCHEMA } from "./tool-search";
@@ -470,6 +472,16 @@ const PLACEHOLDER = /\b(TODO|FIXME|TBD)\b|待补充|待完善|占位符|占位�
  */
 const DELIVERABLE_PLACEHOLDER =
   /(^|\n)\s*(待补|待补充|待完善)|第一版落盘|中间稿|尚未读全|本文件为第一版|占位稿/i;
+
+/**
+ * **数据缺口**标记（2026-11-28 真机）——和"残稿"要分开处理：
+ *   残稿（上面那条）= 文件本身没写完 → 永远拒；
+ *   数据缺口（这条）= 文件写完了、但某个事实确实不知道（需求没给负责人）→
+ *     只要**如实声明**（notDone 有条目，或标【完成有保留】/【受阻】）就放行，
+ *     瞒着报【完成】才拦。
+ * 实机：成员把表格「负责」三列全填「待定」，notDone 空、报告只字未提，直接报【完成】。
+ */
+const MISSING_FACT = /待定|待确认|待填写|[（(]\s*TBD\s*[)）]|\bTBD\b/i;
 
 /** 证据里哪些不是"路径"：命令行输出/URL/多行描述。它们不能交给 existsSync 判死。 */
 function isNonPathEvidence(e: string): boolean {
@@ -1446,16 +1458,43 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
               "不要拿旧文件当交付；先 write_file 落盘，再交回报。"
             );
           }
-          if (st.size <= 2_000_000) {
-            const buf = fs.readFileSync(d.full);
-            if (!buf.includes(0)) {
-              const body = buf.toString("utf-8");
-              if (DELIVERABLE_PLACEHOLDER.test(body)) {
-                return (
-                  `拒收回报：交付物 ${d.raw} 里还有占位/半成品标记（待补 / 第一版 / 中间稿等）。` +
-                  "补完再交；确实做不完就标【受阻】并说明缺哪一段。"
-                );
+          if (st.size <= 8_000_000) {
+            /**
+             * 占位扫描要能看进 docx / pptx（2026-11-28 真机）：
+             * 原来只扫**纯文本**交付物，二进制文件被 `buf.includes(0)` 直接跳过——
+             * 结果一份 docx 里三行「负责：待定」照样被当【完成】收下，
+             * 全靠风铃读正文才看出来。现在按扩展名抽正文再扫。
+             */
+            const ext = path.extname(d.full).slice(1).toLowerCase();
+            let body = "";
+            try {
+              if (ext === "docx" || ext === "docm") body = readDocxText(fs.readFileSync(d.full));
+              else if (ext === "pptx") body = readPptxText(fs.readFileSync(d.full)).text;
+              else {
+                const buf = fs.readFileSync(d.full);
+                if (!buf.includes(0)) body = buf.toString("utf-8");
               }
+            } catch {
+              /* 解不出来就不判，别把正常交付挡在门外 */
+            }
+            /**
+             * 只要**如实声明**了就放行（2026-11-28）：占位本身不是罪，
+             * 瞒着报【完成】才是。声明方式：notDone 里有条目，或状态标成【完成有保留】/【受阻】。
+             */
+            const declaredGap =
+              (Array.isArray(args.notDone) && (args.notDone as unknown[]).length > 0) ||
+              /完成有保留|受阻/.test(text);
+            // 残稿永远拒（文件本身没写完）；数据缺口只要声明了就放行
+            const draftHit = body ? DELIVERABLE_PLACEHOLDER.exec(body)?.[0]?.trim() : null;
+            const factHit = body ? MISSING_FACT.exec(body)?.[0]?.trim() : null;
+            if (draftHit || (factHit && !declaredGap)) {
+              const hit = draftHit ?? factHit ?? "占位";
+              return (
+                `拒收回报：交付物 ${d.raw} 里还有没落实的内容（出现了「${hit}」）。\n` +
+                "二选一：① 补实——确知不了的事实按最合理假设填，并在证据里写明依据；" +
+                "② 实在定不下来，就在 notDone 里写明缺什么、并把 text 标成【完成有保留】。\n" +
+                "别用「待定/TBD」当占位直接报【完成】——那是瞒报。"
+              );
             }
           }
         }
