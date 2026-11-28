@@ -4295,7 +4295,14 @@ html[data-mode="light"] { color-scheme: light; }
 .chat-bubble.me .md code { background: rgba(255, 255, 255, .22); color: var(--bubble-me-ink); }
 /* 无底正文里的行内代码：只留一枚极淡的标记底（它是"这是个标识符"的唯一提示）。
    代码块仍然有面 —— 那是真正需要与正文分开的另一种材质。 */
-.chat-bubble:not(.me) .md code { background: var(--hover-bg); }
+/* 行内代码：容器色打底 + 正文字色，一眼认出是代码但不抢戏（只作用于对方那侧） */
+.chat-bubble:not(.me) .md code {
+  background: var(--desk-3);
+  color: var(--ink);
+  padding: 1px var(--sp-2);
+  border-radius: var(--r-xs);
+  font-size: .94em;
+}
 .chat-bubble.talk { padding: var(--sp-4) var(--sp-5); }
 
 /* @某人：主色标出来，和正文分层（2026-11-27 用户要求"比如蓝色"） */
@@ -4935,19 +4942,13 @@ button.roster-note:focus-visible {
 .feed .feed-item.msg.talk .msg-body > .fv-who {
   margin: 0 0 var(--sp-4) var(--sp-1);
 }
-.chat-bubble .md > p:first-of-type { font-weight: 600; color: var(--ink); }
+/* 只给「对方」那侧加强首段：你自己那侧是蓝底白字，别再改颜色 */
+.chat-bubble:not(.me) .md > p:first-of-type { font-weight: 600; color: var(--ink); }
 .chat-bubble .md p { margin: 0 0 var(--sp-4); }
 .chat-bubble .md p:last-child { margin-bottom: 0; }
 .chat-bubble .md ul,
 .chat-bubble .md ol { margin: var(--sp-4) 0; padding-left: var(--sp-6); }
 /* 行内代码不再是"灰底灰字"：容器色打底、字保持正文色 */
-.chat-bubble .md code {
-  background: var(--desk-3);
-  color: var(--ink);
-  padding: 1px var(--sp-2);
-  border-radius: var(--r-xs);
-  font-size: .94em;
-}
 
 
 
