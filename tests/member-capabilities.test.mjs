@@ -29,15 +29,13 @@ test("代码活：写 + 执行 + 自验（verify 必须在）", () => {
   }
 });
 
-test("只读岗位（没有写工具）：只补读，不给写/执行/办公写入", () => {
+test("只读岗位被派了要落盘的单 → 按任务补写（2026-11-28 用户口径）", () => {
   const tools = deriveMemberTools({
-    brief: "审计这份代码并产出 报告.docx",
+    brief: "核查现状并产出 修复记录.md",
     assigned: ["read_file", "list_dir"],
   });
-  assert.ok(tools.includes("read_file"));
-  for (const banned of ["write_file", "edit_file", "run_command", "office_write_docx", "office_write_table"]) {
-    assert.ok(!tools.includes(banned), `只读岗不该拿到 ${banned}：${tools.join(",")}`);
-  }
+  assert.ok(tools.includes("write_file"), "要落盘就该补写工具：" + tools.join(","));
+  assert.ok(tools.includes("read_file"), "读工具当然还在");
 });
 
 test("探索单（explore）：不补写工具", () => {
@@ -60,12 +58,12 @@ test("普通问答型简报：不会平白涨价（只读 + 不硬塞办公）",
 });
 
 test("capabilityLabel：一句话说清能不能落盘（派单时最容易错的那条）", () => {
-  assert.match(capabilityLabel(["read_file", "write_file", "run_command"]), /^能落盘/);
-  assert.match(capabilityLabel(["read_file", "list_dir", "run_command"]), /不能落盘/);
+  assert.match(capabilityLabel(["read_file", "write_file", "run_command"]), /^默认能落盘/);
+  assert.match(capabilityLabel(["read_file", "list_dir", "run_command"]), /只读岗/);
   assert.match(capabilityLabel(["read_file", "list_dir", "run_command"]), /能跑命令/);
-  assert.match(capabilityLabel(["read_file", "office_write_docx"]), /能落盘/);
+  assert.match(capabilityLabel(["read_file", "office_write_docx"]), /默认能落盘/);
   assert.match(capabilityLabel(["read_file", "office_write_docx"]), /能出办公件/);
-  assert.equal(capabilityLabel([]), "**不能落盘**（只读）");
+  assert.match(capabilityLabel([]), /只读岗/);
 });
 
 test("班底清单每轮带上能力标签（她不用去查 check_roster 也知道谁能落盘）", async () => {
@@ -101,8 +99,8 @@ test("班底清单每轮带上能力标签（她不用去查 check_roster 也知
     teams.bindThread("t1", kernel.handle("session.snapshot").thread.id);
     const facts = kernel.turnFacts();
     assert.match(facts, /本群成员/, "要列班底：" + facts.slice(0, 200));
-    assert.match(facts, /王工（工程师）｜能落盘/, "能写的成员要标能落盘：" + facts);
-    assert.match(facts, /老陈（只读调查）｜\*\*不能落盘\*\*/, "只读成员要明确标不能落盘：" + facts);
+    assert.match(facts, /王工（工程师）｜默认能落盘/, "能写的成员要标默认能落盘：" + facts);
+    assert.match(facts, /老陈（只读调查）｜只读岗/, "只读成员标岗位定位（不再是禁令）：" + facts);
   } finally {
     await kernel.dispose();
   }

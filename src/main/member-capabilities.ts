@@ -81,12 +81,15 @@ export function requiredCapabilities(input: {
 
 /**
  * 能力 → 工具清单。
- * `canWrite=false`（**真·只读岗位**：既没有写工具也没有 run_command）时，写/执行/办公写入一律不给，办公只给读。
+ *
+ * 2026-11-28 用户否掉了"只读岗位不给写"的硬限制：「不该限制只读不给写这种苛刻要求」。
+ * 判断依据回到**任务本身**：简报要落盘就给写工具，要跑测试就给 run_command。
+ * 岗位白名单不再是天花板——它只是默认起点；临时授权由这里按需补齐，并记
+ * `assign_tools_autogrant` 留痕（谁、哪张单、补了什么，都能回查）。
  */
-export function toolsForCapabilities(caps: readonly Capability[], opts: { canWrite: boolean }): string[] {
+export function toolsForCapabilities(caps: readonly Capability[]): string[] {
   const out: string[] = [];
   for (const cap of caps) {
-    if (!opts.canWrite && (cap === "write" || cap === "exec" || cap === "officeWrite")) continue;
     for (const t of TOOLS_BY_CAPABILITY[cap]) if (!out.includes(t)) out.push(t);
   }
   return out;
@@ -104,20 +107,14 @@ export function deriveMemberTools(input: {
   assigned: readonly string[];
 }): string[] {
   /**
-   * 谁会写文件：只看**岗位白名单里有没有写工具**（2026-11-28 复核后回到这条）。
+   * 一次算出"这张单该给哪些工具"。
    *
-   * 曾试过"有 run_command 也算能写"，理由是"跑命令本来就能 echo 落盘"。
-   * 但那样会让只读调查员**悄悄获得写权限**——它能改自己正在核查的对象，
-   * "不自查自改"的边界就没了。所以守死这条：没写工具就是没写工具。
-   * 「契约要落盘、成员却写不了」这种矛盾，改在**派单前**就拦下并给出改派建议
-   * （见 kernel.assign_task 的前置检查），不放宽这里。
+   * `assigned` 只是**起点**，不再是天花板（2026-11-28 用户口径：「不该限制只读不给写这种苛刻要求」）。
+   * 只读岗位被派了要落盘的单时，这里按任务补上 write_file / edit_file 并留痕
+   * （kernel 记 `assign_tools_autogrant`）——比让系统拦下来白费一轮、或让她揣摩岗位边界更实在。
    */
-  const canWrite =
-    input.assigned.includes("write_file") ||
-    input.assigned.includes("edit_file") ||
-    input.assigned.includes("office_write_table");
   const caps = requiredCapabilities(input);
-  return toolsForCapabilities(caps, { canWrite });
+  return toolsForCapabilities(caps);
 }
 
 /**
@@ -143,7 +140,10 @@ export function capabilityLabel(tools: readonly string[]): string {
   if (canWeb) marks.push("能上网");
   if (canGui) marks.push("能操作界面");
 
-  // 能不能落盘是派单时最容易犯错的一条，单独放在最前面
-  if (canWrite) return ["能落盘", ...marks].join("·");
-  return marks.length ? `**不能落盘**（只读）·${marks.join("·")}` : "**不能落盘**（只读）";
+  /**
+   * 措辞（2026-11-28 用户口径调整）：岗位定位只陈述**默认能力**，不再是禁令。
+   * 只读岗被派了要落盘的单时，系统会按任务补授权——所以这里不再写"不能落盘"。
+   */
+  if (canWrite) return ["默认能落盘", ...marks].join("·");
+  return marks.length ? `只读岗（任务需要时会临时授权写）·${marks.join("·")}` : "只读岗（任务需要时会临时授权写）";
 }

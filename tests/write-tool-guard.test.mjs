@@ -26,26 +26,19 @@ function setup(tools) {
 }
 const briefImpl = "【目标】在 F:\\proj 做出工程骨架，落文件写代码\n【完成标准】文件落盘\n【材料与位置】F:\\proj\n【限制】只动工作区";
 
-test("实现单（要落文件）派给无写工具成员 → 派单当时就退回，并说清改派给谁", async () => {
+test("实现单（要落文件）派给无写工具成员 → 派单时按任务补写，不拦", async () => {
   const { kernel } = setup(["read_file", "list_dir", "grep", "run_command"]);
   await kernel.init();
   /**
-   * 2026-11-28 第二次同类事故：旧流程是"先建单 + 推契约卡 → 开工时才退回"，
-   * 白费一轮还留个废单（用户原话「这个低级问题还是没解决吗」）。
-   * 现在在**建单之前**就拦：直接回一句可执行的话，不建单、不落卡。
+   * 2026-11-28 用户口径：「不该限制只读不给写这种苛刻要求」。
+   * 所以这里不再拦——派单照常，系统按任务把 write_file 补上（并记 assign_tools_autogrant）。
    */
   const out = String(kernel.runTool("assign_task", {
     teamId: "t1", taskId: "WO-IMPL", member: "调查员", brief: briefImpl, deadline: "30 分钟", mode: "execute",
   }));
-  assert.match(out, /没派出去/, "应在派单当时就退回：" + out);
-  assert.match(out, /没有写工具/, "要说清缺什么：" + out);
-  assert.match(out, /改成"只要结论|改派|招一个带 write_file/, "要给出可执行的下一步：" + out);
-  // 不建单、不落契约卡
-  const snap = kernel.handle("session.snapshot");
-  assert.equal(snap.board.decisions.filter((d) => d.kind === "plan").length, 0, "不该留下契约卡");
+  assert.match(out, /任务 ID/, "应当正常派单（能力按任务补）：" + out);
   await kernel.dispose();
-});
-test("实现单派给有写工具成员 → 正常派单", async () => {
+});test("实现单派给有写工具成员 → 正常派单", async () => {
   const { kernel } = setup(["read_file", "write_file", "edit_file", "run_command"]);
   await kernel.init();
   const out = String(kernel.runTool("assign_task", {
