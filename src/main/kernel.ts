@@ -102,6 +102,7 @@ import { readDocxText } from "./docx-read";
 import { readPptxText } from "./pptx-read";
 import { deriveRejectReason } from "./reject-reason";
 import { deriveMemberTools, capabilityLabel, composeMemberTools } from "./member-capabilities";
+import { extractAcceptance } from "./acceptance-extract";
 import { modelSeesImages } from "./vision-capability";
 // 写作规则（2026-11-15 重做）：可选外部插件 humanizer-stream，只往系统提示词里加一段约束，
 // 不改任何模型输出（0.1 的展示层改写已删除）
@@ -8777,7 +8778,31 @@ export class Kernel {
         }
         // 规模与证据策略（2026-11-11）：小任务 8 轮 / 120K、证据可选；关键任务
         // （审计/对账/安全/可复跑）才强制证据。显式参数优先，其余按简报自动判定。
-        const acceptanceList = (Array.isArray(args.acceptance) ? args.acceptance : []).map(String);
+        /**
+         * 验收点（2026-11-28 真机复盘）：三张单 acceptance 全是 0 条 ——
+         * 验收闸拿不到判据就跳过、打回没有焦点、风铃只能写散文式理由，
+         * 一张 small 单来回两轮烧掉 ~50 万 token。
+         *
+         * 现在：没填就从简报里**自动抽成判据**（【完成标准】逐条切；
+         * 连这一段都没有就用【目标】合成一条）。**不拒派**——卡住正常单的损失更大。
+         */
+        let acceptanceList = (Array.isArray(args.acceptance) ? args.acceptance : []).map(String).filter((x) => x.trim());
+        let acceptanceNote = "";
+        if (!acceptanceList.length) {
+          const derived = extractAcceptance(brief);
+          if (derived.length) {
+            /**
+             * 只把清单**交给风铃验收时对照**，不写进 record.acceptance
+             * （2026-11-28 回归）：写进去就会变成硬闸判据，而成员从没见过 A1/A2 编号，
+             * 对不上就被判未过、直接停 blocked——把正常单一律挡死。
+             * 真正的痛点是"打回没焦点、验收没清单"，给她清单就够了。
+             */
+            acceptanceNote =
+              `\n本单没填 acceptance。我从简报里读到这些判据，验收时按它们逐条对（不要直接判"过了"）：\n` +
+              derived.map((x, i) => `  ${i + 1}. ${x}`).join("\n");
+            this.log("acceptance_derived", { count: derived.length, threadId: this.currentThreadId ?? "" });
+          }
+        }
         // 禁区（法）与取舍口径（2026-11-12 借 leader）：都是可选参数——
         // 不给就不拦退回（简报硬闸维持四段，不打断既有节奏），给了就一路带到成员眼前
         const forbiddenList = (Array.isArray(args.forbidden) ? args.forbidden : [])
@@ -8812,6 +8837,19 @@ export class Kernel {
               "关键任务没有已验证证据时进不了审查（accept 前会被拦）。"
             : "";
         if (maxTurns === undefined) maxTurns = scaleBudget.maxTurns;
+        /**
+         * 轮次上限与规模绑定（2026-11-28 真机）：一张 scale=small 的单实际跑了 15 轮
+         * （scaleLimits(small)=8），因为风铃显式给了 maxTurns，scale 只剩个标签。
+         * 现在按规模封顶：超了夹回去并告诉她"要更多轮就把 scale 提上去"。
+         */
+        {
+          const scaleCap = scaleLimits(scale).maxTurns;
+          if (maxTurns > scaleCap) {
+            this.log("scale_cap_applied", { taskId, scale, asked: maxTurns, capped: scaleCap });
+            turnHint += `\n提醒：${scale === "small" ? "小" : scale === "large" ? "大" : "中"}单的轮次上限是 ${scaleCap} 轮（你给了 ${maxTurns}），已按上限执行；要更多轮请把 scale 提到 medium/large。`;
+            maxTurns = scaleCap;
+          }
+        }
         // 标题：优先用模型显式给的 title/taskTitle；否则取简报里最像"任务名"的一行。
         // 2026-11-11：必须清洗——简报首行常是「上一单失败：被当成项目的 C:\Users\Ad…」，
         // 硬砍 40 字会把半条 Windows 路径摆成主区大标题。
@@ -9196,7 +9234,7 @@ export class Kernel {
         this.log("metric_dispatch", { taskId, rework: Boolean(reworkRec), scale, member });
         if (this.settings.getPrefs().autoStart) {
           // 自动开始跳过契约卡；授权状态并进「派单」工具卡统一出，别再刷第二张系统卡。
-          return `已按任务契约开工（设置里开启了自动开始）。${this.startAssignment(ctx)}\n任务 ID：${taskId}（系统生成；后续查进度/催办都用它，不要自己编）。${turnHint}${reworkNote}${scaleNote}${evidenceHint}${lessonsNote ? `\n\n${lessonsNote}` : ""}`;
+          return `已按任务契约开工（设置里开启了自动开始）。${this.startAssignment(ctx)}\n任务 ID：${taskId}（系统生成；后续查进度/催办都用它，不要自己编）。${turnHint}${acceptanceNote}${reworkNote}${scaleNote}${evidenceHint}${lessonsNote ? `\n\n${lessonsNote}` : ""}`;
         }
         const decisionId = `plan-${taskId}-${Date.now().toString(36)}`;
         this.pendingPlans.set(decisionId, { ...ctx, decisionId });
@@ -9245,7 +9283,7 @@ export class Kernel {
           meta: `${member} · 截止 ${deadline}`,
           body: `${brief}\n\n验收：${plan.acceptance.join("；")}\n${wsLabel}：${wsFinal}${permNote}${scaleNote}`,
         });
-        return `任务契约已呈给用户，等你确认后才开工。不要重复派单，也不要自己模拟成员执行。任务 ID：${taskId}（系统生成；后续查进度/催办都用它，不要自己编）。${turnHint}${reworkNote}${scaleNote}${evidenceHint}${lessonsNote ? `\n\n${lessonsNote}` : ""}`;
+        return `任务契约已呈给用户，等你确认后才开工。不要重复派单，也不要自己模拟成员执行。任务 ID：${taskId}（系统生成；后续查进度/催办都用它，不要自己编）。${turnHint}${acceptanceNote}${reworkNote}${scaleNote}${evidenceHint}${lessonsNote ? `\n\n${lessonsNote}` : ""}`;
       }
       case "check_progress": {
         const taskId = String(args.taskId);

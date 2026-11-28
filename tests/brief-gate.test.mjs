@@ -133,13 +133,19 @@ test("readRoots：不存在的目录拒绝；有效目录开工才落权（自�
   assert.deepEqual(tasks.get(id2).readRoots, [path.resolve(grant)], "开工即落权");
 });
 
-test("maxTurns：非法值拒绝；合法值进派单上下文并钳到 40", () => {
+test("maxTurns：非法值拒绝；合法值受「绝对上限 40」与「规模上限」双重夹逼", () => {
   const { kernel } = setup();
   const bad = kernel.runTool("assign_task", { teamId: "t1", taskId: "task-1", member: "林工", brief: GOOD, deadline: "周五", maxTurns: 0 });
   assert.match(bad, /maxTurns 必须是 ≥1 的数字/);
-  const id2 = parseTaskId(kernel.runTool("assign_task", { teamId: "t1", taskId: "task-2", member: "林工", brief: GOOD, deadline: "周五", maxTurns: 100 }));
+  /**
+   * 2026-11-28：原先只夹到绝对上限 40，于是 scale=small 的单能跑 15 轮
+   * （scaleLimits(small)=8），规模只剩个标签。现在再叠一道规模上限。
+   */
+  const reply = kernel.runTool("assign_task", { teamId: "t1", taskId: "task-2", member: "林工", brief: GOOD, deadline: "周五", maxTurns: 100 });
+  const id2 = parseTaskId(reply);
   const pending = [...kernel.pendingPlans.values()].find((p) => p.taskId === id2);
-  assert.equal(pending.maxTurns, 40);
+  assert.ok(pending.maxTurns <= 24, "不得超过大单上限 24，实际 " + pending.maxTurns);
+  assert.match(String(reply), /轮次上限是/, "被夹回时要告诉她：" + String(reply).slice(-160));
 });
 
 test("合格简报正常走到任务契约卡", () => {

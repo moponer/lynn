@@ -1134,6 +1134,8 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
   let nudgedWrite = false;
   let nudgedHalfTime = false;
   let nudgedLateTime = false;
+  /** 最后两轮的强制落盘提醒（2026-11-28）：只发一次 */
+  let nudgedFinalTurns = false;
   /** 连续模型失败次数（单轮超时/瞬时限流）：在同一个 run 里续跑，不把整单作废 */
   let modelFailures = 0;
   /**
@@ -1864,6 +1866,37 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
         });
         input.onEvent?.({ kind: "note", text: "提醒：3 轮还没落盘，要求先写一版" });
       }
+      /**
+       * 最后两轮强制落盘（2026-11-28 真机复盘）。
+       *
+       * 实机：一张 large 单两次跑满 15 轮，**0 交付物 0 证据**，共烧 65 万 token——
+       * 全程都在核实，没人告诉它"没时间了，先落一版"。
+       * 早写提醒只在"第 3 轮还没写"时触发；如果它第 2 轮写过一次、
+       * 后面全在改，就再也没人催过它收尾。
+       *
+       * 所以补一条：**剩最后 2 轮**时，无论之前写没写，都明确要求
+       * 「立刻把当前成果写进目标文件，再考虑回报」——轮次用完时至少留下一版。
+       */
+      if (
+        finalReport === null &&
+        !nudgedFinalTurns &&
+        maxTurns - turns <= 2 &&
+        input.tools.includes("write_file")
+      ) {
+        nudgedFinalTurns = true;
+        const hasFiles = writtenFiles.length > 0;
+        messages.push({
+          role: "user",
+          content:
+            `只剩最后 ${Math.max(1, maxTurns - turns)} 轮：**现在立刻把成果落盘**（write_file / office_write_*），` +
+            (hasFiles
+              ? "把这一轮新确认的内容补进已有文件，然后 submit_report 交回。\n"
+              : "哪怕只是骨架 + 已确认的条目也要先写出来，然后 submit_report 交回。\n") +
+            "轮次一到我就收卷：没落盘的内容等于没做，交一版有缺口的成品远好过零交付。",
+        });
+        input.onEvent?.({ kind: "note", text: "只剩最后两轮：要求先落盘再回报" });
+      }
+
       /**
        * 时间预算提醒（2026-11-16）：轮次之外的另一条硬约束。日志里"45 分钟用尽、三个分片一个都没落盘"
        * 就是全程在核实、没人提醒它时间到了。50% 催"先写一版"，75% 催"停掉新核实、收尾提交"。
