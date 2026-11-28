@@ -4,8 +4,7 @@ import * as path from "node:path";
 import { streamChat, streamChatWithRetry, isQuotaError, type ChatMessage, type ToolSchema } from "./llm";
 import { compactKeepRecent, compactThreshold, compactToolHistory, countUnfoldedTools } from "./history-compact";
 import type { MemberProfile } from "./team-store";
-import { readDocxText } from "./docx-read";
-import { readPptxText } from "./pptx-read";
+import { extractText } from "./doc-text";
 import { Toolkit, TOOLKIT_SCHEMAS, resolveReadable, resolveWithin, type ToolkitOptions, type ToolResult } from "./toolkit";
 import { renderLessons, type Lesson } from "./member-pool";
 import { memberSurface, searchTools, TOOL_SEARCH_SCHEMA } from "./tool-search";
@@ -1426,6 +1425,11 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
        * 这三条正好覆盖 task-mwt92qeu-d：残稿是写的、完整版 EBUSY 没写成、回报却声称完成。
        */
       const stuckReport = /^【受阻】|^【缺上下文】/.test(text.trimStart());
+      /**
+       * 内容**没被检查过**的交付物（2026-11-28）：图片、扫描件 PDF 这类抽不出文本的格式。
+       * 不是"检查通过"，也不是"拒收"——如实记一条事实，让风铃/用户知道哪些没被机器看过。
+       */
+      const uncheckedDeliverables: string[] = [];
       if (!stuckReport && resolvedDeliverables.length) {
         const written = new Map(toolkit.getWritten().map((w) => [path.resolve(w.path).toLowerCase(), w]));
         for (const d of resolvedDeliverables) {
@@ -1458,25 +1462,16 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
               "不要拿旧文件当交付；先 write_file 落盘，再交回报。"
             );
           }
-          if (st.size <= 8_000_000) {
+          if (st.size <= 20_000_000) {
             /**
-             * 占位扫描要能看进 docx / pptx（2026-11-28 真机）：
-             * 原来只扫**纯文本**交付物，二进制文件被 `buf.includes(0)` 直接跳过——
-             * 结果一份 docx 里三行「负责：待定」照样被当【完成】收下，
-             * 全靠风铃读正文才看出来。现在按扩展名抽正文再扫。
+             * 占位扫描走统一的文本抽取器（2026-11-28）：docx / pptx / xlsx / pdf / 纯文本
+             * 都由 ./doc-text 负责，新增格式只改那一处——不再"漏一个补一个"。
+             * 读不出来的格式（图片、扫描件 PDF）如实标 unsupported，界面/回报里能说清，
+             * 而不是假装检查过。
              */
-            const ext = path.extname(d.full).slice(1).toLowerCase();
-            let body = "";
-            try {
-              if (ext === "docx" || ext === "docm") body = readDocxText(fs.readFileSync(d.full));
-              else if (ext === "pptx") body = readPptxText(fs.readFileSync(d.full)).text;
-              else {
-                const buf = fs.readFileSync(d.full);
-                if (!buf.includes(0)) body = buf.toString("utf-8");
-              }
-            } catch {
-              /* 解不出来就不判，别把正常交付挡在门外 */
-            }
+            const got = await extractText(d.full);
+            const body = got.text;
+            if (got.text === "" && !got.supported && got.note) uncheckedDeliverables.push(`${d.raw}（${got.note}）`);
             /**
              * 只要**如实声明**了就放行（2026-11-28）：占位本身不是罪，
              * 瞒着报【完成】才是。声明方式：notDone 里有条目，或状态标成【完成有保留】/【受阻】。
@@ -1497,6 +1492,14 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
               );
             }
           }
+        }
+        if (uncheckedDeliverables.length) {
+          pushFact({
+            kind: "read",
+            path: uncheckedDeliverables.map((x) => x.split("（")[0]).join("、"),
+            detail: "交付物内容未检查（格式读不出文本）",
+            at: Date.now(),
+          });
         }
       }
       /**
