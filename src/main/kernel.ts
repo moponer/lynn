@@ -1609,6 +1609,12 @@ export class Kernel {
   >();
   /** 心跳巡检（M3-01）：定时器、节流与同批事实去重 */
   /** 本次派单自动补了哪些工具（给回话用，用完即删；2026-11-28 透明度） */
+  /**
+   * 当前这轮是不是「成员交回后的验收轮」，以及是哪张单（2026-11-29）。
+   * 用来决定要不要走精简上下文：验收只需要「契约 + 回报 + 产物」，不需要整段历史。
+   */
+  private reviewTurnTaskId: string | null = null;
+
   private grantNotes = new Map<string, string>();
 
   private heartbeatTimer: NodeJS.Timeout | null = null;
@@ -5314,6 +5320,7 @@ export class Kernel {
       : `【成员回报】${item.member} 交了 ${item.taskId}：${item.text}\n` +
         "现在验收：先 read_artifact 读产物正文（没读过正文不许点头），再逐条对完成标准 → " +
         "合格就 accept_or_reject 验收，不合格就打回并写清改什么、期望什么；缺材料就如实说缺什么。\n";
+    if (this.settings.getPrefs().reviewCompact) this.reviewTurnTaskId = item.taskId;
     this.submitTurn(
       head +
         (stageNow ? `当前阶段：${stageNow}\n` : "") +
@@ -11601,6 +11608,29 @@ export class Kernel {
       }
     } catch {
       /* 探测出问题就照常发（由端点自己拒绝），不因为探测失败挡用户的图 */
+    }
+    /**
+     * 验收轮精简上下文（2026-11-29，开关 reviewCompact，默认关）。
+     *
+     * 只保留「系统提示 + 本轮那条验收指令」，把之前的历史全部摘下——
+     * 验收要的是契约、回报、产物，不是过去几十轮的对话。
+     * 度量：记 review_compact（前后字符数），跑一批后据此判断是否默认开。
+     */
+    if (this.reviewTurnTaskId) {
+      try {
+        const sys = messages[0];
+        const lastUser = [...messages].reverse().find((m) => m.role === "user");
+        if (sys && lastUser) {
+          const before = JSON.stringify(messages).length;
+          messages.splice(0, messages.length, sys, lastUser);
+          const after = JSON.stringify(messages).length;
+          this.log("review_compact", { taskId: this.reviewTurnTaskId, before, after, saved: before - after });
+        }
+      } catch {
+        /* 裁剪出问题就用原消息，不影响验收 */
+      } finally {
+        this.reviewTurnTaskId = null;
+      }
     }
     const ctxWindow = this.resolveContextWindow(cfg.provider) ?? 128_000;
     if (estimateTokens(JSON.stringify(messages)) > ctxWindow * 0.8) {
