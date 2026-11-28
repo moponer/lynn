@@ -22,6 +22,11 @@ export interface AttachmentResult {
   errors: string[];
   /** 图片落盘的绝对路径 */
   savedImages: string[];
+  /**
+   * 图片本体（data URL），用于**真的发给模型**（2026-11-28）。
+   * 之前只落盘 + 在正文里写一行路径，模型根本看不见图。
+   */
+  imageParts: { label: string; dataUrl: string }[];
 }
 
 /** 单文件注入上限：超出截断并注明（不静默吞） */
@@ -38,6 +43,7 @@ export function buildTurnAttachments(
   const pieces: AttachmentPiece[] = [];
   const errors: string[] = [];
   const savedImages: string[] = [];
+  const imageParts: { label: string; dataUrl: string }[] = [];
   const blocks: string[] = [];
 
   const rootResolved = path.resolve(projectRoot);
@@ -87,13 +93,15 @@ export function buildTurnAttachments(
       const file = path.join(dir, `${i + 1}-${safe}${ext}`);
       fs.writeFileSync(file, buf);
       savedImages.push(file);
-      blocks.push(`▸ 图片 ${safe}：已保存到 ${file}（如具备读图能力，可用 read_file 查看）`);
+      // 正文里只留一句说明；图本身走 imageParts 作为多模态内容发给模型
+      blocks.push(`▸ 图片 ${safe}：已随本轮附上（也可在 ${file} 找到原图）`);
+      imageParts.push({ label: safe, dataUrl: `data:${m[1]};base64,${m[2]}` });
       pieces.push({ kind: "image", label: safe });
     });
   }
 
   const fullText = blocks.length ? `${text}\n\n【本轮随附】\n${blocks.join("\n\n")}` : text;
-  return { fullText, pieces, errors, savedImages };
+  return { fullText, pieces, errors, savedImages, imageParts };
 }
 
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "out", "build", ".lynn", ".next", "coverage"]);

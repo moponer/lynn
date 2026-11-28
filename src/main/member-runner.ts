@@ -1734,7 +1734,9 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
      * 现在：budgetClosing 表示"本轮已进入收尾（已下达交回报指令）"，本轮照常跑（模型据此交回报），
      * 跑完若仍没交回报才判停。这样"预算到额给一轮收口机会"才真正成立。
      */
-    while (finalReport === null && turns < maxTurns && !budgetStop && !runSignal.aborted) {
+    /** 最近截图的 data URL（视觉通道）；只留最近两张，避免上下文膨胀 */
+  const screenshotNow: string[] = [];
+  while (finalReport === null && turns < maxTurns && !budgetStop && !runSignal.aborted) {
       /**
        * 硬截止（P1，2026-11-26）：每轮开头查一次——warn(T-20%) 提醒收尾、
        * urge(T-5%) 禁新工具、到点进 grace（只等最终回报）、grace 结束停。
@@ -2131,6 +2133,38 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
           };
         }
         messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: outcome });
+        /**
+         * 截图进模型视野（2026-11-28 视觉通道）。
+         *
+         * 之前 gui_screenshot 只回一个路径，成员其实**看不见界面**——只能靠 UIA 控件树和 OCR 文本猜。
+         * 实测端点接受 image_url，所以拍完立刻把图作为一条 user 消息塞回去，
+         * 下一轮它就能"看着屏幕"判断（视觉 + UIA + OCR 三路互补）。
+         * 只对最近一次截图生效、最多 2 张，避免上下文被图片撑爆。
+         */
+        if (tc.name === "gui_screenshot") {
+          try {
+            const parsed = JSON.parse(outcome) as { path?: string; ok?: boolean };
+            const shot = String(parsed?.path ?? "").trim();
+            if (parsed?.ok !== false && shot && fs.existsSync(shot)) {
+              const buf = fs.readFileSync(shot);
+              const ext = path.extname(shot).slice(1).toLowerCase();
+              const mime = ext === "jpg" || ext === "jpeg" ? "image/jpeg" : ext === "webp" ? "image/webp" : "image/png";
+              if (buf.length <= 6 * 1024 * 1024) {
+                screenshotNow.push(`data:${mime};base64,${buf.toString("base64")}`);
+                if (screenshotNow.length > 2) screenshotNow.shift();
+                messages.push({
+                  role: "user",
+                  content: [
+                    { type: "text", text: "（这是刚才那张截图，你可以直接看图判断界面）" },
+                    ...screenshotNow.map((url) => ({ type: "image_url" as const, image_url: { url } })),
+                  ],
+                });
+              }
+            }
+          } catch {
+            /* 截图读不出来就当没拍，不影响主流程 */
+          }
+        }
       }
       // 一轮的工具全部跑完 → 落 journal；崩溃兜底要的就是"最后一轮干了什么"
       journalTurn(result.content ?? "", turnUsage);

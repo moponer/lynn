@@ -5,9 +5,20 @@
  */
 import { redactSecrets } from "./endpoint";
 
+/**
+ * 消息内容片段（2026-11-28 视觉通道）。
+ *
+ * 之前 content 只能是字符串，于是"用户贴了一张截图"在提示词里只剩一行路径——
+ * 模型根本没看见图。实测当前端点接受 image_url（HTTP 200，能答出图里的颜色），
+ * 所以这里把内容放宽成"文本段 + 图片段"的数组，按 OpenAI 兼容格式原样发出去。
+ */
+export type ChatContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
-  content: string | null;
+  content: string | null | ChatContentPart[];
   tool_calls?: {
     id: string;
     type: "function";

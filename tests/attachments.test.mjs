@@ -63,8 +63,14 @@ test("buildTurnAttachments：图片按 data URL 落盘并给绝对路径", () =>
   const saved = r.savedImages[0];
   assert.ok(fs.existsSync(saved), "图片真的落盘了");
   assert.equal(fs.readFileSync(saved).length, 32);
-  assert.ok(r.fullText.includes(saved), "消息里给出落盘路径");
-  assert.ok(r.fullText.includes("read_file"), "提示模型可读图");
+  assert.ok(r.fullText.includes(saved), "消息里给出落盘路径（可追溯）");
+  /**
+   * 2026-11-28 视觉通道：图要**真的发给模型**，不能只写一句"可用 read_file 查看"——
+   * 模型没有读图工具，那句话等于让它猜。现在正文说明 + imageParts 双轨。
+   */
+  assert.equal(r.imageParts.length, 1, "图片本体要带上");
+  assert.match(r.imageParts[0].dataUrl, /^data:image\//);
+  assert.ok(!r.fullText.includes("read_file"), "别再让模型去 read_file 看图");
 });
 
 test("searchProjectFiles：列相对路径、过滤关键词、排除 node_modules", () => {

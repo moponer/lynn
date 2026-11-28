@@ -11791,6 +11791,12 @@ export class Kernel {
     const source = opts?.source?.trim() || undefined;
     // 本轮随附（M1-16）：文件注入 + 图片落盘；带不上的如实出卡，不静默丢
     let fullText = text;
+    /**
+     * 本轮随附的图片本体（2026-11-28 视觉通道）：真正作为多模态内容发给模型，
+     * 而不是只在正文里写一行"已保存到某路径"。模型能看图以后，
+     * 「界面截图看不了」这一条就不成立了。
+     */
+    let imageParts: { label: string; dataUrl: string }[] = [];
     if (opts?.internal) {
       fullText = text;
     } else if (att && (att.files?.length || att.images?.length)) {
@@ -11804,6 +11810,7 @@ export class Kernel {
         this.card({ kind: "system", text: `这些随附没带上：${built.errors.join("；")}。` });
       }
       fullText = built.fullText;
+      imageParts = built.imageParts;
       this.card({
         kind: "user",
         text,
@@ -11839,7 +11846,17 @@ export class Kernel {
     // 巡检轮（心跳/卡住处置）：消息只用于这一轮，结束后从 history 摘掉、不写时间线。
     // 否则每 5 分钟一次巡检会把上下文越撑越大（token 与延迟都跟着涨）。
     if (opts?.ephemeral) this.setCurEphemeralFrom(this.curHistory().length);
-    this.curHistory().push({ role: "user", content: finalText });
+    /**
+     * 有图就把这一条组装成多段内容（文本 + image_url）；
+     * 没图保持纯字符串——绝大多数轮次不带图，别让每条消息都变成数组。
+     */
+    const userContent = imageParts.length
+      ? [
+          { type: "text" as const, text: finalText },
+          ...imageParts.slice(0, 4).map((img) => ({ type: "image_url" as const, image_url: { url: img.dataUrl } })),
+        ]
+      : finalText;
+    this.curHistory().push({ role: "user", content: userContent });
     if (!opts?.ephemeral) this.persist("user", finalText);
     // busy 由 activeTurns 派生（收口）：快照入群即 busy，不再手动置位
     this.l1.setBusy(true);
