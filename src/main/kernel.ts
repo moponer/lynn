@@ -5151,8 +5151,19 @@ export class Kernel {
     // 不能因为执行成员先报过就把验收员的回报拦掉。
     if (notifyLynn) this.selfReported.add(`${taskId}::${member}`);
     const kickReview = () => {
-      this.requestHeartbeat("report");
-      if (!notifyLynn) return;
+      /**
+       * 顺序即成本（2026-11-28 巡检复盘）。
+       *
+       * 原来第一句就是 requestHeartbeat("report")，然后才试轻验收——
+       * 于是**本来能被代码直接归档**的结论型任务，照样先点亮一次心跳评估，
+       * 达标就起一整轮模型（实测每轮 ~41k token，占 3 小时总用量的 17%）。
+       *
+       * 现在：先判轻验收，已自动归档的就**不再叫醒**；确实要她看的才评估心跳。
+       */
+      if (!notifyLynn) {
+        this.requestHeartbeat("report");
+        return;
+      }
       const reporterIsAcceptor = this.isAcceptor(teamId, member);
       // P0-B（2026-11-22）：结论型任务先走代码轻验收——结论 + ≥1 条可信证据就自动归档，
       // 不再叫醒风铃起一整轮模型去读正文/逐条对标准（复盘 task-mwqheotm-5 的 token 大头之一）。
@@ -5160,6 +5171,8 @@ export class Kernel {
       if (!reporterIsAcceptor && this.tryLightAccept(taskId, member, text, evidence, verified, deliverableCount)) {
         return;
       }
+      // 需要她处理：评估一次心跳（这一轮就是"成员交回报了，去看看"）
+      this.requestHeartbeat("report");
       // 统一 run 状态：进入验收（受阻/缺上下文不是验收对象，保持 blocked）
       if (!reporterIsAcceptor && !isMemberReportStateStuck(parseMemberReportState(text))) {
         this.setTaskRun(taskId, { type: "verify" });
@@ -8164,6 +8177,19 @@ export class Kernel {
     // 额度熔断：心跳是这里最大的空转源（实机 429 后仍每 5 分钟叫醒一次，一路空转 100 分钟）
     if (this.quotaCoolingDown()) return;
     if (this.busy) return;
+    /**
+     * 成员在跑时不做**计时**巡检（2026-11-28 成本复盘）。
+     *
+     * 实测近 3 小时：16 个巡检回合、57.8 万 token，占成员用量的 17%，
+     * 而这几小时内几乎一直有成员在跑。可这条路上：
+     *   · 成员退出/提问 → requestHeartbeat 事件会叫醒她（不依赖计时巡检）；
+     *   · 成员静默/撞墙 → 零 token 的 probeTick 交给 supervisorTick（自带 5 分钟节流与每单上限）。
+     * 所以计时巡检在"有成员在跑"时是纯重复，直接跳过（不花一个 token）。
+     */
+    if (trigger === "timer" && this.memberRuns.size > 0) {
+      this.log("patrol_skipped_members", { running: this.memberRuns.size, threadId: this.currentThreadId ?? "" });
+      return;
+    }
     const now = Date.now();
     const minutes = Math.max(1, Math.round(prefs.heartbeatMinutes || 5));
     // 定时器按分钟节流；事件触发已过唤醒闸（合并窗口/同批冷却/每小时配额），这里不再拦。

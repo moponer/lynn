@@ -347,3 +347,18 @@ test("群隔离：旧群后台回报卡带正确 threadId，不串进新建群",
   // 所有 card 事件必须带非空 threadId（空 tid 会让前端 foreign() 放行 → 串群）
   assert.equal(cardEvents.filter((tid) => !tid).length, 0, "card 事件不得有空 threadId");
 });
+
+test("成员在跑时，计时巡检直接跳过（不花 token）", async () => {
+  /**
+   * 2026-11-28 成本复盘：近 3 小时 16 个巡检回合 57.8 万 token（占 17%），
+   * 而这几小时几乎一直有成员在跑——成员退出/提问有事件唤醒，静默有零 token 探针，
+   * 计时巡检纯属重复。这里断言：成员运行期间不应真正跑出计时巡检回合。
+   */
+  const { kernel } = await runTask({
+    brief: "【目标】写一段话 【完成标准】有结论 【材料与位置】工作区 【限制】不要跑题",
+    script: [{ toolCalls: [tc("1", "submit_report", { text: "【完成】写好了", say: "开工交回", evidence: [] })] }],
+  });
+  const logs = String(JSON.stringify(kernel.logs?.() ?? []) + JSON.stringify(kernel.exportLogs?.() ?? []));
+  const realPatrol = logs.includes("metric_patrol_turn");
+  assert.equal(realPatrol, false, "成员运行期间不应真正执行计时巡检");
+});
