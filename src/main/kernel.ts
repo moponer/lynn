@@ -101,7 +101,7 @@ import { errorCopy, shouldMergeError, ERROR_MERGE_WINDOW_MS, type ErrorAction } 
 import { readDocxText } from "./docx-read";
 import { readPptxText } from "./pptx-read";
 import { deriveRejectReason } from "./reject-reason";
-import { deriveMemberTools } from "./member-capabilities";
+import { deriveMemberTools, capabilityLabel } from "./member-capabilities";
 // 写作规则（2026-11-15 重做）：可选外部插件 humanizer-stream，只往系统提示词里加一段约束，
 // 不改任何模型输出（0.1 的展示层改写已删除）
 import { humanizerStatus, loadHumanizer, setHumanizerEnabled, writingRulesSection } from "./humanizer";
@@ -2782,6 +2782,21 @@ export class Kernel {
    * 本群成员名单（派生，不落盘）：本会话所有工单的承办人 + 这些工单所属团队的成员。
    * 群里 @ 只能 @ 本群的人——@ 别群的人没有意义（他不在这个群里，听不见）。
    */
+  /** 本群各成员的工具白名单（turnFacts 的班底能力标签要用；groupMembers 只给展示字段） */
+  private memberToolsByName(): Map<string, string[]> {
+    const out = new Map<string, string[]>();
+    for (const teamId of this.groupTeamIds()) {
+      try {
+        for (const p of this.teamStore.listMembers(teamId)) {
+          if (!out.has(p.name)) out.set(p.name, p.tools ?? []);
+        }
+      } catch {
+        /* 读不到团队就跳过：班底标签少一行，不影响派单 */
+      }
+    }
+    return out;
+  }
+
   private groupMembers(): FeedAuthor[] {
     const out = new Map<string, FeedAuthor>();
     // 本群的队（显式绑定 + 本群工单所属）的全部成员——包括还没派单的
@@ -3236,10 +3251,23 @@ export class Kernel {
     }
     const members = this.groupMembers();
     if (members.length) {
+      /**
+       * 班底清单必须带**能力**（2026-11-28 用户："必须要她掌握全局，派单不知道工具权限肯定不行"）。
+       * 实机两次同类事故（verify 没给、要落盘却派给只读成员）根因都在这里：
+       * 每轮摆给她的名单只有名字和岗位，她判断不了"这单能不能派给这个人"。
+       * 标签只讲派单要判断的事（能不能落盘 / 跑命令 / 出办公件 / 上网 / 操作界面），一人一行。
+       */
+      const toolsByName = this.memberToolsByName();
       parts.push(
         `【本群成员（${members.length} 人）】\n` +
-          members.map((m) => `- ${m.name}${m.role ? `（${m.role}）` : ""}`).join("\n") +
-          "\n（@ 只对群里的人有意义；要对某个人说话就 @ 他；派单按公告里的分工与接缝来。）",
+          members
+            .map((m) => {
+              const nm = m.name ?? "";
+              return `- ${nm}${m.role ? `（${m.role}）` : ""}｜${capabilityLabel(toolsByName.get(nm) ?? [])}`;
+            })
+            .join("\n") +
+          "\n（@ 只对群里的人有意义；要对某个人说话就 @ 他；派单按公告里的分工与接缝来。" +
+          "**要落文件的单只能派给能落盘的人**——派给只读成员会在派单时被系统退回。）",
       );
     }
     /**

@@ -7,7 +7,7 @@
 // 现在从简报反推能力，一次补齐；只读岗仍然只读。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { requiredCapabilities, toolsForCapabilities, deriveMemberTools } from "../dist/main/member-capabilities.js";
+import { requiredCapabilities, toolsForCapabilities, deriveMemberTools, capabilityLabel } from "../dist/main/member-capabilities.js";
 
 test("办公产出：docx/xlsx/pptx → 写入 + 读取自验都补齐", () => {
   const tools = deriveMemberTools({
@@ -57,4 +57,53 @@ test("普通问答型简报：不会平白涨价（只读 + 不硬塞办公）",
   const tools = deriveMemberTools({ brief: "看一下这个目录里都有什么", assigned: ["read_file"] });
   assert.ok(tools.includes("read_file"));
   assert.ok(!tools.includes("office_write_docx"), "没提办公格式就不该塞办公写入：" + tools.join(","));
+});
+
+test("capabilityLabel：一句话说清能不能落盘（派单时最容易错的那条）", () => {
+  assert.match(capabilityLabel(["read_file", "write_file", "run_command"]), /^能落盘/);
+  assert.match(capabilityLabel(["read_file", "list_dir", "run_command"]), /不能落盘/);
+  assert.match(capabilityLabel(["read_file", "list_dir", "run_command"]), /能跑命令/);
+  assert.match(capabilityLabel(["read_file", "office_write_docx"]), /能落盘/);
+  assert.match(capabilityLabel(["read_file", "office_write_docx"]), /能出办公件/);
+  assert.equal(capabilityLabel([]), "**不能落盘**（只读）");
+});
+
+test("班底清单每轮带上能力标签（她不用去查 check_roster 也知道谁能落盘）", async () => {
+  const fsx = await import("node:fs");
+  const osx = await import("node:os");
+  const pathx = await import("node:path");
+  const { TeamStore } = await import("../dist/main/team-store.js");
+  const { Kernel } = await import("../dist/main/kernel.js");
+
+  const root = fsx.mkdtempSync(pathx.join(osx.tmpdir(), "lynn-caplabel-"));
+  fsx.writeFileSync(
+    pathx.join(root, "settings.json"),
+    JSON.stringify({
+      model: { provider: "t", baseUrl: "http://127.0.0.1:9/v1", model: "m", apiKey: { encrypted: false, data: "k" }, updatedAt: new Date().toISOString() },
+    }),
+    "utf-8",
+  );
+  const teams = new TeamStore(root);
+  teams.createTeam("t1", "复盘队");
+  const base = {
+    role: "工程师", goal: "g", boundaries: [], model: "m",
+    limits: { maxTurns: 8, budgetTokens: 100000, wallClockMin: 10 },
+    outputContract: { deliverable: "d", evidence: [], acceptance: [] },
+    escalateWhen: "卡住", body: "",
+  };
+  teams.writeMember("t1", { ...base, name: "王工", tools: ["read_file", "write_file", "run_command"] });
+  teams.writeMember("t1", { ...base, name: "老陈", role: "只读调查", tools: ["read_file", "list_dir", "grep", "run_command"] });
+
+  const kernel = new Kernel(root);
+  try {
+    await kernel.init();
+    kernel.handle("config.prefs", { autoStart: false });
+    teams.bindThread("t1", kernel.handle("session.snapshot").thread.id);
+    const facts = kernel.turnFacts();
+    assert.match(facts, /本群成员/, "要列班底：" + facts.slice(0, 200));
+    assert.match(facts, /王工（工程师）｜能落盘/, "能写的成员要标能落盘：" + facts);
+    assert.match(facts, /老陈（只读调查）｜\*\*不能落盘\*\*/, "只读成员要明确标不能落盘：" + facts);
+  } finally {
+    await kernel.dispose();
+  }
 });

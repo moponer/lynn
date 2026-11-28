@@ -119,3 +119,31 @@ export function deriveMemberTools(input: {
   const caps = requiredCapabilities(input);
   return toolsForCapabilities(caps, { canWrite });
 }
+
+/**
+ * 一句话说清"这个人能干什么"（2026-11-28 用户：她必须掌握全局，派单不知道工具权限肯定不行）。
+ *
+ * 用在**每轮尾部的事实段**（turnFacts 的班底清单）——不进 system prompt，
+ * 所以改它不会作废前缀缓存。靠 check_roster 去查等于赌她会记得查，实机她没查。
+ *
+ * 措辞只保留派单时真正要判断的几件事：
+ *   能不能落盘 / 能不能跑命令 / 会不会出办公件 / 能不能上网 / 能不能操作界面
+ */
+export function capabilityLabel(tools: readonly string[]): string {
+  const has = (pred: (x: string) => boolean) => (tools ?? []).some(pred);
+  const canWrite = has((x) => ["write_file", "edit_file"].includes(x) || x.startsWith("office_write_"));
+  const canExec = has((x) => x === "run_command");
+  const canOffice = has((x) => x.startsWith("office_"));
+  const canWeb = has((x) => x.startsWith("browser_"));
+  const canGui = has((x) => x.startsWith("gui_"));
+
+  const marks: string[] = [];
+  if (canExec) marks.push("能跑命令");
+  if (canOffice) marks.push("能出办公件");
+  if (canWeb) marks.push("能上网");
+  if (canGui) marks.push("能操作界面");
+
+  // 能不能落盘是派单时最容易犯错的一条，单独放在最前面
+  if (canWrite) return ["能落盘", ...marks].join("·");
+  return marks.length ? `**不能落盘**（只读）·${marks.join("·")}` : "**不能落盘**（只读）";
+}
