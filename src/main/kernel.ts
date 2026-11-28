@@ -94,14 +94,14 @@ import {
 import { findDuplicateAssignment } from "./assignment-guard";
 import { compileLynnPrompt, estimateTokens } from "./prompt-compiler";
 import { listPluginFiles, readPluginFile } from "./plugin-files";
-import { resolveRole, mixedRoleRejection, roleGateNote, roleSpec, roleName, MEMBER_ROLE_IDS } from "./role-registry";
+import { resolveRole, mixedRoleRejection, roleGateNote, roleSpec, roleName, MEMBER_ROLE_IDS, defaultToolsFor } from "./role-registry";
 import { MemberPool, lessonsFromOutcome, type Lesson } from "./member-pool";
 import { gateMemberCompile } from "./member-compile";
 import { errorCopy, shouldMergeError, ERROR_MERGE_WINDOW_MS, type ErrorAction } from "./error-copy";
 import { readDocxText } from "./docx-read";
 import { readPptxText } from "./pptx-read";
 import { deriveRejectReason } from "./reject-reason";
-import { deriveMemberTools, capabilityLabel } from "./member-capabilities";
+import { deriveMemberTools, capabilityLabel, composeMemberTools } from "./member-capabilities";
 // 写作规则（2026-11-15 重做）：可选外部插件 humanizer-stream，只往系统提示词里加一段约束，
 // 不改任何模型输出（0.1 的展示层改写已删除）
 import { humanizerStatus, loadHumanizer, setHumanizerEnabled, writingRulesSection } from "./humanizer";
@@ -508,9 +508,14 @@ const TOOL_JSON: ToolSchema[] = [
               // 2026-11-17 P2-1b：前缀压到最短（名字一个不能少——写错名字成员就带着空工具集开工）。
               // 工具清单用通配压缩（2026-11-27 精简）：逐个列全占 554 字，换行只省不损——
               // 真实名字仍以 MEMBER_EXEC_TOOLS 为准，传错了代码会记 assign_tools_dropped。
-              `可选；只能填真实工具名：${compactToolNames()}` +
-                          "（`browser_*` / `gui_*` 表示该家族全部）。" +
-              "省略则按 roleId 默认（开发默认含 edit_file）。",
+              "可选：只填**追加**能力（标配已含 读/写/改/跑命令/自验/办公，岗位特长自动带上）；" +
+              "要拿掉用 dropTools。" +
+              `可填：${compactToolNames()}（browser_* / gui_* 为整个家族）。`,
+          },
+          dropTools: {
+            type: "array",
+            items: { type: "string" },
+            description: "可选：从标配里拿掉哪些（如纯审阅岗不要 run_command）。",
           },
           deliverable: { type: "string" },
           acceptance: { type: "array", items: { type: "string" } },
@@ -726,14 +731,14 @@ const TOOL_JSON: ToolSchema[] = [
       name: "read_artifact",
       description:
         "读任务产物（docx/md/txt/csv…）。验收前必须看一眼内容：'文件存在 + 成员说结构齐全'不是验收，骨架稿、占位符、空章节只有读正文才发现。缺省读最后一件交付物。" +
-        "巡检轮默认只回摘要（标题/大小/结构），要正文须显式传 full=true。",
+        "巡检轮默认只回摘要；要正文须传 full=true。",
       parameters: {
         type: "object",
         required: ["taskId"],
         properties: {
           taskId: { type: "string", description: "工单 ID" },
           ref: { type: "string", description: "产物在卷宗里的路径（如 artifacts/报告.docx）；省略=最后一件交付物" },
-          full: { type: "boolean", description: "巡检轮要读正文必须设 true（默认只回摘要）" },
+          full: { type: "boolean", description: "巡检轮读正文要设 true（默认只回摘要）" },
           maxChars: { type: "number", description: "最多读多少字（默认 8000，上限 20000）" },
           offset: { type: "number", description: "从第几个字开始读（被截断后要读后续就传上次的 offset+maxChars）" },
         },
@@ -8550,7 +8555,16 @@ export class Kernel {
           roleId: roleGate.roleId,
           goal: String(args.goal ?? ""),
           boundaries: (args.boundaries as string[]) ?? [],
-          tools: (args.tools as string[]) ?? [],
+          /**
+           * 工具清单的合成（2026-11-28 用户口径：「招募时就应该给足权限和工具…基础能力是标配」）。
+           * 标配（BASELINE_MEMBER_TOOLS）+ 该岗位的特长 + 风铃显式追加 − 风铃显式拿掉。
+           * 有意**不给**浏览器 / GUI / 外部应用：那三样对外部世界有副作用，按任务显式授予。
+           */
+          tools: composeMemberTools({
+            roleDefaults: defaultToolsFor(roleGate.roleId),
+            extra: (args.tools as string[]) ?? [],
+            drop: (args.dropTools as string[]) ?? [],
+          }),
           model: "deepseek-chat",
           // 15 轮封顶：一轮一次模型调用，40 轮能烧很久且大多数时候后 20 轮都在原地打转
           limits: { maxTurns: 15, budgetTokens: 300000, wallClockMin: 30 },

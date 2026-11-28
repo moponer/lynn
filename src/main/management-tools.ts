@@ -5,6 +5,7 @@ import { avatarFor, isAvatarId } from "../shared/avatars";
 import { MEMBER_EXEC_TOOLS } from "./member-runner";
 import { validateMemberProfile, memberProfileRejection } from "./member-profile";
 import { resolveRole, mixedRoleRejection, roleSpec, defaultToolsFor } from "./role-registry";
+import { composeMemberTools } from "./member-capabilities";
 import { MemberPool } from "./member-pool";
 
 /**
@@ -182,9 +183,16 @@ export class ManagementTools {
      * 风铃没显式给 tools（undefined / 空数组）时，按 resolved roleId 的 defaultTools 填，而不是直接报错。
      * 这样"开发角色一定拿得到 edit_file"由代码保证，不靠她临场记。显式给了就只用给了的（收窄语义不变）。
      */
+    /**
+     * 工具面的兜底（2026-11-28 用户口径：「基础能力是标配」）。
+     * 之前没给 tools 就按 roleId 默认填，于是"只读岗"天生没有写工具，
+     * 每缺一块就靠一次事故去补。现在任何入口都至少发一套标配：
+     *   profile.tools 非空 = 调用方（风铃/模板）已经合成过，直接用；
+     *   为空 = 标配 + 岗位特长。
+     */
     const profileWithTools: MemberProfile = profile.tools.length
       ? profile
-      : { ...profile, tools: [...defaultToolsFor(roleGate.roleId)] };
+      : { ...profile, tools: composeMemberTools({ roleDefaults: defaultToolsFor(roleGate.roleId) }) };
     if (!profileWithTools.tools.length) throw new Error("成员岗位必须有至少一个工具白名单项");
     const managementTools = profileWithTools.tools.filter((t) =>
       (MANAGEMENT_ONLY_TOOLS as readonly string[]).includes(t),

@@ -18,6 +18,62 @@
  *   · 补进来的每一件都记 `assign_tools_autogrant`，可回查。
  */
 
+/**
+ * 成员**基础能力标配**（2026-11-28 用户口径）。
+ *
+ * 用户原话：「我要她招募时就应该给足权限和工具，或者默认哪些工具和权限，风铃可以授权增减。
+ * 也就是基础能力是标配。」
+ *
+ * 之前的口径是"岗位白名单 = 天花板，只能收窄"，于是每招一个人都可能天生缺一块能力：
+ * 只读岗没有 write_file、办公岗没有 run_command……然后靠一次事故一次补丁去追。
+ * 现在反过来：**招募就发全套基础能力**，岗位只影响"额外特长"，风铃可以按单增减。
+ *
+ * 不进标配的三类是**对外部世界有副作用**的：浏览器（联网）、GUI（操作桌面）、
+ * 外部应用/SSH（连别的系统）。它们仍按任务或岗位显式授予。
+ */
+export const BASELINE_MEMBER_TOOLS: readonly string[] = [
+  // 读
+  "read_file",
+  "list_dir",
+  "glob",
+  "grep",
+  // 写
+  "write_file",
+  "edit_file",
+  // 跑
+  "run_command",
+  // 代码活的自验与定位
+  "verify",
+  "repo_map",
+  "find_symbol",
+  "read_symbol",
+  "find_references",
+  // 办公三件套（含读回自验）
+  "office_read_table",
+  "office_read_doc",
+  "office_write_table",
+  "office_write_docx",
+  "office_write_pptx",
+];
+
+/** 把"标配 + 岗位特长 + 显式追加 − 显式拿掉"合成一份工具清单（顺序稳定、去重） */
+export function composeMemberTools(input: {
+  baseline?: readonly string[];
+  roleDefaults?: readonly string[];
+  extra?: readonly string[];
+  drop?: readonly string[];
+}): string[] {
+  const drop = new Set(input.drop ?? []);
+  const out: string[] = [];
+  for (const list of [input.baseline ?? BASELINE_MEMBER_TOOLS, input.roleDefaults ?? [], input.extra ?? []]) {
+    for (const tool of list) {
+      if (drop.has(tool)) continue;
+      if (!out.includes(tool)) out.push(tool);
+    }
+  }
+  return out;
+}
+
 /** 能力标签：一个能力 = 一组工具 */
 export type Capability = "read" | "write" | "exec" | "code" | "office" | "officeWrite" | "web" | "gui";
 

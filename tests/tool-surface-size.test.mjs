@@ -45,7 +45,12 @@ import { estimateTokens } from "../dist/main/prompt-compiler.js";
  * 它换掉的是**每次巡检都整段读产物正文**——实测巡检单轮 4–5 万 token，大头在这里。
  * 19 tokens 的固定成本换几万 token 的可变成本，划算；上限 9450→9500（留 49 字符余量）。
  */
-const MAX_ALL_CHARS = 9250;
+/**
+ * 2026-11-28（基础能力标配）：create_member 增加 dropTools，并把 tools 说明改成
+ * 「只填追加、标配已含读写跑与办公」——这是产品口径变化，招募说明必须讲清，
+ * 否则风铃会以为还要手填全套。净增约 31 字符（≈10 tokens/次），上限 9250→9350。
+ */
+const MAX_ALL_CHARS = 9350;
 
 /**
  * 2026-11-27 精简：常驻 prompt 与工具面一起瘦身（用户要求「常驻 prompt 要精简」）。

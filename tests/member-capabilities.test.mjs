@@ -7,7 +7,14 @@
 // 现在从简报反推能力，一次补齐；只读岗仍然只读。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { requiredCapabilities, toolsForCapabilities, deriveMemberTools, capabilityLabel } from "../dist/main/member-capabilities.js";
+import {
+  requiredCapabilities,
+  toolsForCapabilities,
+  deriveMemberTools,
+  capabilityLabel,
+  BASELINE_MEMBER_TOOLS,
+  composeMemberTools,
+} from "../dist/main/member-capabilities.js";
 
 test("办公产出：docx/xlsx/pptx → 写入 + 读取自验都补齐", () => {
   const tools = deriveMemberTools({
@@ -104,4 +111,28 @@ test("班底清单每轮带上能力标签（她不用去查 check_roster 也知
   } finally {
     await kernel.dispose();
   }
+});
+
+test("标配：招募即发全套基础能力（读/写/改/跑/自验/办公）", () => {
+  // 2026-11-28 用户口径：「招募时就应该给足权限和工具…基础能力是标配」
+  for (const need of ["read_file", "write_file", "edit_file", "run_command", "verify", "office_write_docx", "office_read_doc"]) {
+    assert.ok(BASELINE_MEMBER_TOOLS.includes(need), `标配应含 ${need}`);
+  }
+  // 对外部世界有副作用的三类不进标配
+  for (const forbidden of ["browser_navigate", "gui_screenshot", "ssh_run", "app_api"]) {
+    assert.ok(!BASELINE_MEMBER_TOOLS.includes(forbidden), `${forbidden} 不该进标配（要显式授予）`);
+  }
+});
+
+test("合成：标配 + 岗位特长 + 追加 − 拿掉", () => {
+  const tools = composeMemberTools({
+    roleDefaults: ["browser_navigate", "browser_extract"],
+    extra: ["gui_screenshot"],
+    drop: ["run_command", "office_write_pptx"],
+  });
+  assert.ok(tools.includes("write_file"), "标配仍在：" + tools.join(","));
+  assert.ok(tools.includes("browser_navigate"), "岗位特长带上：" + tools.join(","));
+  assert.ok(tools.includes("gui_screenshot"), "显式追加带上：" + tools.join(","));
+  assert.ok(!tools.includes("run_command"), "显式拿掉的要去掉：" + tools.join(","));
+  assert.ok(!tools.includes("office_write_pptx"), "显式拿掉的要去掉：" + tools.join(","));
 });
