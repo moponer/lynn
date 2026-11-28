@@ -310,7 +310,7 @@ export async function writePptxFile(filePath: string, input: PptxInput): Promise
         fontSize: 28, bold: true, color: P.ink, fontFace: "Microsoft YaHei",
       });
       slide.addText(
-        s.bullets.slice(0, 8).map((b) => ({ text: String(b), options: { bullet: true, breakLine: true } })),
+        s.bullets.slice(0, 8).map((b) => ({ text: String(b), options: { bullet: { characterCode: "2022" }, breakLine: true } })),
         {
           x: 0.9, y: 1.6, w: 11.5, h: 4.6,
           fontSize: 16, color: P.body, fontFace: "Microsoft YaHei",

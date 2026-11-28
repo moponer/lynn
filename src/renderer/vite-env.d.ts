@@ -1,11 +1,12 @@
-// Vite 渲染层的非 TS 资源声明：开源预览库自带样式表（@js-preview/excel）按包路径整包引入
-declare module "*.css";
-// 桌宠形象素材（@pet 指向 assets/pet-dafeiyu）：静态 import 进 bundle，默认导出资源 URL 字符串
-declare module "*.png" {
+/// <reference types="vite/client" />
+
+/** 以字符串形式内联任意文件（2026-11-28：pptx 渲染库的 Worker 源码） */
+declare module "*?raw" {
   const src: string;
   export default src;
 }
-declare module "*.webp" {
+
+declare module "@file-viewer/pptx/worker/pptx.worker.js?raw" {
   const src: string;
   export default src;
 }

@@ -60,7 +60,7 @@
 ## 依赖清单（自动生成）
 
 <!-- AUTO-DEPS START（由 scripts/gen-notices.mjs 生成，勿手改） -->
-共 779 个顶层包（含直接与传递依赖）：
+共 782 个顶层包（含直接与传递依赖）：
 
 ```
 @anthropic-ai/sdk@0.129.0
@@ -177,6 +177,7 @@
 @esbuild/win32-x64@0.21.5
 @fast-csv/format@4.3.5
 @fast-csv/parse@4.3.6
+@file-viewer/pptx@3.3.7
 @fontsource-variable/archivo@5.3.0
 @fontsource/ibm-plex-mono@5.3.0
 @google/genai@2.21.0
@@ -295,6 +296,7 @@
 @types/react@18.3.31
 @types/responselike@1.0.3
 @types/retry@0.12.0
+@types/trusted-types@2.0.7
 @types/unist@3.0.3
 @ungap/structured-clone@1.4.0
 @vitejs/plugin-react@4.7.0
@@ -393,17 +395,18 @@ detect-node@2.1.0
 devlop@1.1.0
 diff@9.0.0
 dijkstrajs@1.0.3
+dingbat-to-unicode@1.0.2
 dingtalk-stream@2.1.5
 dir-compare@4.2.0
 dmg-builder@26.18.1
 docx-preview@0.4.1
 docx@9.16.1
+dompurify@3.4.18
 dotenv-expand@11.0.7
 dotenv@16.6.1
 dunder-proto@1.0.1
 duplexer2@0.1.4
 ecdsa-sig-formatter@1.0.11
-echarts@5.6.0
 ejs@3.1.10
 electron-builder-squirrel-windows@26.18.1
 electron-builder@26.18.1
@@ -690,7 +693,6 @@ pngjs@5.0.0
 possible-typed-array-names@1.1.0
 postcss@8.5.32
 postject@1.0.0-alpha.6
-pptx-preview@1.0.7
 pptxgenjs@4.0.1
 proc-log@6.1.0
 process-nextick-args@2.0.1
@@ -783,6 +785,7 @@ temp-file@3.4.0
 temp@0.9.4
 tiny-async-pool@1.3.0
 tiny-typed-emitter@2.1.0
+tinycolor2@1.6.0
 tinyglobby@0.2.17
 tmp-promise@3.0.3
 tmp@0.2.7
@@ -814,6 +817,7 @@ universalify@2.0.1
 unzipper@0.12.5
 update-browserslist-db@1.3.4
 utf8-byte-length@1.0.5
+utif@3.1.0
 util-deprecate@1.0.2
 uuid@11.1.1
 vfile-message@4.0.4
@@ -840,7 +844,6 @@ yargs-parser@21.1.1
 yargs@17.7.3
 yocto-queue@0.1.0
 zip-stream@4.1.1
-zrender@5.6.1
 zwitch@2.0.4
 ```
 <!-- AUTO-DEPS END -->

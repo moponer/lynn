@@ -82,14 +82,36 @@ function OfficePane({ ext, content }: { ext: string; content: Uint8Array }) {
           holder.current.innerHTML = "";
           const previewer = excel.default.init(holder.current);
           excelRef.current = previewer;          await previewer.preview(ab);
-        } else {
-          const pptx = await import("pptx-preview");
+        } else if (ext === "pptx" || ext === "pptm") {
+          /**
+           * PPT 换库（2026-11-28）：pptx-preview 对我们产出的 pptx **静默画不出东西**
+           * （去掉 CSP 单独验证过也一样，容器只有空壳），所以换成 @file-viewer/pptx
+           * —— 纯 TS/DOM、无框架绑定，官方 File Viewer 的原生渲染器。
+           *
+           * Worker 的处理：它用 Web Worker 解析，而渲染层是 file:// 源，
+           * 直接给 file:// 的 worker 脚本会被 Chromium 拦；所以把 worker 源码
+           * 以 ?raw 内联进包，运行时包成 Blob URL（CSP 已放 blob:，不出网）。
+           */
+          const { PptxViewer } = await import("@file-viewer/pptx");
+          const workerSrc = (await import("@file-viewer/pptx/worker/pptx.worker.js?raw")).default as string;
           if (gone || !holder.current) return;
           holder.current.innerHTML = "";
-          const previewer = pptx.init(holder.current, { width: 960, height: 540 });
-          pptxRef.current = previewer;
-          await previewer.preview(ab);
-          if (gone) return;
+          const workerUrl = URL.createObjectURL(new Blob([workerSrc], { type: "text/javascript" }));
+          try {
+            const viewer = await PptxViewer.open(ab, holder.current, {
+              fitMode: "contain",
+              workerUrl,
+              workerType: "classic",
+            });
+            if (gone) {
+              viewer.destroy();
+              return;
+            }
+            pptxRef.current = viewer;
+          } finally {
+            // worker 已经起来了，URL 可以立刻释放（不释放会一直占内存）
+            URL.revokeObjectURL(workerUrl);
+          }
         }
         if (!gone) setBusy(false);
       } catch (e) {
