@@ -5,6 +5,7 @@ import { streamChat, streamChatWithRetry, isQuotaError, type ChatMessage, type T
 import { compactKeepRecent, compactThreshold, compactToolHistory, countUnfoldedTools } from "./history-compact";
 import type { MemberProfile } from "./team-store";
 import { extractText } from "./doc-text";
+import { modelSeesImages } from "./vision-capability";
 import { Toolkit, TOOLKIT_SCHEMAS, resolveReadable, resolveWithin, type ToolkitOptions, type ToolResult } from "./toolkit";
 import { renderLessons, type Lesson } from "./member-pool";
 import { memberSurface, searchTools, TOOL_SEARCH_SCHEMA } from "./tool-search";
@@ -2145,7 +2146,21 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
           try {
             const parsed = JSON.parse(outcome) as { path?: string; ok?: boolean };
             const shot = String(parsed?.path ?? "").trim();
-            if (parsed?.ok !== false && shot && fs.existsSync(shot)) {
+            /**
+             * 先问一句"本单模型认不认图"（缓存过，几乎零成本）。
+             * 不认就**不塞截图**——塞了只是白费 token，端点还可能 400；
+             * 并明确告诉它"你只能用 UIA / OCR 的文本判断界面"。
+             */
+            const seesImages = shot
+              ? await modelSeesImages({ baseUrl: input.model.baseUrl, apiKey: input.model.apiKey, model: input.model.model })
+              : false;
+            if (parsed?.ok !== false && shot && !seesImages) {
+              messages.push({
+                role: "user",
+                content:
+                  "（这张截图**没有发给你**：本单模型不支持识图。界面的判断请用 gui_uia 的控件树和 gui_ocr 的文字，不要凭猜测描述画面。）",
+              });
+            } else if (parsed?.ok !== false && shot && fs.existsSync(shot)) {
               const buf = fs.readFileSync(shot);
               const ext = path.extname(shot).slice(1).toLowerCase();
               const mime = ext === "jpg" || ext === "jpeg" ? "image/jpeg" : ext === "webp" ? "image/webp" : "image/png";

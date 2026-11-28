@@ -102,6 +102,7 @@ import { readDocxText } from "./docx-read";
 import { readPptxText } from "./pptx-read";
 import { deriveRejectReason } from "./reject-reason";
 import { deriveMemberTools, capabilityLabel, composeMemberTools } from "./member-capabilities";
+import { modelSeesImages } from "./vision-capability";
 // 写作规则（2026-11-15 重做）：可选外部插件 humanizer-stream，只往系统提示词里加一段约束，
 // 不改任何模型输出（0.1 的展示层改写已删除）
 import { humanizerStatus, loadHumanizer, setHumanizerEnabled, writingRulesSection } from "./humanizer";
@@ -11485,6 +11486,33 @@ export class Kernel {
      * 确定性分代折叠（含 write/edit 参数，见 history-compact）：不改权威 history（落盘不受影响），
      * 折叠确定性 → 越过水位后前缀稳定，缓存只在首次越线断一次。fromIndex=1 跳过 system。
      */
+    /**
+     * 视觉能力闸（2026-11-28 用户口径：「不支持识图的模型直接报出拒绝」）。
+     *
+     * 只对有图的那条消息做事：探一次模型能力（缓存），没有识图能力就**把图撤下来**，
+     * 换成一句明确说明——不偷偷降级、不假装看过，也不让端点因为 image_url 报 400。
+     */
+    try {
+      const lastUser = [...messages].reverse().find((m) => m.role === "user");
+      const parts = Array.isArray(lastUser?.content) ? (lastUser!.content as { type: string; text?: string }[]) : null;
+      const imageCount = parts ? parts.filter((p) => p.type === "image_url").length : 0;
+      if (lastUser && parts && imageCount > 0) {
+        const sees = await modelSeesImages({ baseUrl: cfg.baseUrl, apiKey, model: cfg.model });
+        if (!sees) {
+          const textPart = parts.find((p) => p.type === "text") as { text?: string } | undefined;
+          lastUser.content =
+            `${textPart?.text ?? ""}\n\n（随附的 ${imageCount} 张图**没有发出去**：当前模型「${cfg.model}」不支持识图。` +
+            "要看图请换一个支持视觉的模型；或者把图里的文字贴给我。）";
+          this.log("vision_refused", { model: cfg.model, images: imageCount, threadId: this.currentThreadId ?? "" });
+          this.card({
+            kind: "system",
+            text: `当前模型「${cfg.model}」不支持识图，这 ${imageCount} 张图没发出去。换一个支持视觉的模型，或把图里的文字贴进来。`,
+          });
+        }
+      }
+    } catch {
+      /* 探测出问题就照常发（由端点自己拒绝），不因为探测失败挡用户的图 */
+    }
     const ctxWindow = this.resolveContextWindow(cfg.provider) ?? 128_000;
     if (estimateTokens(JSON.stringify(messages)) > ctxWindow * 0.8) {
       const comp = compactToolHistory(messages, { keepRecent: compactKeepRecent(), fromIndex: 1 });
