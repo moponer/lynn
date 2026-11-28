@@ -244,6 +244,27 @@ import { execFile, execSync } from "node:child_process";
  * 模块级缓存：app.info 每次握手都调，不重复 spawn git。
  */
 let cachedBuildId: string | null = null;
+/**
+ * 产物里的构建标记（2026-11-28）：dist/main/.build.json，由 scripts/write-main-stamp.mjs 写入，
+ * 与渲染层用的是**同一个** stamp（vite define 也读它）。
+ *
+ * 为什么不再用 `fs.statSync(__filename).mtime`：
+ * mtime 会被复制/解包/杀毒软件改写，而渲染层的构建时间是它自己构建那一刻，
+ * 两者天然差几十秒 → 安装目录又没有 git，判定退回比时间戳 → 每次启动都误报「后台是旧版本」。
+ */
+function shippedBuildStamp(): { id?: string; at?: string } {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(__dirname, ".build.json"), "utf8")) as {
+      id?: string;
+      at?: string;
+    };
+    if (raw && (raw.id || raw.at)) return raw;
+  } catch {
+    /* 老产物没有这个文件：退回旧口径 */
+  }
+  return {};
+}
+
 function kernelBuildId(): string {
   if (cachedBuildId) return cachedBuildId;
   try {
@@ -13283,16 +13304,21 @@ export class Kernel {
     }
     switch (method) {
       case "app.info": {
-        // 内核构建时间：__filename 是编译产物 dist/main/kernel.js，mtime 就是这次构建的时刻
-        let buildAt = "";
-        try {
-          buildAt = fs.statSync(__filename).mtime.toISOString();
-        } catch {
-          /* 打包进 asar / 只读介质时拿不到 mtime：返回空串，前端只判断"方法在不在" */
+        /**
+         * 构建信息：优先读产物里的共享标记（与渲染层同源）；老产物没这个文件时才退回
+         * kernel.js 的 mtime + git 计数——那条老路会和渲染层差几十秒，专门制造假警报。
+         */
+        const stamp = shippedBuildStamp();
+        let buildAt = stamp.at ?? "";
+        if (!buildAt) {
+          try {
+            buildAt = fs.statSync(__filename).mtime.toISOString();
+          } catch {
+            /* 打包进 asar / 只读介质时拿不到 mtime：前端只判断"方法在不在" */
+          }
         }
-        // 构建号（审计 #19）：与 vite 侧同一算法（git 提交计数），单调可比；
-        // 缓存进模块级——app.info 每次握手都会调，别重复 spawn git。
-        return { buildAt, buildId: kernelBuildId() } as RpcContracts[M]["result"];
+        const buildId = stamp.id ?? kernelBuildId();
+        return { buildAt, buildId } as RpcContracts[M]["result"];
       }
 
       case "session.snapshot": {

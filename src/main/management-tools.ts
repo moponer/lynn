@@ -243,16 +243,36 @@ export class ManagementTools {
     return file;
   }
 
-  /** 2. assign_task —— 派简报包；本次工具集只能比岗位白名单更窄 */
-  assignTask(teamId: string, brief: AssignBrief): void {
+  /**
+   * 2. assign_task —— 派简报包；本次工具集只能比岗位白名单更窄。
+   *
+   * 越权名的处理（2026-11-28 真机）：原先**直接抛错把整张单退回**。
+   * 实机风铃把一个内核管理型工具名（probe_path）写进成员工具集，整次派单失败，
+   * 用户看到的就是"给他工具为什么还会拒绝"——而那个名字本来也授不出去。
+   *
+   * 现在：越权名**剔除并记账**（安全边界没变：成员永远拿不到岗位白名单之外的工具），
+   * 剩下的照常派；只有全都被剔除（一件都不剩）才拒绝，因为那才是真的没法干活。
+   */
+  assignTask(teamId: string, brief: AssignBrief): { dropped: string[] } {
     this.assertTeamActive(teamId);
     const profile = this.store.readMember(teamId, brief.member);
-    if (brief.tools) {
-      const overreach = brief.tools.filter((t) => !profile.tools.includes(t));
-      if (overreach.length > 0) {
+    let dropped: string[] = [];
+    if (brief.tools?.length) {
+      dropped = brief.tools.filter((t) => !profile.tools.includes(t));
+      const effective = brief.tools.filter((t) => profile.tools.includes(t));
+      if (!effective.length) {
         throw new Error(
-          `本次分配越权：${overreach.join(", ")} 不在 ${brief.member} 的岗位白名单内。成员工具集只能收窄不能扩张（§4.10.3）`,
+          `本次分配越权：${dropped.join(", ")} 都不在 ${brief.member} 的岗位白名单内，剔除后没有可用工具。` +
+            `成员工具集只能收窄不能扩张（§4.10.3），换一名有这些工具的成员，或改简报让活儿不需要它们。`,
         );
+      }
+      if (dropped.length) {
+        this.audit("assign_tools_overreach", {
+          teamId,
+          taskId: brief.taskId,
+          member: brief.member,
+          dropped: dropped.join(","),
+        });
       }
     }
     this.store.appendAssignment(teamId, {
@@ -269,6 +289,7 @@ export class ManagementTools {
       evidence: brief.staffingJustification ? [brief.staffingJustification] : undefined,
     });
     this.audit("assign_task", { teamId, taskId: brief.taskId, member: brief.member });
+    return { dropped };
   }
 
   /**

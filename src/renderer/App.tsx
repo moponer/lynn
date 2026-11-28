@@ -378,19 +378,35 @@ export default function App() {
         return;
       }
       const feId = typeof __LYNN_BUILD_ID__ === "string" ? __LYNN_BUILD_ID__ : undefined;
+      /**
+       * 构建一致性判定（2026-11-28 重写）。
+       *
+       * 旧逻辑：两边都是 git-N 才比计数，否则退回比时间戳。安装目录没有 git，
+       * 内核那一侧退化成 `t-<时间戳>`，于是每次都走时间戳分支——而 `build:renderer`
+       * 与 `build:main` 是两条命令、相差几十秒，**每次都误报「后台是旧版本」**。
+       *
+       * 现在两侧共用同一个构建标记（scripts/build-stamp.mjs）：
+       *  · 两侧 id 相同 → 同源，直接放行；
+       *  · 两侧都是 git-N → 计数小的那侧旧，判 stale（真正的跨版本）；
+       *  · 其余情况（无法排序）→ **不报警**，只认"内核明确报错"这一种硬信号。
+       * 宁可少报，也不要每次都吓用户一跳。
+       */
+      if (feId && res.buildId && feId === res.buildId) {
+        setStaleBackend(false);
+        return;
+      }
       if (isGitId(feId) && isGitId(res.buildId)) {
-        // 每次拿到确定结果都显式写一次（ok 也写 false）：早先被误置的假警报会自愈
         setStaleBackend(Number(res.buildId.slice(4)) < Number(feId.slice(4)));
         return;
       }
-      // 回落：旧内核没有 buildId / 无 git 环境——按时间戳比（旧行为）
       if (!res.buildAt) {
         setStaleBackend(staleByTimestamp());
         return;
       }
       const fe = typeof __LYNN_BUILD_AT__ === "string" ? Date.parse(__LYNN_BUILD_AT__) : Number.NaN;
       const be = Date.parse(res.buildAt);
-      setStaleBackend(Number.isFinite(fe) && Number.isFinite(be) && be + 60_000 < fe);
+      // 时间戳只作"同一轮构建内的兜底"：差得够久（>10 分钟）才当作真的换过版本
+      setStaleBackend(Number.isFinite(fe) && Number.isFinite(be) && be + 10 * 60_000 < fe);
     };
     /**
      * 启动竞态（2026-11-27 真机）：界面比内核先就绪，第一发 app.info 常常直接 reject，

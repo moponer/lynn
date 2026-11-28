@@ -1,6 +1,7 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { execSync } from "node:child_process";
+import { readBuildStamp } from "./scripts/build-stamp.mjs";
 import { resolve } from "node:path";
 
 /**
@@ -8,7 +9,23 @@ import { resolve } from "node:path";
  * CI/打包环境没有 git 时回落到时间戳（退回旧行为）。时间戳取自构建机时钟，
  * 跨机器/时钟回拨会把"谁更旧"判错——git 计数才是单调可比的。
  */
+/**
+ * 构建号（2026-11-28）：优先用**共享构建标记**（scripts/build-stamp.mjs），
+ * 让主进程与渲染层拿到同一个 id/时间——两边各算各的会差几十秒，
+ * 而安装目录没有 git，判定退回比时间戳时就误报「后台是旧版本」。
+ */
 function computeBuildId(): string {
+  const shared = readBuildStamp();
+  if (shared?.id) {
+    try {
+      const n = execSync("git rev-list --count HEAD", { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+      // 有 git 时仍用提交计数（单调可比），但时间戳统一走共享标记
+      if (/^\d+$/.test(n)) return `git-${n}`;
+    } catch {
+      /* 无 git：用共享标记的 id */
+    }
+    return shared.id;
+  }
   try {
     const n = execSync("git rev-list --count HEAD", { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
     if (/^\d+$/.test(n)) return `git-${n}`;
@@ -26,7 +43,7 @@ export default defineConfig({
   // 构建号 + 时间戳：前端先用 buildId 判"内核是不是比我旧"，buildId 不可比时退回时间戳（见 App 的 app.info 握手）
   define: {
     __LYNN_BUILD_ID__: JSON.stringify(computeBuildId()),
-    __LYNN_BUILD_AT__: JSON.stringify(new Date().toISOString()),
+    __LYNN_BUILD_AT__: JSON.stringify(readBuildStamp().at),
   },
   build: {
     outDir: "dist/renderer",

@@ -93,3 +93,6 @@ docs/*.md
 # 安装包产物（176MB，不入库；本地交付与验证用，release*/ 同理已忽略）
 deliverables/*.exe
 deliverables/*.zip
+
+# 构建标记（每次构建生成，2026-11-28）
+.build-stamp.json

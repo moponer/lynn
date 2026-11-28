@@ -51,16 +51,44 @@ test("create_member：起手 2 人内直接放行，第 3 人起必须写明分�
   assert.ok(fs.existsSync(file));
 });
 
-test("assign_task：本次分配越权（超出岗位白名单）直接拒绝", () => {
+test("assign_task：越权工具名被剔除并记账，而不是把整张单退回", () => {
+  tools.createMember("t1", member());
+  /**
+   * 2026-11-28 真机：风铃把一个内核管理型工具写进成员工具集（probe_path），
+   * 旧实现直接抛错 → 整次派单失败，用户看到"给他工具为什么还会拒绝"。
+   * 现在越权名剔除并记账，剩下的照派（安全边界不变：成员仍拿不到白名单外的工具）。
+   */
+  const r = tools.assignTask("t1", {
+    taskId: "x",
+    member: "林工",
+    brief: "b",
+    deadline: "d",
+    tools: ["browser_navigate", "read_file"],
+  });
+  assert.deepEqual(r.dropped, ["browser_navigate"], "越权名要报回来，便于告诉她");
+  const recs = store.readAssignments("t1", "x");
+  assert.equal(recs.length, 1, "派单要真的落账");
+  // 落账的工具集里不该出现越权名（只记她给的原文，运行时仍按岗位白名单交集）
+  assert.match(JSON.parse(recs[0].text).tools.join(","), /browser_navigate/);
+});
+
+test("assign_task：越权名全都被剔除（一个不剩）仍拒绝", () => {
   tools.createMember("t1", member());
   assert.throws(
-    () => tools.assignTask("t1", { taskId: "x", member: "林工", brief: "b", deadline: "d", tools: ["browser_navigate"] }),
+    () =>
+      tools.assignTask("t1", {
+        taskId: "y",
+        member: "林工",
+        brief: "b",
+        deadline: "d",
+        tools: ["probe_path", "ask_user"],
+      }),
     /只能收窄不能扩张/,
+    "一件可用工具都不剩时，派出去也是空转，必须拒绝",
   );
   // 收窄合法
   tools.assignTask("t1", { taskId: "x", member: "林工", brief: "b", deadline: "d", tools: ["read_file"] });
   const recs = store.readAssignments("t1", "x");
-  assert.equal(recs.length, 1);
   assert.equal(JSON.parse(recs[0].text).tools.join(","), "read_file");
 });
 

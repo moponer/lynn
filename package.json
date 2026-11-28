@@ -18,8 +18,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.main.json",
     "build:renderer": "vite build",
-    "build:main": "tsc -p tsconfig.main.json && node scripts/copy-assets.mjs",
-    "build": "npm run typecheck && npm run build:renderer && npm run build:main",
+    "build:main": "tsc -p tsconfig.main.json && node scripts/copy-assets.mjs && node scripts/write-main-stamp.mjs",
+    "build": "node scripts/build-stamp.mjs --fresh && npm run typecheck && npm run build:renderer && npm run build:main",
     "test": "npm run build:main && node --test --test-force-exit tests/",
     "test:fast": "npm run build:main && node scripts/split-tests.mjs fast",
     "test:slow": "npm run build:main && node scripts/split-tests.mjs slow",
