@@ -101,8 +101,9 @@ import { errorCopy, shouldMergeError, ERROR_MERGE_WINDOW_MS, type ErrorAction } 
 import { readDocxText } from "./docx-read";
 import { readPptxText } from "./pptx-read";
 import { deriveRejectReason } from "./reject-reason";
-import { deriveMemberTools, capabilityLabel, composeMemberTools } from "./member-capabilities";
+import { deriveMemberTools, capabilityLabel, composeMemberTools, BASELINE_MEMBER_TOOLS } from "./member-capabilities";
 import { extractAcceptance } from "./acceptance-extract";
+import { renderToolCatalog } from "./tool-catalog";
 import { modelSeesImages } from "./vision-capability";
 // 写作规则（2026-11-15 重做）：可选外部插件 humanizer-stream，只往系统提示词里加一段约束，
 // 不改任何模型输出（0.1 的展示层改写已删除）
@@ -1607,6 +1608,9 @@ export class Kernel {
     { member: string; done?: string; next?: string; eta?: string; blockedBy?: string; at: string }
   >();
   /** 心跳巡检（M3-01）：定时器、节流与同批事实去重 */
+  /** 本次派单自动补了哪些工具（给回话用，用完即删；2026-11-28 透明度） */
+  private grantNotes = new Map<string, string>();
+
   private heartbeatTimer: NodeJS.Timeout | null = null;
   /** 秒级探针（2026-11-11）：有成员在跑 1s 一次，只读内存态，零 token / 零 I/O */
   private probeTimer: NodeJS.Timeout | null = null;
@@ -6353,9 +6357,15 @@ export class Kernel {
         mode: String(this.taskStore.get(taskId)?.mode ?? ""),
         assigned,
       });
+      /**
+       * 本次按能力补了哪些（2026-11-28 用户口径：「默认给 + 透明 + 可收窄」）。
+       * 补授权是为了不漏给（漏了整单作废），但要让风铃**看得见**补了什么、
+       * 不满意下次用 dropTools 拿掉——而不是让她猜成员手里有什么。
+       */
       const missing = derived.filter((x) => !allowed.includes(x) && (MEMBER_EXEC_TOOLS as readonly string[]).includes(x));
       if (missing.length) {
         allowed.push(...missing);
+        this.grantNotes.set(taskId, `按任务补了 ${missing.join("、")}`);
         this.log("assign_tools_autogrant", { taskId, member, tools: missing.join(","), by: "capability" });
       }
     }
@@ -7272,7 +7282,14 @@ export class Kernel {
     });
     // 注意：这条 message 会被 startAssignment 直接落成"计划已确认。<message>" 的系统卡，
     // 是给用户看的，别往这里塞给模型的指令（公告提醒走 turnFacts，那才是模型的上下文）。
-    return { ok: true, message: "成员已开工（后台执行），回报后会自动进待审查。" };
+    const grantNote = this.grantNotes.get(taskId) ?? "";
+    this.grantNotes.delete(taskId);
+    return {
+      ok: true,
+      message:
+        "成员已开工（后台执行），回报后会自动进待审查。" +
+        (grantNote ? `\n${grantNote}（按简报能力自动补齐；不需要就下次 dropTools 拿掉，或重派时显式给 tools）。` : ""),
+    };
   }
 
   /**
@@ -9430,7 +9447,15 @@ export class Kernel {
           `方向已错或做不了 → stop_task 带 dismiss=true 关单并如实汇报。不要问用户要不要取消。`;
       }
       case "check_roster": {
-        return JSON.stringify(this.tools.roster(args.teamId ? String(args.teamId) : undefined), null, 2);
+        /**
+         * 花名册 + **成员可用工具目录**（2026-11-28 用户：「也给个工具清单，让他自己选」）。
+         * 挂在返回值里而不是新开一个工具：不增加每轮固定成本，她查班底时顺手就看到。
+         */
+        const roster = this.tools.roster(args.teamId ? String(args.teamId) : undefined);
+        return (
+          JSON.stringify(roster, null, 2) +
+          renderToolCatalog(BASELINE_MEMBER_TOOLS)
+        );
       }
       case "list_tasks": {
         return ledgerTasksJson(this.ledgerView());
