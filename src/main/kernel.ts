@@ -5785,6 +5785,63 @@ export class Kernel {
    * 原来先把工单推到 in_progress 再试，模型没配 / 并发满 / 成员忙时会留下一张
    * 永远"进行中"却没人跑的单——用户实报的"卡住删不掉"就包括这一类。
    */
+  /**
+   * 派单前的"能不能落盘"检查（2026-11-28）。
+   *
+   * 返回 null 表示没问题；返回字符串就是**直接回给风铃**的话（此时不建单）。
+   * 判据与契约闸同源（requiresFileArtifact），区别只在**时机**：
+   * 这里在建单之前，失败成本最低；契约闸仍在后面兜底（防别的入口绕过）。
+   *
+   * 为什么不在派单时直接给它补 write_file：那会让只读成员获得写权限，
+   * 能改自己正在核查的对象——"不自查自改"的边界比省一轮更重要。
+   */
+  private precheckWritableAssignee(
+    teamId: string,
+    member: string,
+    brief: string,
+    acceptance?: string[],
+    mode?: string,
+  ): string | null {
+    /**
+     * 探索单（mode=explore）的交付是**结论**，不要求落文件——实机里"勘察+写一份底稿"
+     * 这类简报也会命中 requiresFileArtifact 的词，但那是软要求，不该因此被拦。
+     */
+    if (mode === "explore") return null;
+    const text = [brief, ...(acceptance ?? [])].join("\n");
+    if (!requiresFileArtifact(text)) return null;
+    if (!teamId) return null; // 没指定团队 = 要新建团队，成员还没定，交给后面的契约闸
+    let profile: { tools?: string[] } | null = null;
+    try {
+      profile = this.teamStore.readMember(teamId, member);
+    } catch {
+      /* 读不到成员就不拦（后面的契约闸还会再看一次） */
+    }
+    const tools = profile?.tools ?? [];
+    const canWrite = tools.some((x) =>
+      ["write_file", "edit_file", "office_write_table", "office_write_docx", "office_write_pptx"].includes(x),
+    );
+    if (!profile || canWrite) return null;
+    let hint = "";
+    try {
+      const mates = teamId
+        ? this.teamStore
+            .listMembers(teamId)
+            .filter((m) => m.tools.some((x) => ["write_file", "edit_file", "run_command", "office_write_table", "office_write_docx"].includes(x)))
+            .map((m) => m.name)
+            .filter((n) => n !== member)
+        : [];
+      hint = mates.length
+        ? `本队能落盘的是：${mates.join("、")}。改派给他们，或把这张单改成"只要结论、不落文件"。`
+        : "本队没有能落盘的成员：先招一个带 write_file 的人，或把这张单改成只要结论。";
+    } catch {
+      hint = "改派给能写文件的成员，或把这张单改成只要结论。";
+    }
+    return (
+      `没派出去：这张单要文件产物，但 ${member} 的岗位白名单里没有写工具（只有 ${tools.join("、") || "无"}）。` +
+      `\n不会给它补写工具——只读成员不该改自己核查的对象。\n${hint}`
+    );
+  }
+
   private startAssignment(p: PendingPlan): string {
     this.tools.assignTask(p.teamId, {
       taskId: p.taskId,
@@ -6318,7 +6375,27 @@ export class Kernel {
       tools: allowed,
       mode: this.taskStore.get(taskId)?.mode,
     });
-    if (!contract.ok) return { ok: false, message: contract.message };
+    if (!contract.ok) {
+      /**
+       * 契约矛盾时的回话（2026-11-28 第二次同类事故）：
+       * 只回一句"契约矛盾"等于把排查丢回给风铃——她得自己翻花名册找谁能写。
+       * 这里直接把**本队能落盘的成员**点出来，一句话就能改派。
+       */
+      let hint = "";
+      try {
+        const mates = this.teamStore
+          .listMembers(teamId)
+          .filter((m) => m.tools.some((x) => ["write_file", "edit_file", "run_command", "office_write_table", "office_write_docx"].includes(x)))
+          .map((m) => m.name);
+        const others = mates.filter((n) => n !== member);
+        hint = others.length
+          ? `本队能落盘的是：${others.join("、")}。改派给他们（assign_task 换 member），或把这张单改成"只要结论不落文件"。`
+          : "本队没有能落盘的成员：先 create_member 招一个带 write_file 的人，或把这张单改成只要结论。";
+      } catch {
+        hint = "改派给能写文件的成员，或把这张单改成只要结论。";
+      }
+      return { ok: false, message: `${contract.message}\n${hint}` };
+    }
     // M3-07：带 draftId 的派单（插件工程师），工作区即草稿区——产物只能写进草稿，
     // 不可能落进生效目录（plugin-host 扫描跳过 `_` 前缀目录，草稿永不自动生效）
     // 成员的读写工作区：插件工坊=草稿区；否则用派单时钉住的会话项目目录（可读写），老单补记后同样落在项目目录
@@ -8572,6 +8649,25 @@ export class Kernel {
         // 简报质量闸（代码层把关，不靠提示词自觉）：目标/完成标准/材料位置/限制缺一退回
         const briefRejection = validateBrief(brief, args.acceptance as string[] | undefined);
         if (briefRejection) return briefRejection;
+        /**
+         * 派单前的"能不能落盘"前置检查（2026-11-28 同类事故第二次）。
+         *
+         * 实机：风铃把"产出《修复记录》"的单派给只有 read_file + run_command 的老陈。
+         * 旧行为是**先把单建好、把契约卡推给用户**，等开工时才由契约闸退回——
+         * 白费一轮、还留下一个废单，用户看到的就是"这个低级问题还没解决吗"。
+         *
+         * 现在在**建单之前**就看一眼：这单要文件产物，而目标成员的岗位白名单里没有任何写工具
+         * → 直接回一句可执行的话（本队谁能落盘 / 或改成只要结论），不建单、不落卡。
+         * 边界没放宽：仍然不给只读成员补写工具（"不自查自改"），只是把失败提前到最便宜的时刻。
+         */
+        const writeGuard = this.precheckWritableAssignee(
+          String(args.teamId ?? "").trim(),
+          member,
+          brief,
+          args.acceptance as string[] | undefined,
+          typeof args.mode === "string" ? args.mode : undefined,
+        );
+        if (writeGuard) return writeGuard;
         /**
          * 编排意图闸（Stage 1）：新单 vs 重派的分流交给纯函数裁定。
          * 影子模式下这里永远返回 null（只记 policy_shadow），不影响既有行为。

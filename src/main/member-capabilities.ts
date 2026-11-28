@@ -81,7 +81,7 @@ export function requiredCapabilities(input: {
 
 /**
  * 能力 → 工具清单。
- * `canWrite=false`（只读岗位）时，写/执行/办公写入**一律不给**，办公只给读。
+ * `canWrite=false`（**真·只读岗位**：既没有写工具也没有 run_command）时，写/执行/办公写入一律不给，办公只给读。
  */
 export function toolsForCapabilities(caps: readonly Capability[], opts: { canWrite: boolean }): string[] {
   const out: string[] = [];
@@ -103,6 +103,15 @@ export function deriveMemberTools(input: {
   mode?: string;
   assigned: readonly string[];
 }): string[] {
+  /**
+   * 谁会写文件：只看**岗位白名单里有没有写工具**（2026-11-28 复核后回到这条）。
+   *
+   * 曾试过"有 run_command 也算能写"，理由是"跑命令本来就能 echo 落盘"。
+   * 但那样会让只读调查员**悄悄获得写权限**——它能改自己正在核查的对象，
+   * "不自查自改"的边界就没了。所以守死这条：没写工具就是没写工具。
+   * 「契约要落盘、成员却写不了」这种矛盾，改在**派单前**就拦下并给出改派建议
+   * （见 kernel.assign_task 的前置检查），不放宽这里。
+   */
   const canWrite =
     input.assigned.includes("write_file") ||
     input.assigned.includes("edit_file") ||

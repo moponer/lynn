@@ -26,25 +26,25 @@ function setup(tools) {
 }
 const briefImpl = "【目标】在 F:\\proj 做出工程骨架，落文件写代码\n【完成标准】文件落盘\n【材料与位置】F:\\proj\n【限制】只动工作区";
 
-test("实现单（要落文件）派给无写工具成员 → 开工时退回指引", async () => {
+test("实现单（要落文件）派给无写工具成员 → 派单当时就退回，并说清改派给谁", async () => {
   const { kernel } = setup(["read_file", "list_dir", "grep", "run_command"]);
   await kernel.init();
+  /**
+   * 2026-11-28 第二次同类事故：旧流程是"先建单 + 推契约卡 → 开工时才退回"，
+   * 白费一轮还留个废单（用户原话「这个低级问题还是没解决吗」）。
+   * 现在在**建单之前**就拦：直接回一句可执行的话，不建单、不落卡。
+   */
   const out = String(kernel.runTool("assign_task", {
     teamId: "t1", taskId: "WO-IMPL", member: "调查员", brief: briefImpl, deadline: "30 分钟", mode: "execute",
   }));
-  const m = out.match(/任务 ID：([A-Za-z0-9_-]+)/);
-  assert.ok(m, out.slice(0, 160));
-  const tid = m[1];
-  const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === tid);
-  assert.ok(plan, "应有契约");
-  kernel.handle("decision.resolve", { id: plan.id, action: "start" });
-  await new Promise((r) => setTimeout(r, 300));
-  const feed = kernel.handle("session.snapshot").feed.map((c) => (c.title ?? "") + (c.text ?? "") + (c.body ?? "")).join("\n");
-  assert.match(feed, /没有写工具|write_file/, "应提示缺写工具: " + feed);
-  assert.match(feed, /run_command 写文件|implementer|只读调查员/, "应给指引");
+  assert.match(out, /没派出去/, "应在派单当时就退回：" + out);
+  assert.match(out, /没有写工具/, "要说清缺什么：" + out);
+  assert.match(out, /改成"只要结论|改派|招一个带 write_file/, "要给出可执行的下一步：" + out);
+  // 不建单、不落契约卡
+  const snap = kernel.handle("session.snapshot");
+  assert.equal(snap.board.decisions.filter((d) => d.kind === "plan").length, 0, "不该留下契约卡");
   await kernel.dispose();
 });
-
 test("实现单派给有写工具成员 → 正常派单", async () => {
   const { kernel } = setup(["read_file", "write_file", "edit_file", "run_command"]);
   await kernel.init();
