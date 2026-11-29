@@ -26,6 +26,13 @@ toolMap: Read=read_file, Bash=run_command, Glob=glob, Grep=grep
 | L3 | 盲点绝对坐标 | 最后手段，必须前后截图验证 |
 | L4 | CDP / DOM / 浏览器自动化 | 仅当应用确实暴露调试端口（Electron/Chromium），Wails 默认没有 |
 
+**调式端口不许写死（2026-11-29 实机）**：本机 9222 常被别的 Electron 应用占用（实测是 Woodkite），
+写死 9222 会让整张单 8 个功能面全判 BLOCKED_ENV，白跑一小时。规则：
+
+1. 启动被测应用时用 --remote-debugging-port=0 让它自己挑端口；
+2. 端口从 <userData>/DevToolsActivePort 第一行读（userData 见启动参数 --user-data-dir，没给就是默认目录）；
+3. 连之前先验身份：GET /json/version 的 Browser 字段或 /json/list 里窗口标题必须是被测应用——对不上就是连错人了；
+4. 端口被占/身份不符 → **换一个空闲端口重来**，这不叫 BLOCKED；只有连换两次仍失败才允许判 BLOCKED_ENV，并写明试过哪些端口、各自返回什么。
 **方法预算：每一层只试一次。同一层连续失败两次，立刻停，升级到下一层或判 BLOCKED；不许换参数、换措辞重试同一层。** 同一卡点（同一失败点/同一证据缺口）第二次出现，禁止再“打回重做”。
 
 ## 可用 GUI 工具（先绑定，再操作）

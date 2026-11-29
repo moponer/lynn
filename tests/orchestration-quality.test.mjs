@@ -362,3 +362,54 @@ test("成员在跑时，计时巡检直接跳过（不花 token）", async () =>
   const realPatrol = logs.includes("metric_patrol_turn");
   assert.equal(realPatrol, false, "成员运行期间不应真正执行计时巡检");
 });
+
+test("环境测不了（BLOCKED_ENV）也要累计卡点，不许反复重派白烧", async () => {
+  /**
+   * 2026-11-29 实机：同一张单两次都因为「9222 被别的应用占用」测不了，
+   * 第一次报【受阻】、第二次报【完成有保留】（正文里 7 个功能面全是 BLOCKED_ENV），
+   * 恰好绕过只认【受阻】的判定 → 卡点不累计 → 又重派一次，共烧约 75 万 token。
+   */
+  const root = tmp();
+  seedModel(root);
+  seedTeam(root);
+  const kernel = new Kernel(root);
+  kernel.handle("config.prefs", { autoStart: false });
+  const tasks = new TaskStore(root);
+  try {
+    await kernel.init();
+  } catch {
+    /* 无模型不影响本测 */
+  }
+  const ws = path.join(root, "proj");
+  fs.mkdirSync(ws, { recursive: true });
+  kernel.handle("project.setRoot", { root: ws });
+  const envBlocked =
+    "【完成有保留】报告已出。核对清单：- [过] A1（报告存在）- [未过] A2（9222 被别的进程占用，8 个功能面 7 个 BLOCKED_ENV）";
+  kernel.memberChatFn = async () => ({
+    content: "",
+    toolCalls: [tc("1", "submit_report", { say: "开工交回", text: envBlocked, evidence: [] })],
+    promptTokens: 10,
+    completionTokens: 5,
+  });
+  const brief = "【目标】实测应用\n【完成标准】有结论\n【材料与位置】工作区\n【限制】只动工作区";
+  const runOnce = async (reworkTaskId) => {
+    const res = kernel.runTool("assign_task", { teamId: "t1", member: "林工", brief, deadline: "30 分钟", ...(reworkTaskId ? { reworkTaskId } : {}) });
+    const id = (String(res).match(/任务 ID：(task-[a-z0-9-]+)/) || [])[1];
+    if (!id) return null;
+    const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === id);
+    if (plan) kernel.handle("decision.resolve", { id: plan.id, action: "start" });
+    const s2 = Date.now();
+    while (Date.now() - s2 < 8000) {
+      if (!kernel.memberRuns.has(id) && ["in_review", "done", "blocked", "canceled"].includes(tasks.get(id)?.status)) break;
+      await new Promise((rr) => setTimeout(rr, 40));
+    }
+    await new Promise((rr) => setTimeout(rr, 80));
+    return id;
+  };
+  const id = await runOnce();
+  assert.ok(id, "首次派单应成功");
+  await runOnce(id);
+  const rec = tasks.get(id);
+  assert.ok((rec?.blockerHistory?.length ?? 0) >= 2, "两次环境受阻应累计卡点：" + JSON.stringify(rec?.blockerHistory));
+  await kernel.dispose();
+});

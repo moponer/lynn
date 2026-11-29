@@ -5105,7 +5105,18 @@ export class Kernel {
      * 卡点指纹（2026-11-20 P2）：同一失败点连续两次 → 停手。
      * 只在成员自己标【受阻】/【缺上下文】时记；普通"完成"回报不参与。
      */
-    if (stuckReportState) {
+    /**
+     * 环境测不了也算卡点（2026-11-29 实机，花掉约 75 万 token 的那个死循环）。
+     *
+     * 那次：测试员第一次报【受阻】→ 记一次卡点；第二次改报【完成有保留】，
+     * 正文里 7 个功能面全是 BLOCKED_ENV（9222 被别的应用占了），
+     * 恰好绕过了"只认【受阻】标记"的判定 → 卡点不累计 → 允许重派 → 又跑 27 万。
+     *
+     * 所以：**正文里出现 BLOCKED_ENV / BLOCKED_HARNESS 也算受阻**，
+     * 一起累计卡点指纹；连续两次同样的环境墙，就该停手升级，而不是再演一遍。
+     */
+    const envBlocked = /BLOCKED_ENV|BLOCKED_HARNESS/i.test(text);
+    if (stuckReportState || envBlocked) {
       // dedupe=false：成员每次回报受阻是本轮独立失败，必须累计（重做后再受阻要能收敛停手）
       const blocker = this.taskStore.noteBlocker(taskId, blockerFingerprint(text, "report"), undefined, false);
       if (blocker.repeated) {
