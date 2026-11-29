@@ -10918,6 +10918,29 @@ export class Kernel {
     return [...COMPACT_TOOL_JSON.filter((t) => keep.has(t.function.name)), ...extra];
   }
 
+  /**
+   * 验收轮工具面（2026-11-29）：只留验收真要用的那几件。
+   *
+   * 巡检面（patrolTools）是 13 件 / 4815 字符，而验收要做的其实只有：
+   * 读产物 → 逐条对 → 收或打回 → 给她一句汇报。
+   * 建队/招人/解散/公告/催办/记忆全都不该出现在验收这一轮里——
+   * 既省固定成本，也少一类"验收时手滑改了别的东西"的可能。
+   */
+  private reviewTools(): ToolSchema[] {
+    const keep = new Set([
+      "read_artifact",
+      "accept_or_reject",
+      "assign_task",
+      "stop_task",
+      "report_to_user",
+      "ask_user",
+    ]);
+    const extra = [...this.l1.toolSchemas(), ...this.mcp.schemas()].sort((a, b) =>
+      a.function.name.localeCompare(b.function.name),
+    );
+    return [...COMPACT_TOOL_JSON.filter((t) => keep.has(t.function.name)), ...extra];
+  }
+
   /** 工具面里实际有哪些名字（诊断/测试用） */
   toolNames(): string[] {
     return this.allTools().map((t) => t.function.name);
@@ -11609,6 +11632,8 @@ export class Kernel {
     } catch {
       /* 探测出问题就照常发（由端点自己拒绝），不因为探测失败挡用户的图 */
     }
+    /** 这轮是不是验收轮（下面会把 reviewTurnTaskId 清空，先记住） */
+    const inReviewTurn = this.reviewTurnTaskId !== null;
     /**
      * 验收轮精简上下文（2026-11-29，开关 reviewCompact，默认关）。
      *
@@ -11672,7 +11697,14 @@ export class Kernel {
        * 本回合固定的工具面（2026-11-17 B5）：循环内外都用同一份，前缀不因末轮而变。
        * 巡检回合用精简面（不建队/不招人/不解散/不发插件/不写草稿/不删记忆），其余用全量。
        */
-      const toolList = patrol ? this.patrolTools() : this.allTools();
+      /**
+       * 验收轮用更窄的工具面（2026-11-29）：验收只需要"读产物→判定→汇报"，
+       * 用不着建队/招人/公告/记忆。巡检面 4815 字符 → 验收面约 2300 字符。
+       */
+      const toolList = inReviewTurn ? this.reviewTools() : patrol ? this.patrolTools() : this.allTools();
+      if (inReviewTurn) {
+        this.log("review_tools_trim", { tools: toolList.length, chars: JSON.stringify(toolList).length });
+      }
       /** 本回合消息的起点：折叠只折这之后的工具往返，历史前缀原样（缓存不被折碎） */
       const foldFrom = messages.length;
       for (let round = 0; round < maxRounds; round++) {
