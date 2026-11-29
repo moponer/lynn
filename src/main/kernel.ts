@@ -9750,6 +9750,18 @@ export class Kernel {
         return this.registerReport(teamId, taskId, member, text, (args.evidence as string[]) ?? []);
       }
       case "accept_or_reject": {
+        /**
+         * 幂等闸（2026-11-29 实机）：同一张单被验收了两次，
+         * 群里就出现两张一模一样的「验收通过 · 复盘记录员」卡——用户看到的是重复动作。
+         * 已归档/已取消的单再来一次，直接回一句话，不重复落卡、不重复记账。
+         */
+        {
+          const already = this.taskStore.get(String(args.taskId));
+          if (already && (already.status === "done" || already.status === "canceled")) {
+            return `${args.taskId} 已经是「${already.status === "done" ? "已归档" : "已取消"}」状态，这次验收没有执行（不重复落卡）。` +
+              "要改结论就重派新单；不要对同一张单反复验收。";
+          }
+        }
         /** 阶段账的收尾提示（推进结果回给模型，让它知道还剩哪一段没走完） */
         let stageTail = "";
         // 硬闸：有产物的单，验收前必须 read_artifact 看过正文。实机她只看
