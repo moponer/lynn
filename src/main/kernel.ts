@@ -9757,7 +9757,12 @@ export class Kernel {
          */
         {
           const already = this.taskStore.get(String(args.taskId));
-          if (already && (already.status === "done" || already.status === "canceled")) {
+          /**
+           * 只拦 **accept**：已归档的单再验收一次只会重复落卡。
+           * 打回（reject）走原有状态校验——那里已有更具体的回执（"打回已 done 的单"），
+           * 在这里一并吞掉会把那条更准确的话覆盖成泛泛一句。
+           */
+          if (args.verdict === "accept" && already && (already.status === "done" || already.status === "canceled")) {
             return `${args.taskId} 已经是「${already.status === "done" ? "已归档" : "已取消"}」状态，这次验收没有执行（不重复落卡）。` +
               "要改结论就重派新单；不要对同一张单反复验收。";
           }
