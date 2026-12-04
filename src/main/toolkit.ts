@@ -1249,10 +1249,15 @@ export class Toolkit {
     if (input.include) argv.push("-g", input.include);
     argv.push("--", input.pattern, input.base);
 
-    let r: { exitCode?: number; stdout?: string };
+    /**
+     * 超时 20s（2026-12-04 实机）：**安装后第一次**调用 rg，Windows Defender 会扫这个
+     * 5MB 新二进制，实测一次 9.1s；热态只要 120~190ms。给足冷启动余量，
+     * 超时也不当失败——有部分输出就返回部分并注明。
+     */
+    let r: { exitCode?: number; stdout?: string; timedOut?: boolean };
     try {
       r = await execa(bin, argv, {
-        timeout: 10_000,
+        timeout: 20_000,
         reject: false,
         windowsHide: true,
         maxBuffer: 8 * 1024 * 1024,
@@ -1262,7 +1267,8 @@ export class Toolkit {
     }
     // 1 = 没有匹配；2 = 出错（模式/路径不合法）——后者交给 JS 实现去解释
     if (r.exitCode === 2) return null;
-    if (r.exitCode === 1) return "没有匹配行。";
+    if (r.exitCode === 1 && !r.timedOut) return "没有匹配行。";
+    if (r.timedOut && !String(r.stdout ?? "").trim()) return null;
 
     const hits: string[] = [];
     for (const rec of String(r.stdout ?? "").split(/\r?\n/)) {
@@ -1276,9 +1282,9 @@ export class Toolkit {
       hits.push(this.displayPath(file) + ":" + m[1] + ": " + m[2].slice(0, 200));
     }
     const more =
-      hits.length >= LIMIT
+      (hits.length >= LIMIT
         ? "\n…（已到 " + LIMIT + " 行上限，可能还有更多；加 include 或缩小 path 再搜）"
-        : "";
+        : "") + (r.timedOut ? "\n…（检索超时被截断，结果可能不全：缩小 path 或加 include 再搜）" : "");
     return hits.length ? hits.join("\n") + more : "没有匹配行。";
   }
 
