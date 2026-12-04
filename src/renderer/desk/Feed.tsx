@@ -195,9 +195,9 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
  *    （那条选择器更具体），点了「展开全文」还是半截、还看不到滚动条；
  *  - 双击正文即可展开 / 收起，按钮旁写明这条捷径（按钮本身也留着，键盘可达）。
  */
-function FoldBody({ text }: { text: string }) {
+function FoldBody({ text, defaultOpen = false }: { text: string; defaultOpen?: boolean }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   /**
    * 折叠阈值（2026-11-27 用户真机反馈：还是长篇大论）。
    * 原来按 420 字判断——493 字的验收总结会整段铺开，一屏就是一面字墙。
@@ -826,7 +826,9 @@ const FeedRow = memo(function FeedRow({
                   <span className="caret" />
                 </>
               ) : (
-                <FoldBody text={c.text ?? ""} />
+                /* 风铃自己的回复默认展开（2026-12-04 用户口径）：她的话就是结论，
+                   每次都要手点"展开全文"是多余动作；要收起仍可点按钮。 */
+                <FoldBody text={c.text ?? ""} defaultOpen />
               )}
               <DetailFold text={c.detail} />
             </div>

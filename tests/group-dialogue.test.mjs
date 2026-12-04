@@ -176,8 +176,9 @@ test("成员提问叫醒风铃；她 reply_member 回答，回答进群也进成
     );
     const feed = kernel.handle("session.snapshot").feed;
     assert.ok(
-      // 2026-11-27：去掉了「答你刚才那句（下一轮生效）」这种系统腔，改成人话（nudgeLine）
-      feed.some((c) => c.kind === "lynn" && /我回 审计员/.test(c.text ?? "")),
+      // 2026-11-27：去掉「答你刚才那句（下一轮生效）」系统腔，改人话（nudgeLine）；
+      // 2026-12-04：@ 已指明对象，正文不再重复人名 → 回答读作「回复：「按含税口径…」」
+      feed.some((c) => c.kind === "lynn" && /回复/.test(c.text ?? "") && /含税/.test(c.text ?? "")),
       "回答要作为她的话落群（不是系统提示）",
     );
     assert.equal(kernel.questionPending.size, 0, "答完就该从待答队列里消失");

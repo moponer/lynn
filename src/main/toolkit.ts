@@ -431,6 +431,34 @@ const DANGEROUS: { re: RegExp; why: string }[] = [
   { re: /\bnc\s+.*-e\b|\bncat\s+.*-e\b/i, why: "反弹 shell" },
 ];
 
+/**
+ * 递归扫盘（2026-12-04 用户口径）：这类命令在几十万文件的目录上**必然**把主进程拖住、
+ * 或撞 120s 超时白烧一个回合。要递归找东西有专门工具（grep / glob），它们会跳过
+ * node_modules/.git/target 等重目录，还有时间与条目上限。
+ *
+ * 只针对**读**类递归；删除类（del /s、rmdir /s）仍归 DANGEROUS 走审批，不在这里拦。
+ */
+const RECURSIVE_SCAN: { re: RegExp; tool: string }[] = [
+  { re: /\b(?:get-childitem|gci)\b[^\n]*\s-recurs(e|ion)\b/i, tool: "glob 或 grep" },
+  { re: /\bdir\b[^\n|&]*\s\/s\b/i, tool: "glob 或 grep" },
+  { re: /\bls\b[^\n|]*\s-(?:[a-z]*R)[a-z]*\b/, tool: "glob 或 grep" },
+  { re: /\bls\b[^\n|]*--recursive\b/i, tool: "glob 或 grep" },
+  { re: /\bfind\s+(?:\.|\/|[A-Za-z]:)[^\n|]*\s-(?:name|type|iname)\b/i, tool: "glob 或 grep" },
+  { re: /\btree\s+\/[a-z]*f\b/i, tool: "glob 或 list_dir" },
+];
+
+/** 命中递归扫盘就返回替代建议；返回 null = 不拦 */
+export function recursiveScanHint(command: string): string | null {
+  const hit = RECURSIVE_SCAN.find((r) => r.re.test(command));
+  if (!hit) return null;
+  return (
+    `已拒绝执行：这条命令是递归扫盘，在几十万文件的目录上会拖死主进程或超时白烧一轮。\n` +
+    `递归找**内容**用 grep（pattern 可为正则），找**文件名**用 glob（如 **/*.ts）；` +
+    `只想看一层用 list_dir。它们会自动跳过 node_modules/.git/target/dist 等重目录。\n` +
+    `确实需要递归列目录时，改用 ${hit.tool} 并把范围收窄到具体子目录。`
+  );
+}
+
 /** 出站动作（只审计不拦）：真正的拦截要靠域名白名单，那是后续的事 */
 const OUTBOUND = /\b(curl|wget|ssh|scp|sftp|ftp|telnet|nc|ncat|Invoke-WebRequest|iwr|git\s+clone|npm\s+(i|install|publish))\b|https?:\/\//i;
 
@@ -1172,7 +1200,108 @@ export class Toolkit {
     return list.length ? list.slice(0, 200).join("\n") + tail : "没有匹配的文件。" + tail;
   }
 
-  grep(args: Record<string, unknown>): string {
+  /**
+   * ripgrep 的位置（2026-12-04）：随包分发在 vendor/ripgrep/rg.exe。
+   *
+   * 为什么换掉原来的实现：原来 grep 是**主进程里的同步 JS 递归遍历**，
+   * 作者注释里已承认「两个成员并行调用就把主进程按死」。现在走 ripgrep：
+   * 子进程异步执行、天然尊重 .gitignore、跳过二进制、速度快一到两个数量级。
+   * 找不到二进制就退回旧实现（grepFallback），保证功能不丢。
+   */
+  private rgBin(): string | null {
+    const exe = process.platform === "win32" ? "rg.exe" : "rg";
+    const candidates = [
+      // dist/main/toolkit.js → ../../vendor/ripgrep（开发态与打包态布局一致：asar 关闭）
+      path.join(__dirname, "..", "..", "vendor", "ripgrep", exe),
+      path.join(process.cwd(), "vendor", "ripgrep", exe),
+    ];
+    for (const c of candidates) {
+      try {
+        if (fs.existsSync(c)) return c;
+      } catch {
+        /* 继续找下一个 */
+      }
+    }
+    return null;
+  }
+
+  /** 用 ripgrep 搜；返回 null 表示"这条路径不可用，请退回 JS 实现" */
+  private async grepWithRg(
+    bin: string,
+    input: { pattern: string; include: string; base: string; caseSensitive: boolean },
+  ): Promise<string | null> {
+    const LIMIT = 120;
+    const argv = [
+      "--line-number",
+      "--no-heading",
+      "--with-filename",
+      "--null",
+      "--color",
+      "never",
+      "--max-columns",
+      "200",
+      "--max-columns-preview",
+      "--no-messages",
+    ];
+    if (!input.caseSensitive) argv.push("-i");
+    // 与 JS 实现同一套"重目录不扫"口径（rg 默认也认 .gitignore，这里再显式挡一层）
+    for (const d of HEAVY_DIRS) argv.push("-g", "!**/" + d + "/**");
+    if (input.include) argv.push("-g", input.include);
+    argv.push("--", input.pattern, input.base);
+
+    let r: { exitCode?: number; stdout?: string };
+    try {
+      r = await execa(bin, argv, {
+        timeout: 10_000,
+        reject: false,
+        windowsHide: true,
+        maxBuffer: 8 * 1024 * 1024,
+      });
+    } catch {
+      return null; // 起不来（缺 DLL / 被杀）：退回 JS
+    }
+    // 1 = 没有匹配；2 = 出错（模式/路径不合法）——后者交给 JS 实现去解释
+    if (r.exitCode === 2) return null;
+    if (r.exitCode === 1) return "没有匹配行。";
+
+    const hits: string[] = [];
+    for (const rec of String(r.stdout ?? "").split(/\r?\n/)) {
+      if (!rec || hits.length >= LIMIT) break;
+      const nul = rec.indexOf("\u0000");
+      if (nul < 0) continue;
+      const file = rec.slice(0, nul);
+      const rest = rec.slice(nul + 1);
+      const m = /^(\d+):([\s\S]*)$/.exec(rest);
+      if (!m) continue;
+      hits.push(this.displayPath(file) + ":" + m[1] + ": " + m[2].slice(0, 200));
+    }
+    const more =
+      hits.length >= LIMIT
+        ? "\n…（已到 " + LIMIT + " 行上限，可能还有更多；加 include 或缩小 path 再搜）"
+        : "";
+    return hits.length ? hits.join("\n") + more : "没有匹配行。";
+  }
+
+  async grep(args: Record<string, unknown>): Promise<string> {
+    const pattern = String(args.pattern ?? "");
+    if (!pattern) throw new Error("pattern 不能为空");
+    const include = typeof args.include === "string" ? args.include.trim() : "";
+    const scope = args.path === undefined || args.path === "" ? "." : String(args.path);
+    const base = resolveReadable(this.root, this.getReadRoots(), scope).full;
+    const bin = this.rgBin();
+    if (bin) {
+      const out = await this.grepWithRg(bin, {
+        pattern,
+        include,
+        base,
+        caseSensitive: args.caseSensitive === true,
+      });
+      if (out !== null) return out;
+    }
+    return this.grepFallback(args);
+  }
+
+  private grepFallback(args: Record<string, unknown>): string {
     const pattern = String(args.pattern ?? "");
     if (!pattern) throw new Error("pattern 不能为空");
     const caseSensitive = args.caseSensitive === true;
@@ -1316,6 +1445,12 @@ export class Toolkit {
         this.onAudit?.({ kind: "cmd_blocked", command, why: d.why, cwd });
         return `已拒绝执行：${d.why}。这类命令不会自动执行（纵深防御规则，不是 OS 沙箱）。`;
       }
+    }
+    // 1.5) 递归扫盘：拦住"读"类递归，给替代工具（2026-12-04）
+    const scanHint = recursiveScanHint(command);
+    if (scanHint) {
+      this.onAudit?.({ kind: "cmd_blocked", command, why: "recursive_scan", cwd });
+      return scanHint;
     }
     // 2) 路径逃逸：**先判边界再问人**。越界的命令根本不会执行，
     //    以前顺序反过来，先弹一张审批卡、用户点了头再拒——白打扰一次。
@@ -2550,7 +2685,7 @@ export const TOOLKIT_SCHEMAS = [
     function: {
       name: "grep",
       description:
-        "在工作区文本文件里按正则搜行，返回 文件:行号: 内容。默认忽略大小写、跳过 node_modules/.git；最多返回 120 行（到上限会在末尾说明）。用 include 限定文件类型比事后过滤省事。",
+        "在工作区文本文件里按正则搜行，返回 文件:行号: 内容。默认忽略大小写、跳过 node_modules/.git 等重目录；最多 120 行（到上限会说明）。**大目录找内容优先用它，别递归扫盘**。include 限定类型更省。",
       parameters: {
         type: "object",
         properties: {
@@ -2568,7 +2703,7 @@ export const TOOLKIT_SCHEMAS = [
     function: {
       name: "run_command",
       description:
-        "在工作区内执行一条命令（120s 超时，输出截断 8K；明显破坏性命令会被拒绝）。cwd 仅可指向工作区或用户已授权的可写根。",
+        "在工作区内执行一条命令（120s 超时，输出截断 8K）。**递归找东西用 grep/glob**——dir /s、Get-ChildItem -Recurse 会被拒。cwd 仅在工作区或已授权根。",
       parameters: {
         type: "object",
         properties: {

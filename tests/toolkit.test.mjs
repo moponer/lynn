@@ -88,8 +88,8 @@ test("glob 与 grep 在边界内工作", async () => {
   assert.match(t.glob({ pattern: "**/*.ts" }), /src\/a\.ts/);
   assert.match(t.glob({ pattern: "src/*.ts" }), /src\/a\.ts/);
   assert.doesNotMatch(t.glob({ pattern: "src/*.ts" }), /deep\/b\.ts/);
-  assert.match(t.grep({ pattern: "needle" }), /src\/a\.ts:1:/);
-  assert.equal(t.grep({ pattern: "不存在的词" }), "没有匹配行。");
+  assert.match(await t.grep({ pattern: "needle" }), /src\/a\.ts:1:/);
+  assert.equal(await t.grep({ pattern: "不存在的词" }), "没有匹配行。");
 });
 
 test("可写附加根：write_file/edit_file 能落到授权根；没授权的仍拒", async () => {
@@ -110,12 +110,12 @@ test("可写附加根：write_file/edit_file 能落到授权根；没授权的�
   await assert.rejects(() => t.writeFile({ path: path.join(tmp(), "no.txt"), content: "x" }), /路径越界/);
 });
 
-test("grep/glob 认已授权的只读根（不再只认工作区）", () => {
+test("grep/glob 认已授权的只读根（不再只认工作区）", async () => {
   const root = tmp();
   const ro = tmp();
   fs.writeFileSync(path.join(ro, "a.ts"), "const needle = 1;\n");
   const t = new Toolkit(root, { readRoots: [ro] });
-  assert.match(t.grep({ pattern: "needle", path: ro }), /a\.ts:1:/);
+  assert.match(await t.grep({ pattern: "needle", path: ro }), /a\.ts:1:/);
   assert.match(t.glob({ pattern: "**/*.ts" }), /a\.ts/);
 });
 

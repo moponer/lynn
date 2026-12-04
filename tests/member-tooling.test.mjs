@@ -82,8 +82,8 @@ test("glob / grep：可授权、能发下来、在工作区里真能跑", async 
   fs.writeFileSync(path.join(root, "src", "deep", "b.ts"), "没有命中\n", "utf-8");
   const tk = new Toolkit(root);
   assert.match(tk.glob({ pattern: "**/*.ts" }), /src\/a\.ts/, "glob 能按模式找文件");
-  assert.match(tk.grep({ pattern: "needle", include: "**/*.ts" }), /src\/a\.ts:1:/, "grep 能按类型搜内容");
-  assert.doesNotMatch(tk.grep({ pattern: "needle", include: "**/*.md" }), /a\.ts/, "include 真的在收窄范围");
+  assert.match(await tk.grep({ pattern: "needle", include: "**/*.ts" }), /src\/a\.ts:1:/, "grep 能按类型搜内容");
+  assert.doesNotMatch(await tk.grep({ pattern: "needle", include: "**/*.md" }), /a\.ts/, "include 真的在收窄范围");
 });
 
 test("成员循环里真的调得到 glob：结果回到模型，不会被判未知工具", async () => {

@@ -33,6 +33,9 @@ files:
   # 那是本机调试产物，不能跟着安装包发出去（截图里可能带着用户的界面内容）。
   - "!dist/_tmp/**"
   - agent/**/*
+  # 随包分发的二进制（2026-12-04）：vendor/ripgrep/rg.exe —— grep 工具走 ripgrep，
+  # 零网络依赖下不能运行时下载，所以打进包（5.1MB，MIT/Unlicense 可再分发）。
+  - vendor/**/*
   - assets/**/*
   # 内置壁纸（2026-11-20）：4 图 + 4 视频，随应用发布；设置页直接可选
   - builtin-wallpapers/**/*

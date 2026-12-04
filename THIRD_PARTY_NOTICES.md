@@ -849,3 +849,10 @@ zwitch@2.0.4
 <!-- AUTO-DEPS END -->
 
 重新生成：`node scripts/gen-notices.mjs`
+
+## ripgrep 14.1.0
+
+- 位置：`vendor/ripgrep/rg.exe`（Windows x64）
+- 许可：MIT / Unlicense（双许可）
+- 来源：https://github.com/BurntSushi/ripgrep
+- 用途：成员 `grep` 工具的内容检索执行体。

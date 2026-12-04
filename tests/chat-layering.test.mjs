@@ -39,7 +39,8 @@ test("nudgeLine：技术指令不把原文倒进气泡，只说一句人话", ()
   });
   assert.ok(!line.includes("[System."), "命令原文不能进气泡：" + line);
   assert.ok(!line.includes("下一轮生效"), "系统腔不能进气泡：" + line);
-  assert.match(line, /办公文档工程师/);
+  // 2026-12-04：@ 已指明对象，正文不许再重复人名
+  assert.ok(!line.includes("办公文档工程师"), "正文不该重复人名（@ 已指明）：" + line);
   assert.ok(line.length < 60, "应当是一句短话：" + line.length);
 });
 
@@ -50,7 +51,7 @@ test("nudgeLine：普通人话取第一句，带引号", () => {
     mode: "nudge",
     byUser: false,
   });
-  assert.match(line, /我跟 林工 说/);
+  assert.ok(!line.includes("林工"), "正文不该重复人名（@ 已指明）：" + line);
   assert.match(line, /别重新调研/);
   assert.ok(!line.includes("后面还有别的"), "只取第一句");
 });
@@ -58,6 +59,7 @@ test("nudgeLine：普通人话取第一句，带引号", () => {
 test("nudgeLine：用户转达与回话分开说", () => {
   const byUser = nudgeLine({ member: "林工", text: "快点收尾。", mode: "nudge", byUser: true });
   assert.match(byUser, /转达/);
-  const reply = nudgeLine({ member: "林工", text: "用 write_file 写。", mode: "reply", byUser: false });
-  assert.match(reply, /回 林工/);
+  const reply = nudgeLine({ member: "林工", text: "先读一遍再改。", mode: "reply", byUser: false });
+  assert.match(reply, /回复/);
+  assert.ok(!reply.includes("林工"), "正文不该重复人名：" + reply);
 });
