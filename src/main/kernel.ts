@@ -6307,6 +6307,72 @@ export class Kernel {
    * 只要它跑到了 turns>0 且工单没被取消/完成，就认为值得续；
    * 连续续 {@link AUTO_EXTEND_MAX} 次还走不完，才交回风铃换人/换策略。
    */
+  /**
+   * 受阻就换人/换策略（2026-12-07 用户口径：「成员主动提出无法继续，可以换人或换策略，
+   * 而不是中断等用户来决定」）。
+   *
+   * 触发点：任何走 escalateBlockedToLynn 的卡住（受阻 / 续跑用尽 / 超时）。
+   * 顺序：优先**换一个更能干的成员**（同队有写/执行工具、非验收员）；没有合适的人
+   * 就用原成员**换做法**重派（简报里明确"别重复上一轮的步骤"）。
+   * 连换 2 次仍卡住才真正升级给她（她也不许问用户"要不要继续"）。
+   */
+  private trySwitchStrategy(taskId: string, reason: string): boolean {
+    const rec = this.taskStore.get(taskId);
+    if (!rec || !rec.teamId || !rec.member) return false;
+    if (rec.status === "done" || rec.status === "canceled") return false;
+    const MAX = 2;
+    if ((rec.strategySwitches ?? 0) >= MAX) return false;
+
+    let next = rec.member;
+    try {
+      const mate = this.teamStore
+        .listMembers(rec.teamId)
+        .find(
+          (m) =>
+            m.name !== rec.member &&
+            !m.acceptor &&
+            (m.tools ?? []).includes("write_file") &&
+            (m.tools ?? []).includes("run_command"),
+        );
+      if (mate) next = mate.name;
+    } catch {
+      /* 读不到成员就继续用原成员换做法 */
+    }
+
+    const n = this.taskStore.bumpStrategySwitch(taskId);
+    if (!n) return false;
+    const thread = rec.threadId ?? this.currentThreadId;
+    const switchedMember = next !== rec.member;
+    this.log("strategy_switch", { taskId, from: rec.member, to: next, round: n, swapped: switchedMember });
+    if (thread) {
+      this.cardTo(thread, {
+        kind: "system",
+        badge: "换策略",
+        jobId: taskId,
+        text: switchedMember
+          ? `${rec.member} 卡住了（${reason}）：换 ${next} 接手，换人换做法继续（第 ${n}/${MAX} 次），不用你决定。`
+          : `${rec.member} 卡住了（${reason}）：换一种做法继续（第 ${n}/${MAX} 次），不用你决定。`,
+      });
+    }
+    const kick = this.dispatchMember(
+      rec.teamId,
+      taskId,
+      next,
+      `${rec.brief ?? ""}\n\n【换策略 · 第 ${n} 次】上一轮在这里卡住：${reason}。` +
+        "换一种做法，**不要重复上一轮的步骤**：先读已写产物与实际报错，再决定换工具/换路径/拆小/改验收口径；" +
+        "确实做不到就说明缺什么外部条件（不要笼统说受阻）。",
+      "续跑（无硬截止）",
+      undefined,
+      undefined,
+      undefined,
+    );
+    if (!kick.ok) {
+      this.log("strategy_switch_failed", { taskId, message: kick.message });
+      return false;
+    }
+    return true;
+  }
+
   private autoExtendRun(input: {
     teamId: string;
     taskId: string;
@@ -7812,6 +7878,8 @@ export class Kernel {
    * 每单只注入一次（重做时清掉），正在生成时不叠加新回合。
    */
   private escalateBlockedToLynn(taskId: string, reason: string, owner?: string): void {
+    // 先自救：换人/换做法（2026-12-07），换不动才真正升级
+    if (this.trySwitchStrategy(taskId, reason)) return;
     // 每单只注入一次（一次性集合统一由 insp 持有）
     if (!this.insp.firstTimeBlocked(taskId)) return;
     // 本群已终止：卡住也不许把她叫回来（2026-11-15）
@@ -7830,7 +7898,8 @@ export class Kernel {
         `③ 方向或方法错了 → **换策略**：拆小、换做法、换验收口径，再派；` +
         `④ 目标本身不成立 → stop_task 带 dismiss=true 关单，并用 report_to_user 如实汇报（说清为什么做不了）；` +
         `⑤ 已有回报 → review_result / accept_or_reject 验收。` +
-        `只有"必须由用户提供的业务口径/外部资源"才 ask_user，而且要一次问清缺口。`,
+        `只有"必须由用户提供的业务口径/外部资源"才 ask_user：一次问清缺口并给 A/B/C 选项与各自影响，` +
+        `**不要用「说继续」这种口令式请示**（用户回「继续」不等于授权）。`,
       undefined,
       { internal: true, ephemeral: true },
     );

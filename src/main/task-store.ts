@@ -211,6 +211,8 @@ export interface TaskRecord {
    * 记在这里是为了"有进展就续、连续续不动才换人"，而不是一用尽就停下来问用户。
    */
   autoExtends?: number;
+  /** 换策略次数（2026-12-07）：成员受阻时自动换人/换做法，连续换不动才升级 */
+  strategySwitches?: number;
 }
 
 export class TaskConflictError extends Error {
@@ -723,6 +725,16 @@ export class TaskStore {
     rec.updatedAt = new Date().toISOString();
     this.write(rec);
     return rec.autoExtends;
+  }
+
+  /** 换策略计数 +1，返回新值 */
+  bumpStrategySwitch(id: string): number {
+    const rec = this.get(id);
+    if (!rec) return 0;
+    rec.strategySwitches = (rec.strategySwitches ?? 0) + 1;
+    rec.updatedAt = new Date().toISOString();
+    this.write(rec);
+    return rec.strategySwitches;
   }
 
   blockerStreak(id: string): number {
