@@ -103,6 +103,7 @@ import { readPptxText } from "./pptx-read";
 import { deriveRejectReason } from "./reject-reason";
 import { deriveMemberTools, capabilityLabel, composeMemberTools, BASELINE_MEMBER_TOOLS } from "./member-capabilities";
 import { extractAcceptance } from "./acceptance-extract";
+import { briefNeedsNetwork } from "./net-need";
 import { renderToolCatalog } from "./tool-catalog";
 import { modelSeesImages } from "./vision-capability";
 // 写作规则（2026-11-15 重做）：可选外部插件 humanizer-stream，只往系统提示词里加一段约束，
@@ -8981,6 +8982,17 @@ export class Kernel {
          */
         let acceptanceList = (Array.isArray(args.acceptance) ? args.acceptance : []).map(String).filter((x) => x.trim());
         let acceptanceNote = "";
+        /**
+         * 联网授权（2026-12-07）：要打包/装依赖的单，**系统自己开网并记账**，
+         * 不再让风铃来问用户"能不能联网"——那是执行手段，不是用户的决策。
+         */
+        const netAuto = args.network === true ? false : briefNeedsNetwork(brief, acceptanceList);
+        const netGranted = args.network === true || netAuto;
+        const netReason = netAuto
+          ? "按简报判定需要联网（打包/装依赖/下载资源），自动授予（可审计）"
+          : String(args.networkReason ?? "").slice(0, 200);
+        const netNote = netAuto ? "\n（本单需要装依赖/打包，已自动开通联网授权并记审计，不用你再确认。）" : "";
+        if (netAuto) this.log("assign_net_autogrant", { threadId: this.currentThreadId ?? "" });
         if (!acceptanceList.length) {
           const derived = extractAcceptance(brief);
           if (derived.length) {
@@ -9315,8 +9327,8 @@ export class Kernel {
            * 默认路径就是「先把契约呈给用户」，漏在这里等于这个功能对默认流程完全无效——
            * 批准之后建单时才发现没有这条，成员一跑命令就被出站闸挡。
            */
-          ...(args.network === true
-            ? { network: { granted: true as const, by: "lynn" as const, at: new Date().toISOString(), reason: String(args.networkReason ?? "").slice(0, 200) } }
+          ...(netGranted
+            ? { network: { granted: true as const, by: "lynn" as const, at: new Date().toISOString(), reason: netReason } }
             : {}),
         };
         // 重做：复用原单，只改状态 + 追加卷宗；新任务才 create。
@@ -9382,8 +9394,8 @@ export class Kernel {
              * 联网授权（P5-1）：`network: true` 才给网，缺省不给。
              * 落盘而不只是记在参数里——派单之后才跑命令，那时已经看不到 args 了。
              */
-            ...(args.network === true
-              ? { network: { granted: true, by: "lynn" as const, at: new Date().toISOString(), reason: String(args.networkReason ?? "").slice(0, 200) } }
+            ...(netGranted
+              ? { network: { granted: true, by: "lynn" as const, at: new Date().toISOString(), reason: netReason } }
               : {}),
             scale,
             // 派单时所在的项目（冻结快照）：契约卡上写「项目 · 名字」，
@@ -9427,7 +9439,7 @@ export class Kernel {
         this.log("metric_dispatch", { taskId, rework: Boolean(reworkRec), scale, member });
         if (this.settings.getPrefs().autoStart) {
           // 自动开始跳过契约卡；授权状态并进「派单」工具卡统一出，别再刷第二张系统卡。
-          return `已按任务契约开工（设置里开启了自动开始）。${this.startAssignment(ctx)}\n任务 ID：${taskId}（系统生成；后续查进度/催办都用它，不要自己编）。${turnHint}${acceptanceNote}${reworkNote}${scaleNote}${evidenceHint}${lessonsNote ? `\n\n${lessonsNote}` : ""}`;
+          return `已按任务契约开工（设置里开启了自动开始）。${this.startAssignment(ctx)}\n任务 ID：${taskId}（系统生成；后续查进度/催办都用它，不要自己编）。${turnHint}${acceptanceNote}${netNote}${reworkNote}${scaleNote}${evidenceHint}${lessonsNote ? `\n\n${lessonsNote}` : ""}`;
         }
         const decisionId = `plan-${taskId}-${Date.now().toString(36)}`;
         this.pendingPlans.set(decisionId, { ...ctx, decisionId });
@@ -9476,7 +9488,7 @@ export class Kernel {
           meta: `${member} · 截止 ${deadline}`,
           body: `${brief}\n\n验收：${plan.acceptance.join("；")}\n${wsLabel}：${wsFinal}${permNote}${scaleNote}`,
         });
-        return `任务契约已呈给用户，等你确认后才开工。不要重复派单，也不要自己模拟成员执行。任务 ID：${taskId}（系统生成；后续查进度/催办都用它，不要自己编）。${turnHint}${acceptanceNote}${reworkNote}${scaleNote}${evidenceHint}${lessonsNote ? `\n\n${lessonsNote}` : ""}`;
+        return `任务契约已呈给用户，等你确认后才开工。不要重复派单，也不要自己模拟成员执行。任务 ID：${taskId}（系统生成；后续查进度/催办都用它，不要自己编）。${turnHint}${acceptanceNote}${netNote}${reworkNote}${scaleNote}${evidenceHint}${lessonsNote ? `\n\n${lessonsNote}` : ""}`;
       }
       case "check_progress": {
         const taskId = String(args.taskId);
