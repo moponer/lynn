@@ -213,6 +213,12 @@ export interface TaskRecord {
   autoExtends?: number;
   /** 换策略次数（2026-12-07）：成员受阻时自动换人/换做法，连续换不动才升级 */
   strategySwitches?: number;
+  /**
+   * 派单时的 git 基线（2026-12-07）：验收只判「本轮改了什么」。
+   * 实机教训：成员被判「只允许两项改动，但 git 有 89 行改动」——那 89 行是前几轮积压的，
+   * 拿工作区总状态当判据，等于让每一单都替历史背锅。
+   */
+  gitBaseline?: { head: string; dirty: string[]; at: string };
 }
 
 export class TaskConflictError extends Error {
@@ -725,6 +731,15 @@ export class TaskStore {
     rec.updatedAt = new Date().toISOString();
     this.write(rec);
     return rec.autoExtends;
+  }
+
+  /** 写派单时的 git 基线（验收「本轮改动」用） */
+  writeBaseline(id: string, b: { head: string; dirty: string[]; at: string }): void {
+    const rec = this.get(id);
+    if (!rec) return;
+    rec.gitBaseline = b;
+    rec.updatedAt = new Date().toISOString();
+    this.write(rec);
   }
 
   /** 换策略计数 +1，返回新值 */

@@ -6316,6 +6316,25 @@ export class Kernel {
    * 就用原成员**换做法**重派（简报里明确"别重复上一轮的步骤"）。
    * 连换 2 次仍卡住才真正升级给她（她也不许问用户"要不要继续"）。
    */
+  /** 记录派单时的 git 基线（HEAD + 脏文件清单），供验收判「本轮改动」 */
+  private recordGitBaseline(taskId: string): void {
+    try {
+      const cwd = this.projectRoot;
+      if (!cwd) return;
+      const head = execSync("git rev-parse --short HEAD", { cwd, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+      const dirty = execSync("git status --porcelain", { cwd, stdio: ["ignore", "pipe", "ignore"] })
+        .toString()
+        .split("\n")
+        .map((x) => x.trim())
+        .filter(Boolean)
+        .slice(0, 200);
+      this.taskStore.writeBaseline(taskId, { head, dirty, at: new Date().toISOString() });
+      this.log("git_baseline", { taskId, head, dirty: dirty.length });
+    } catch {
+      /* 非 git 仓库 / 无 git：跳过，不影响派单 */
+    }
+  }
+
   private trySwitchStrategy(taskId: string, reason: string): boolean {
     const rec = this.taskStore.get(taskId);
     if (!rec || !rec.teamId || !rec.member) return false;
@@ -6464,6 +6483,11 @@ export class Kernel {
     }
     const repickBlocked = this.taskRepickBlocked(taskId);
     if (repickBlocked) return { ok: false, message: repickBlocked };
+    /**
+     * 记下派单时的 git 基线（2026-12-07）：验收只判「本轮改动」。
+     * 非 git 仓库/取不到就跳过，不挡派单。
+     */
+    this.recordGitBaseline(taskId);
     let profile;
     try {
       profile = this.teamStore.readMember(teamId, member);
