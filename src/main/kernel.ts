@@ -60,7 +60,7 @@ import { KnowledgeStore, watchKnowledge } from "./knowledge";
 import { appendUsage, evaluateBudget, pickModel } from "./budget";
 import { groupOf } from "../shared/task-groups";
 import { magicWordsNotice } from "../shared/magic-words";
-import { consultAdvisor, filterNotes, severityLabel, type AdvisorChatFn, type AdvisorSeverity } from "./advisor";
+import { consultAdvisor, filterNotes, severityLabel, type AdvisorNote, type AdvisorChatFn, type AdvisorSeverity } from "./advisor";
 import { destructiveFamily } from "./toolkit";
 import { runPreDispatch } from "./pre-dispatch";
 import { buildContextSnapshot, readThreadSessionEntries, DEFAULT_CONTEXT_MAX_TOKENS } from "./context-snapshot";
@@ -3971,6 +3971,102 @@ export class Kernel {
     });
   }
 
+  /**
+   * ① 产物自动认领（2026-12-07）：成员把安装包/二进制打进了约定目录（portable/、dist/、deliverables/），
+   * 却忘了在 submit_report 的 deliverables 里列——结果磁盘上有、交付箱里没有（实机：deliverables/portable/desktop-client.exe）。
+   *
+   * 做法：回报登记前扫这几个约定产物目录，把「已存在、但既不在本次清单、也不在已登记清单」的成品补进交付箱。
+   * 边界（防止把整个运行时/历史积压都认领进来）：
+   *  - 只收成品扩展名：安装包/压缩包/可执行（不限 mtime——打包常把时间戳重置成 1980），
+   *    文档类（md/pdf/office/csv/html）只收「本轮派单之后新写」的，历史说明稿不算；
+   *  - 跳过运行时文件（dll/pak/dat/bin/json… 与 electron.exe/chrome.exe 等宿主进程），跳 locales/resources/node_modules 等目录；
+   *  - 跳过 Lynn 自己的 task-* 任务产物目录（那些是别的单的产物）；
+   *  - 按「文件名+大小」去重（顶层 portable/ 与 deliverables/portable/ 常是同一份），优先保留 deliverables/ 下的路径；最多 40 件。
+   */
+  private autoClaimArtifacts(taskId: string, workdir: string, listed: string[]): string[] {
+    const rec = this.taskStore.get(taskId);
+    if (!rec) return [];
+    // 「本轮」基准时刻：派单时 git 基线时间优先，其次建单时间
+    const refMs = Date.parse(rec.gitBaseline?.at ?? rec.createdAt ?? "");
+    const knownAbs = new Set<string>();
+    const addKnown = (p?: string) => {
+      const s = String(p ?? "").trim();
+      if (!s) return;
+      knownAbs.add(path.resolve(s).toLowerCase());
+      if (!path.isAbsolute(s)) knownAbs.add(path.resolve(workdir, s).toLowerCase());
+    };
+    const keyOf = (name: string, size: number) => `${name.toLowerCase()}|${size}`;
+    const seenKey = new Set<string>();
+    for (const d of rec.deliverables ?? []) {
+      addKnown(d.path);
+      addKnown(d.ref);
+      if (d.path && d.bytes) seenKey.add(keyOf(path.basename(d.path), d.bytes));
+    }
+    for (const p of listed) addKnown(p);
+
+    const BIN = new Set([".exe", ".msi", ".msix", ".appx", ".dmg", ".pkg", ".appimage", ".deb", ".rpm", ".snap", ".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".jar", ".apk", ".aab", ".iso"]);
+    const DOC = new Set([".md", ".pdf", ".docx", ".xlsx", ".pptx", ".csv", ".html"]);
+    const RUNTIME_EXE = new Set(["electron.exe", "chrome.exe", "chromium.exe", "crashpad_handler.exe", "node.exe", "ffmpeg.exe", "7za.exe", "e7za.exe"]);
+    const SKIP_DIRS = new Set(["node_modules", ".git", ".cache", "__pycache__", "locales", "resources", ".vscode", "scratch", "process"]);
+    // 顺序有意：deliverables 优先（同一份产物在顶层 portable/ 也有副本时，保留 deliverables/ 下的路径）
+    const rootsCfg: string[] = [];
+    const dd = rec.workspace?.deliverablesDir;
+    if (dd) rootsCfg.push(path.resolve(dd));
+    rootsCfg.push(path.join(workdir, "deliverables"), path.join(workdir, "portable"), path.join(workdir, "dist"));
+
+    const out: string[] = [];
+    const walk = (dir: string, depth: number) => {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const ent of entries) {
+        if (out.length >= 40) return;
+        if (ent.name.startsWith(".")) continue;
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) {
+          if (SKIP_DIRS.has(ent.name.toLowerCase())) continue;
+          // Lynn 自己的任务产物目录（task-*）不是本轮产物
+          if (/^task-/i.test(ent.name)) continue;
+          if (depth >= 8) continue;
+          walk(full, depth + 1);
+          continue;
+        }
+        if (!ent.isFile()) continue;
+        const ext = path.extname(ent.name).toLowerCase();
+        const isBin = BIN.has(ext);
+        const isDoc = DOC.has(ext);
+        if (!isBin && !isDoc) continue;
+        if (isBin && RUNTIME_EXE.has(ent.name.toLowerCase())) continue;
+        let st: fs.Stats;
+        try {
+          st = fs.statSync(full);
+        } catch {
+          continue;
+        }
+        if (!st.isFile() || st.size === 0) continue;
+        // 文档类只认本轮新写的；二进制/安装包不限 mtime（打包常重置时间戳）
+        if (isDoc && (!Number.isFinite(refMs) || st.mtimeMs < refMs)) continue;
+        const abs = path.resolve(full);
+        if (knownAbs.has(abs.toLowerCase())) continue;
+        const k = keyOf(ent.name, st.size);
+        if (seenKey.has(k)) continue;
+        seenKey.add(k);
+        out.push(abs);
+      }
+    };
+    for (const r of rootsCfg) {
+      try {
+        if (fs.statSync(r).isDirectory()) walk(r, 0);
+      } catch {
+        /* 目录不存在：跳过 */
+      }
+    }
+    return out;
+  }
+
   private persistThread(): void {
     if (!this.currentThreadId) return;
     try {
@@ -4879,6 +4975,8 @@ export class Kernel {
       rec.title,
       rec.brief ? `【简报】\n${rec.brief}` : "",
       rec.acceptance?.length ? `【验收标准】\n${rec.acceptance.map((a) => `- ${a}`).join("\n")}` : "",
+      // ② 基线喂评审者：只判本轮新改动，历史积压不算返工理由
+      this.baselineNoteFor(taskId),
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -4888,6 +4986,13 @@ export class Kernel {
         this.advisorSeen,
       );
       if (!notes.length) return;
+      /**
+       * ③ 顾问判「会返工」（blocker）→ 立即打回/换策略，不等风铃的验收轮（2026-12-07）。
+       * 顾问本来就是为「会不会返工」设的独立审查：既然它已经认定要返工，就没必要再把这张单
+       * 摆到风铃面前走一轮验收——直接按它的 blocker 生成重做清单回炉，省掉一轮验收 token。
+       * 已经归档/已被处理/成员仍在跑的单不抢（见 bounceOnAdvisorBlocker 的状态判定）。
+       */
+      if (this.bounceOnAdvisorBlocker(taskId, threadId, notes)) return;
       const body = notes
         .map((n) => {
           const ev = n.evidence ? `\n依据：${n.evidence}` : "";
@@ -4924,6 +5029,72 @@ export class Kernel {
         this.advisorTimeoutStreak = 0;
       }
     }
+  }
+
+  /**
+   * ③ 顾问判「会返工」→ 立即打回/换策略（2026-12-07）。
+   *
+   * 只在工单仍停在 in_review（成员已交、还没被验收）且没有成员在跑时抢一步：
+   * 用顾问的 blocker 生成「未过项」清单，直接走打回+自动回炉，不再等风铃起一轮验收。
+   *  - 打回满轮（rejectLimit）→ 停成 blocked 并升级风铃/用户，不无限循环；
+   *  - 工单已 done/canceled 或已被处理 → 不抢，只当普通顾问意见（返回 false）。
+   * 返回 true 表示已接管处置（调用方不再落「顾问意见」卡，避免双份）。
+   */
+  private bounceOnAdvisorBlocker(taskId: string, threadId: string, notes: AdvisorNote[]): boolean {
+    const blockers = notes.filter((n) => n.severity === "blocker");
+    if (!blockers.length) return false;
+    const rec = this.taskStore.get(taskId);
+    if (!rec) return false;
+    if (rec.status !== "in_review") {
+      // 顾问回来时单可能已被轻验收归档 / 已被风铃处理 / 成员仍在跑：不抢
+      this.log("advisor_bounce_skip", { taskId, status: rec.status });
+      return false;
+    }
+    if (this.memberRuns.has(taskId)) {
+      this.log("advisor_bounce_skip", { taskId, why: "member_running" });
+      return false;
+    }
+    const member = rec.member;
+    if (!member) return false;
+    const focus = blockers.map((n) => (n.suggest ? `${n.title}（${n.suggest}）` : n.title)).slice(0, 12);
+    const what = blockers.map((n) => n.title).join("；").slice(0, 300);
+    const expect = blockers.map((n) => n.suggest || `补齐：${n.title}`).join("；").slice(0, 300);
+    let rej: { record: TaskRecord; escalated: boolean };
+    try {
+      rej = this.taskStore.reject(taskId, { what, expect, deadline: "10 分钟", member });
+    } catch (err) {
+      this.log("advisor_bounce_reject_failed", {
+        taskId,
+        error: String(err instanceof Error ? err.message : err).slice(0, 200),
+      });
+      return false;
+    }
+    this.taskStore.setReworkFocus(taskId, focus, rej.record.rejectRounds);
+    this.taskCase.append(taskId, {
+      kind: "note",
+      text: `顾问判「会返工」（${blockers.length} 条 blocker），直接打回第 ${rej.record.rejectRounds} 轮，不等验收轮：${what}`,
+    });
+    this.log("advisor_bounce", { taskId, round: rej.record.rejectRounds, blockers: blockers.length });
+    if (rej.escalated) {
+      this.cardTo(threadId, {
+        kind: "system",
+        badge: "顾问",
+        jobId: taskId,
+        text:
+          `顾问判「会返工」，但打回已达上限（第 ${rej.record.rejectRounds} 轮）：已停在「卡住」，不再自动循环。\n` +
+          `未过项：${what}\n等你换人/换方法或拍板。`,
+      });
+      this.escalateBlockedToLynn(taskId, `顾问判会返工且打回达上限：${what}`, threadId);
+      return true;
+    }
+    const msg = this.autoReworkTask(taskId, member, focus, "10 分钟", threadId, false);
+    this.cardTo(threadId, {
+      kind: "system",
+      badge: "顾问",
+      jobId: taskId,
+      text: `顾问判「会返工」，已直接打回不等验收（第 ${rej.record.rejectRounds} 轮）：${what}\n${msg}`,
+    });
+    return true;
   }
 
   /**
@@ -5374,8 +5545,10 @@ export class Kernel {
         "现在验收：先 read_artifact 读产物正文（没读过正文不许点头），再逐条对完成标准 → " +
         "合格就 accept_or_reject 验收，不合格就打回并写清改什么、期望什么；缺材料就如实说缺什么。\n";
     if (this.settings.getPrefs().reviewCompact) this.reviewTurnTaskId = item.taskId;
+    const baselineLine = stuck ? "" : this.baselineNoteFor(item.taskId);
     this.submitTurn(
       head +
+        (baselineLine ? `${baselineLine}\n` : "") +
         (stageNow ? `当前阶段：${stageNow}\n` : "") +
         // 2026-11-13 实机：她验收完就收轮，用户只看到一堆过程卡，最后一份汇报都没有
         "**处置/验收完必须用 report_to_user 给用户一句结论**（做了什么 / 结论是什么 / 还剩什么），" +
@@ -5711,8 +5884,10 @@ export class Kernel {
     }
     const acceptance = task?.acceptance && task.acceptance.length ? task.acceptance : ["完成标准全部满足"];
     const acceptanceItems = numberAcceptance(acceptance);
+    const baselineLine = this.baselineNoteFor(taskId);
     const brief =
       `你是本队的独立确认者（常驻验收员），现在验收 ${taskId}（执行成员：${workerMember}）。\n` +
+      (baselineLine ? `${baselineLine}\n` : "") +
       `执行成员的回报如下：\n"""\n${workerReport.slice(0, 6000)}${workerReport.length > 6000 ? "\n…（回报过长已截断；完整内容用 check_progress 或 read_artifact 取）" : ""}\n"""\n` +
       `对照完成标准逐条核对（编号即 checkId）：\n${renderAcceptanceTable(acceptanceItems)}\n` +
       `做法：用 list_dir 看工作区产物是否齐全，用 read_file 把关键交付物正文读一遍——` +
@@ -5769,8 +5944,10 @@ export class Kernel {
     if (!acc) return;
     const task = this.taskStore.get(taskId);
     const items = numberAcceptance(task?.acceptance ?? []);
+    const baselineLine = this.baselineNoteFor(taskId);
     const brief =
       `你之前验收 ${taskId} 时没有交出结构化核对表，现在风铃要按表签字，缺表签不了。\n` +
+      (baselineLine ? `${baselineLine}\n` : "") +
       "只做一件事：对照下面的完成标准逐条给判定，用 submit_report 交回，checks 必须是 " +
       "`{checkId:'A1', pass:true|false, evidence:'在哪能看出来'}` 形状——不交表这次验收就不算完。\n" +
       `${renderAcceptanceTable(items)}\n` +
@@ -6333,6 +6510,23 @@ export class Kernel {
     } catch {
       /* 非 git 仓库 / 无 git：跳过，不影响派单 */
     }
+  }
+
+  /**
+   * ② 把「派单时的 git 基线」喂给评审者（2026-12-07）。
+   *
+   * 实机教训：成员被判「只允许两项改动，但 git status 有 89 行改动」——那 89 行是前几轮积压，
+   * 评审者拿工作区总状态当判据，等于让这一单替历史背锅。这里把基线（HEAD + 派单时已脏文件数）
+   * 连同指令一起塞进顾问 / 独立确认者的提示里：**只判这些之外的新改动**。
+   * 非 git 仓库（没有基线）返回空串，不误导。
+   */
+  private baselineNoteFor(taskId: string): string {
+    const b = this.taskStore.get(taskId)?.gitBaseline;
+    if (!b || !b.head) return "";
+    return (
+      `【本轮基线】派单时 HEAD ${b.head}，工作区已脏 ${b.dirty?.length ?? 0} 个文件` +
+      `（这些是历史积压，不是本轮改的）；**只判这些之外的新改动**，别把历史积压算成本轮返工理由。`
+    );
   }
 
   private trySwitchStrategy(taskId: string, reason: string): boolean {
@@ -7131,6 +7325,30 @@ export class Kernel {
           this.setTaskRun(taskId, { type: "cancel" });
           this.log("member_exit_canceled", { taskId, member, status: result.status });
           return;
+        }
+        /**
+         * ① 产物自动认领（2026-12-07）：成员把安装包打进了 portable/、dist/、deliverables/，
+         * 却忘了在 submit_report 里列——磁盘上有、交付箱里没有。回报登记前补扫，并把结果并进本次
+         * 交付清单与回报正文（实机：deliverables/portable/desktop-client.exe 生成了却没登记）。
+         * 只认成品（见 autoClaimArtifacts 的边界），失败不影响回报。
+         */
+        if (result.status === "reported" && !this.isAcceptor(teamId, member)) {
+          try {
+            const claimRoots = this.effectiveReadRoots(taskId, teamId);
+            const listed = result.deliverables.map((e) => this.resolveMemberPath(e, workdir, claimRoots));
+            const claimed = this.autoClaimArtifacts(taskId, workdir, listed);
+            if (claimed.length) {
+              result.deliverables = [...result.deliverables, ...claimed];
+              const rels = claimed.map((p) => {
+                const r = path.relative(workdir, p);
+                return r && !r.startsWith("..") ? r : p;
+              });
+              result.report = `${result.report}\n\n【自动认领】检测到 ${claimed.length} 件未登记的交付物，已补进交付箱：${rels.join("、")}`;
+              this.log("auto_claim_artifacts", { taskId, count: claimed.length });
+            }
+          } catch (err) {
+            this.log("auto_claim_failed", { taskId, error: String(err instanceof Error ? err.message : err).slice(0, 200) });
+          }
         }
         /**
          * 统一 run 状态（2026-11-24）：执行成员的回合结束就落一次终态。
