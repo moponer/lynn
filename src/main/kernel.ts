@@ -73,7 +73,7 @@ import {
   type LessonFacts,
   type OrchestrationLessonKind,
 } from "./orchestration-lessons";
-import { decideIntent, verdictMessage, POLICY_VERSION, countBriefDeliverables, type Intent, type OrchestratorState } from "./orchestrator-policy";
+import { decideIntent, verdictMessage, POLICY_VERSION, countBriefDeliverables, SPLIT_THRESHOLD, type Intent, type OrchestratorState } from "./orchestrator-policy";
 import { LogGate } from "./log-policy";
 import { detectTrailingRepetition, stripTrailingRepetition } from "./repetition";
 import { estimateTaskScale, requiresEvidence, scaleLimits, type EvidencePolicy, type TaskScale } from "./task-scale";
@@ -1563,6 +1563,11 @@ export class Kernel {
   advisorChatFn: AdvisorChatFn | null = null;
   /** 每单只审一次：重派之后再审同一份交付没有新信息，只会多烧一次 token */
   private advisorReviewed = new Set<string>();
+  /**
+   * ⑦ 顾问判过「会返工」(blocker) 的工单：超时兜底**不许自动放行**这些单——
+   * 顾问说会返工，说明有问题，不能因为核对表恰好全过就自动归档。跨轮保留。
+   */
+  private advisorBlockedTasks = new Set<string>();
   /** 顾问连续超时计数与熔断截止时刻（2026-11-26：端点答不出就别每单白等一次） */
   private advisorTimeoutStreak = 0;
   private advisorSkipUntil = 0;
@@ -1621,6 +1626,8 @@ export class Kernel {
   private heartbeatTimer: NodeJS.Timeout | null = null;
   /** 秒级探针（2026-11-11）：有成员在跑 1s 一次，只读内存态，零 token / 零 I/O */
   private probeTimer: NodeJS.Timeout | null = null;
+  /** ⑦ 待审超时兜底定时器（2026-12-07） */
+  private inReviewReaperTimer: NodeJS.Timeout | null = null;
   /** 事件驱动唤醒闸（合并窗口 / 同批冷却 / 每小时配额）——状态在 insp.wakeGate */
   private get wakeGate(): WakeGateState { return this.insp.wakeGate; }
   private set wakeGate(v: WakeGateState) { this.insp.wakeGate = v; }
@@ -4711,6 +4718,9 @@ export class Kernel {
     // 有事才起一轮由风铃自主处置（停/催/捡/问/汇报），间隔与去重见 heartbeatTick。
     this.heartbeatTimer = setInterval(() => this.heartbeatTick("timer"), 60_000);
     this.heartbeatTimer.unref?.();
+    // ⑦ 待审超时兜底（2026-12-07）：每 2 分钟扫一次 in_review，核对表完整且无 blocker 的超时单自动验收。
+    this.inReviewReaperTimer = setInterval(() => this.reapStaleInReview(), 2 * 60_000);
+    this.inReviewReaperTimer.unref?.();
     // 秒级探针（2026-11-11）：只读内存态、零 token；有成员在跑 1s 一次，空闲退避 15s。
     this.probeTick();
 
@@ -4986,6 +4996,8 @@ export class Kernel {
         this.advisorSeen,
       );
       if (!notes.length) return;
+      // ⑦ 记下"顾问判过会返工"：超时兜底不得把这类单自动放行
+      if (notes.some((n) => n.severity === "blocker")) this.advisorBlockedTasks.add(taskId);
       /**
        * ③ 顾问判「会返工」（blocker）→ 立即打回/换策略，不等风铃的验收轮（2026-12-07）。
        * 顾问本来就是为「会不会返工」设的独立审查：既然它已经认定要返工，就没必要再把这张单
@@ -6341,6 +6353,145 @@ export class Kernel {
     return { acceptance, deliverables, deps };
   }
 
+  /** ③ 判「这单是否该自动拆」：规模信号超过 SPLIT_THRESHOLD 任一阈值 */
+  private shouldAutoSplit(signal: Intent["scale"]): boolean {
+    if (!signal) return false;
+    return (
+      signal.acceptance > SPLIT_THRESHOLD.acceptance ||
+      signal.deliverables > SPLIT_THRESHOLD.deliverables ||
+      signal.deps > SPLIT_THRESHOLD.deps
+    );
+  }
+
+  /** ③ 把活切成 2–3 组：优先按验收点切；没有验收点就按简报里点名的目标文件切。 */
+  private splitDispatchGroups(brief: string, acceptance: string[]): string[][] {
+    const chunk = (arr: string[]): string[][] => {
+      if (arr.length < 3) return [];
+      const n = arr.length >= 7 ? 3 : 2;
+      const groups: string[][] = [];
+      let i = 0;
+      for (let g = 0; g < n; g += 1) {
+        const take = Math.ceil((arr.length - i) / (n - g));
+        groups.push(arr.slice(i, i + take));
+        i += take;
+      }
+      return groups.filter((g) => g.length > 0);
+    };
+    const items = acceptance.map((x) => String(x).trim()).filter(Boolean);
+    if (items.length >= 3) return chunk(items);
+    const files = Array.from(
+      new Set(
+        (String(brief ?? "").match(/[^\s，。；、"'（）()：:]+\.(?:docx|docm|xlsx|xlsm|pptx|md|pdf|csv|txt|html|json)/gi) ?? []).map(
+          (s) => s.trim(),
+        ),
+      ),
+    );
+    if (files.length >= 3) return chunk(files).map((g) => g.map((f) => `产出 ${f}`));
+    return [];
+  }
+
+  /**
+   * ③ 自动拆单（2026-12-07，用户拍板）：活太大别硬扛，按验收点/目标文件自动拆 2–3 张子单，
+   * 挂到同一个父单（parentId）。父单只是归属伞单、不派成员；子单各自带范围与验收点，逐张开工。
+   * 返回给风铃的说明；拆不出 ≥2 组则返回空串，让调用方退回正常单张派单。
+   */
+  private autoSplitDispatch(input: {
+    parentId: string;
+    teamId: string;
+    member: string;
+    tools?: string[];
+    deadline: string;
+    brief: string;
+    title: string;
+    acceptance: string[];
+    forbidden: string[];
+    priority: string;
+    mode: "execute" | "explore";
+    workspaceRoot: string;
+    evPolicy: EvidencePolicy;
+    readRoots?: string[];
+    network?: TaskRecord["network"];
+    scale: TaskScale;
+  }): string {
+    const groups = this.splitDispatchGroups(input.brief, input.acceptance);
+    if (groups.length < 2) return "";
+    const threadId = this.ensureThreadId();
+    const sandboxParent = isInside(path.join(this.dataRoot, "tasks"), input.workspaceRoot);
+    const projectName = this.projectRoot ? this.currentProject()?.name ?? defaultProjectName(this.projectRoot) : undefined;
+    try {
+      this.taskStore.create({
+        id: input.parentId,
+        title: input.title,
+        teamId: input.teamId,
+        member: input.member,
+        threadId,
+        workspaceRoot: input.workspaceRoot,
+        workspace: this.workspaceRecordFor(input.parentId, input.workspaceRoot),
+        evidencePolicy: input.evPolicy,
+        brief: input.brief,
+        ...(input.acceptance.length ? { acceptance: input.acceptance } : {}),
+        scale: input.scale,
+        ...(projectName ? { projectName } : {}),
+        ...(input.network ? { network: input.network } : {}),
+      });
+      this.taskStore.transition(input.parentId, "todo");
+      const childIds: string[] = [];
+      const childScopes: string[][] = [];
+      groups.forEach((group, i) => {
+        const cid = this.nextTaskId();
+        const childWs = sandboxParent ? path.join(this.dataRoot, "tasks", cid, "workspace") : input.workspaceRoot;
+        const childTitle = `${input.title} · 子单${i + 1}/${groups.length}`;
+        const childBrief =
+          `${input.brief}\n\n【自动拆单 · 子单 ${i + 1}/${groups.length}】\n` +
+          "本子单只负责下面这几项（其余由别的子单负责，不要越界重做）：\n" +
+          group.map((x) => `- ${x}`).join("\n") +
+          "\n做完用 submit_report 交回；只交本子单范围，别把别的子单的活也揽了。";
+        this.taskStore.create({
+          id: cid,
+          title: childTitle,
+          teamId: input.teamId,
+          parentId: input.parentId,
+          member: input.member,
+          threadId,
+          workspaceRoot: childWs,
+          workspace: this.workspaceRecordFor(cid, childWs),
+          evidencePolicy: input.evPolicy,
+          brief: childBrief,
+          acceptance: group,
+          ...(input.forbidden.length ? { forbidden: input.forbidden } : {}),
+          ...(input.priority ? { priority: input.priority } : {}),
+          mode: input.mode,
+          scale: "medium",
+          ...(projectName ? { projectName } : {}),
+          ...(input.readRoots?.length ? { readRoots: input.readRoots } : {}),
+          ...(input.network ? { network: input.network } : {}),
+        });
+        this.taskStore.transition(cid, "todo");
+        this.taskCase.append(cid, { kind: "note", text: `由父单 ${input.parentId} 自动拆单生成（第 ${i + 1}/${groups.length} 张）` });
+        childIds.push(cid);
+        childScopes.push(group);
+      });
+      this.taskCase.append(input.parentId, { kind: "note", text: `活太大，自动拆成 ${groups.length} 张子单：${childIds.join("、")}` });
+      this.log("auto_split", { parentId: input.parentId, children: childIds.length, member: input.member });
+      this.cardTo(this.currentThreadId, {
+        kind: "system",
+        badge: "派单",
+        jobId: input.parentId,
+        text:
+          `这单超出单张工单体量（验收点/产物/依赖过阈值），已自动拆成 ${groups.length} 张子单，挂到父单 ${input.parentId}：` +
+          `${childIds.join("、")}。父单只是归属伞单，不派成员；逐张开工即可。`,
+      });
+      return (
+        `这单超出单张工单体量，已自动拆成 ${groups.length} 张子单挂到父单 ${input.parentId}（伞单，不派成员）：\n` +
+        childIds.map((id, i) => `- ${id}：${childScopes[i].join("；")}`).join("\n") +
+        `\n请逐张用 assign_task 带 reworkTaskId=<子单id> 开工（子单已带好各自范围与验收点）；全部完成后父单收尾。`
+      );
+    } catch (err) {
+      this.log("auto_split_failed", { parentId: input.parentId, error: String(err instanceof Error ? err.message : err).slice(0, 200) });
+      return "";
+    }
+  }
+
   private inheritedContextBrief(taskId: string, rec: TaskRecord | null | undefined): string {
     try {
       const pref = this.settings.getPrefs() as {
@@ -7386,6 +7537,15 @@ export class Kernel {
         // 看板：成员缓存命中率（2026-11-13）——cacheRead / 输入总量，多单累计
         this.memberCacheRead.set(memberKey, (this.memberCacheRead.get(memberKey) ?? 0) + result.cacheReadTokens);
         const used = Math.round((Date.now() - startedAt) / 1000);
+        // ④ 写读比：从事实账本统计成功读/写事实数（供复盘"为什么没产出"；写=0 且读过记 null 表示无穷大）
+        const rwFacts = (result.facts ?? []).reduce(
+          (a, f) => {
+            if (f.kind === "read") a.read += 1;
+            else a.write += 1;
+            return a;
+          },
+          { read: 0, write: 0 },
+        );
         // 成员侧此前在日志里完全不可见（只有命令审计），排查"为什么没交回报"只能猜。
         // 一条收尾摘要即可定位：几轮跑完、交没交、交了几件产物。
         this.log("member_exit", {
@@ -7398,6 +7558,11 @@ export class Kernel {
           reportChars: result.report.length,
           evidence: result.evidence.length,
           deliverables: result.deliverables.length,
+          // ④ 写读比读数（读/写；写为 0 且读过记 null=无穷大，未读未写记 0）
+          readFacts: rwFacts.read,
+          writeFacts: rwFacts.write,
+          readWriteRatio:
+            rwFacts.write > 0 ? Math.round((rwFacts.read / rwFacts.write) * 100) / 100 : rwFacts.read > 0 ? null : 0,
           // 缓存可观测（2026-11-13）：成员侧此前只有总量，命中率是黑盒。
           // hitRate = 命中 / 全部输入（promptTokens 已含命中部分，与 usage_round 同口径）。
           inTokens: result.promptTokens,
@@ -8113,6 +8278,62 @@ export class Kernel {
      */
     const cap = Number.isFinite(raw) && raw >= 1 ? Math.min(Math.floor(raw), 24) : 3;
     return Math.max(1, Math.min(cap, this.agentRounds()));
+  }
+
+  /**
+   * ⑦ 待审超时兜底（2026-12-07）。
+   *
+   * 实机问题：成员交回、确认者也交了完整核对表（全过、有证据），但一直没人点「验收」，
+   * 单子挂在 in_review，心跳反复把它报给风铃，既烧 token 又迟迟不归档。
+   * 兜底口径（用户拍板）：**在待审超过 timeoutMs、核对表完整且无 blocker 时自动验收归档**；
+   *  - 核对表缺失或任一条没过 → 不自动（交回心跳，按失败/返工处置）；
+   *  - 顾问判过「会返工」的单 → 不自动（问题没解决，不能因为表全过就放行）；
+   *  - 用户终审单（reviewer=user）、有成员在跑的 → 不自动。
+   * 失败只记日志，绝不影响主流程。minAge 可注入便于单测。
+   */
+  private reapStaleInReview(timeoutMs = 30 * 60_000): void {
+    const now = Date.now();
+    let list: TaskRecord[];
+    try {
+      list = this.taskStore.list();
+    } catch {
+      return;
+    }
+    for (const t of list) {
+      if (t.status !== "in_review") continue;
+      if (t.reviewer === "user") continue;
+      if (this.memberRuns.has(t.id)) continue;
+      if (this.advisorBlockedTasks.has(t.id)) continue;
+      const updated = Date.parse(t.updatedAt);
+      if (!Number.isFinite(updated) || now - updated < timeoutMs) continue;
+      const ver = t.run?.verification ?? [];
+      const need = Math.max(1, numberAcceptance(t.acceptance ?? []).length);
+      const complete =
+        ver.length >= need && ver.every((c) => c.pass === true && String(c.evidence ?? "").trim().length > 0);
+      if (!complete) continue;
+      try {
+        const mins = Math.round(timeoutMs / 60_000);
+        this.taskStore.approve(t.id, "lynn", `超时兜底自动验收（in_review 超过 ${mins} 分钟，核对表 ${ver.length}/${need} 全过且无 blocker）`);
+        this.taskStore.transition(t.id, "done", {});
+        this.setTaskRun(t.id, { type: "accept" });
+        this.taskCase.append(t.id, { kind: "approve", member: "超时兜底", text: `核对表完整且无 blocker，待审超 ${mins} 分钟自动验收归档` });
+        this.log("in_review_timeout_accept", { taskId: t.id, verification: ver.length, need, mins });
+        const tid = t.threadId;
+        if (tid) {
+          this.cardTo(tid, {
+            kind: "system",
+            badge: "进度",
+            jobId: t.id,
+            text: `「${String(t.title ?? t.id).slice(0, 20)}」在待审超时，核对表已完整通过，已自动验收归档。`,
+          });
+        }
+      } catch (err) {
+        this.log("in_review_timeout_accept_failed", {
+          taskId: t.id,
+          error: String(err instanceof Error ? err.message : err).slice(0, 200),
+        });
+      }
+    }
   }
 
   /**
@@ -9388,6 +9609,13 @@ export class Kernel {
           if (rec.member && rec.member !== member) return `${reworkParam} 原本派给 ${rec.member}，换人要另开一张单，不要覆盖别人的记录。`;
           reworkRec = rec;
         } else if (!process.env.NODE_TEST_CONTEXT) {
+          /**
+           * ⑤ 派单查重（2026-11-11 起，2026-12-07 补说明）：同一成员 + 相似标题的未终态工单，
+           * 不再新开一张，而是**折回原单**走重做流程（下面 reworkRec 分支），
+           * 状态与卷宗留在同一条时间线。换人/换措辞绕不过：标题先归一化（去重派后缀/标点）
+           * 再做 bigram 相似度（阈值 0.72，见 assignment-guard）。
+           * 测试环境不跑（显式 taskId + 脚本化，避免影响存量用例）；跨群由下方"团队"条件兜底。
+           */
           const dup = findDuplicateAssignment(
             this.taskStore.list().map((t) => ({
               taskId: t.id,
@@ -9642,6 +9870,35 @@ export class Kernel {
             ? { network: { granted: true as const, by: "lynn" as const, at: new Date().toISOString(), reason: netReason } }
             : {}),
         };
+        /**
+         * ③ 自动拆单（2026-12-07，用户拍板）：活太大别硬扛——按验收点/目标文件自动拆 2–3 张子单挂同一父单。
+         * 只在「新单」（非重做、非草稿）且规模信号超阈值时触发；拆不出 ≥2 组就退回正常单张派单。
+         * 测试环境默认关（避免存量用例因简报里文件名多被拆），需要验证时设 LYNN_TEST_AUTOSPLIT=1。
+         */
+        if (!reworkRec && !draftId && !args.parentTaskId && (!process.env.NODE_TEST_CONTEXT || process.env.LYNN_TEST_AUTOSPLIT === "1")) {
+          const splitSignal = this.scaleSignalOf(args as Record<string, unknown>, brief);
+          if (this.shouldAutoSplit(splitSignal)) {
+            const splitMsg = this.autoSplitDispatch({
+              parentId: taskId,
+              teamId,
+              member,
+              tools,
+              deadline,
+              brief,
+              title,
+              acceptance: acceptanceList,
+              forbidden: forbiddenList,
+              priority,
+              mode: taskMode,
+              workspaceRoot: wsFinal,
+              evPolicy,
+              readRoots,
+              ...(netGranted ? { network: { granted: true as const, by: "lynn" as const, at: new Date().toISOString(), reason: netReason } } : {}),
+              scale,
+            });
+            if (splitMsg) return splitMsg;
+          }
+        }
         // 重做：复用原单，只改状态 + 追加卷宗；新任务才 create。
         // blocked→todo / in_review→in_progress 都是状态机允许的迁移（task-store LEGAL）。
         if (reworkRec) {
@@ -11148,6 +11405,10 @@ export class Kernel {
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
+    }
+    if (this.inReviewReaperTimer) {
+      clearInterval(this.inReviewReaperTimer);
+      this.inReviewReaperTimer = null;
     }
     if (this.probeTimer) {
       clearTimeout(this.probeTimer);

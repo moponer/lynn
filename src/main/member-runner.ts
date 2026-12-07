@@ -22,6 +22,7 @@ import {
 import { scrubProfanity, voicePromptBlock } from "../shared/member-voice";
 import { appendRunJournal, type RunJournalToolCall } from "./run-journal";
 import { normalizeToolArgs, ToolLoopGuard } from "./tool-loop-guard";
+import { readWriteNudge } from "./read-write-balance";
 
 /**
  * 成员运行时（M0-09：单层派单真实执行）。
@@ -1132,6 +1133,13 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
   let verifyPassed = false;
   let verifyRanAt = -1;
   let nudgedWrite = false;
+  /**
+   * ④ 写读比（2026-12-07）：成功读/写工具的调用次数。偏科（读多写少）时中途提示先落盘。
+   * 只统计成功的调用——失败的读不算"读过"，失败的写也不算"写过"。
+   */
+  let readOps = 0;
+  let writeOps = 0;
+  let nudgedReadHeavy = false;
   let nudgedHalfTime = false;
   let nudgedLateTime = false;
   /** 最后两轮的强制落盘提醒（2026-11-28）：只发一次 */
@@ -1849,6 +1857,19 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
        * 结果轮次/时间耗尽时一个文件都没有，前面所有阅读全部作废。
        * 第 3 轮还没落盘就明确要求先交一版（覆盖写不算错，正文可以边读边补）。
        */
+      /**
+       * ④ 写读比提醒（2026-12-07）：读得很多、写得很少时，中途明确要求先落盘。
+       * 与下面「第 3 轮零写入」的早写提醒互补：那条只认"完全没写"，这条能抓"写了一点、
+       * 但读是写的十几倍"的偏科——据最终耗时/token 复盘，这类单最容易在收尾时零产出。
+       */
+      if (finalReport === null && !nudgedReadHeavy && input.tools.includes("write_file")) {
+        const rw = readWriteNudge({ readOps, writeOps, turns, canWrite: true, alreadyNudged: nudgedReadHeavy });
+        if (rw.nudge && rw.message) {
+          nudgedReadHeavy = true;
+          messages.push({ role: "user", content: rw.message });
+          input.onEvent?.({ kind: "note", text: `读写比提醒：读 ${readOps} / 写 ${writeOps}` });
+        }
+      }
       if (
         finalReport === null &&
         !nudgedWrite &&
@@ -2073,6 +2094,19 @@ export async function runMemberTask(input: MemberRunInput): Promise<MemberRunRes
          * 同一命令后来跑成功就销账；到 submit_report 仍有账 → 不许报【完成】。
          */
         const structured = lastStructured as ToolResult | null;
+        // ④ 写读比：只统计成功的读/写调用（供中途提示与内核度量）
+        if (structured?.ok) {
+          if (tc.name === "read_file" || tc.name === "list_dir" || tc.name === "grep" || tc.name === "read_symbol") {
+            readOps += 1;
+          } else if (
+            tc.name === "write_file" ||
+            tc.name === "edit_file" ||
+            tc.name === "office_write_table" ||
+            tc.name === "office_write_docx"
+          ) {
+            writeOps += 1;
+          }
+        }
         /**
          * 事实账本记账（2026-11-24）：read_file 记区间，write/edit 记产物。
          * 只记成功的；"内容未变"的重复读不记（它没有新事实）。
