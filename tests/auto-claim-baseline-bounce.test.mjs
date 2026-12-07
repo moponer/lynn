@@ -282,3 +282,16 @@ test("③ 顾问只报 concern：不抢验收，状态保持待审", async () =>
     await kernel.dispose();
   }
 });
+
+// ---------- ⑧ 验收精简默认开 ----------
+
+test("⑧ 验收精简默认开：新装默认 reviewCompact=true", async () => {
+  const root = tmp();
+  const kernel = new Kernel(root);
+  try {
+    await kernel.init();
+    assert.equal(kernel.settings.getPrefs().reviewCompact, true, "验收轮精简上下文应默认打开");
+  } finally {
+    await kernel.dispose();
+  }
+});

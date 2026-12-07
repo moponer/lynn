@@ -12118,11 +12118,11 @@ export class Kernel {
     /** 这轮是不是验收轮（下面会把 reviewTurnTaskId 清空，先记住） */
     const inReviewTurn = this.reviewTurnTaskId !== null;
     /**
-     * 验收轮精简上下文（2026-11-29，开关 reviewCompact，默认关）。
+     * 验收轮精简上下文（2026-11-29；2026-12-07 起默认开）。
      *
      * 只保留「系统提示 + 本轮那条验收指令」，把之前的历史全部摘下——
-     * 验收要的是契约、回报、产物，不是过去几十轮的对话。
-     * 度量：记 review_compact（前后字符数），跑一批后据此判断是否默认开。
+     * 验收要的是契约、回报、产物，不是过去几十轮的对话（这些都已在验收指令里）。
+     * 度量：记 review_compact（前后字符数），用于回看开启后的实际节省。
      */
     if (this.reviewTurnTaskId) {
       try {

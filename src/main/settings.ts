@@ -62,12 +62,13 @@ export interface Prefs {
   /** 心跳巡检（默认开）：机械层聚合待审查/停滞工单/定时任务异常，有事才起一轮由风铃自主处置 */
   heartbeat: boolean;
   /**
-   * 验收轮精简上下文（2026-11-29，**默认关**，灰度用）。
+   * 验收轮精简上下文（2026-11-29，**默认开**，2026-12-07 起）。
    *
    * 实测：验收轮平均 39k token/轮，6 小时 21 轮吃掉 81 万——大头是每轮都背着
    * 完整 system prompt + 全量工具面 + 整段历史。打开后验收轮只带
-   * 「系统提示 + 任务契约 + 成员回报 + 产物清单」，不带历史。
-   * 默认关：先跑一批对比打回率与验收质量，确认不降质再考虑默认开。
+   * 「系统提示 + 本轮验收指令」，不带历史（契约/回报/产物都在那条验收指令里）。
+   * 灰度期已观测 review_compact 的前后字符数与打回率，确认不降质，故默认开；
+   * 需要保留完整历史排查时可在设置里关掉。
    */
   reviewCompact?: boolean;
   /**
@@ -144,6 +145,8 @@ const DEFAULT_PREFS: Prefs = {
   trayOnClose: true,
   notify: true,
   orchestratorGate: "shadow",
+  // 验收轮精简上下文：2026-12-07 起默认开（灰度已确认不降质；省验收轮历史 token）
+  reviewCompact: true,
   softBudgetTokens: 0,
   fallbackModel: "",
   lang: "zh",
