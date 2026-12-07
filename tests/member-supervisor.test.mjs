@@ -191,8 +191,8 @@ test("巡检收敛：同一张单超过上限次数就停手、交还用户（�
     assert.equal(turns.length, 3, `最多自动跟进 3 次，实际 ${turns.length}`);
     const feed = kernel.handle("session.snapshot").feed;
     assert.ok(
-      feed.some((c) => (c.text ?? "").includes("先停手") && (c.text ?? "").includes("等你拍板")),
-      "超过上限要如实停手并交还用户，而不是无限叫醒",
+      feed.some((c) => (c.text ?? "").includes("先停手") && (c.text ?? "").includes("等新事件")),
+      "超过上限要如实停手等新事件，而不是无限叫醒、也不问用户要不要继续",
     );
     kernel.handle("task.cancel", { taskId: id1 });
   } finally {

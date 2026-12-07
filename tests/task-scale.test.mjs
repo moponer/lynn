@@ -10,11 +10,11 @@ import {
 
 const SMALL = "【目标】整理 9 月订单周报\n【完成标准】产出周报，数字与源表一致\n【材料与位置】工作区 orders.csv\n【限制】只做 9 月";
 
-test("小任务：简报短、验收项少 → small + 8 轮 / 120K / 建议 1 人", () => {
+test("小任务：简报短、验收项少 → small + 30 轮 / 600K / 建议 1 人（2026-12-07 首次给足）", () => {
   assert.equal(estimateTaskScale(SMALL, ["数字一致", "结论可核对"]), "small");
   const l = scaleLimits("small");
-  assert.equal(l.maxTurns, 8);
-  assert.equal(l.budgetTokens, 120_000);
+  assert.equal(l.maxTurns, 30);
+  assert.equal(l.budgetTokens, 600_000);
   assert.equal(l.suggestMembers, 1);
 });
 
@@ -23,7 +23,7 @@ test("真难信号 → large：多产物 / 跨阶段 / 写长文（不再靠字�
   assert.equal(estimateTaskScale("【目标】完成端到端仓库审计", []), "large");
   assert.equal(estimateTaskScale("【目标】实现登录模块，包含多个文件：路由/校验/存储", []), "large");
   assert.equal(estimateTaskScale("【目标】写一篇 3000 字的产品介绍稿", []), "large");
-  assert.equal(scaleLimits("large").maxTurns, 24);
+  assert.equal(scaleLimits("large").maxTurns, 120, "首次配额要给足，不是天花板");
 });
 
 test("核心回归（复盘 task-mwqheotm-5）：长简报 + 多条验收，但活是单点诊断 → small", () => {
@@ -43,8 +43,8 @@ test("常规任务 → medium：有难度信号但不足 large，或验收项很
   assert.equal(estimateTaskScale("【目标】先抓取数据，再整理成表", ["表可用"]), "medium");
   // 无难度信号但验收项 ≥4（面散）→ medium
   assert.equal(estimateTaskScale("把材料整理成表", ["a", "b", "c", "d"]), "medium");
-  assert.equal(scaleLimits("medium").maxTurns, 16);
-  assert.equal(scaleLimits("medium").budgetTokens, 240_000);
+  assert.equal(scaleLimits("medium").maxTurns, 60);
+  assert.equal(scaleLimits("medium").budgetTokens, 1_500_000);
 });
 
 test("体量信号压过「抄出/逐字」：12624 行 / 695.9KB 的全量抄录至少 medium", () => {
@@ -53,7 +53,7 @@ test("体量信号压过「抄出/逐字」：12624 行 / 695.9KB 的全量抄�
     "【材料与位置】订阅本体 12624 行 / 695.9KB，read_file 单次上限 2000 行。\n" +
     "【完成标准】组名清单条数 = 你声明的组数。";
   assert.equal(estimateTaskScale(brief, ["组名全量", "条数对账"]), "medium");
-  assert.equal(scaleLimits("medium").maxTurns, 16);
+  assert.equal(scaleLimits("medium").maxTurns, 60);
   // 真难度信号仍然优先判 large
   assert.equal(estimateTaskScale(brief + "\n【目标】多个文件并行、端到端完整实现", []), "large");
 });

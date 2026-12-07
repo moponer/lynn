@@ -206,6 +206,11 @@ export interface TaskRecord {
    * 只留最近 6 条；sig 是去掉编号/路径差异后的稳定文本，避免"同一堵墙换个说法"逃过。
    */
   blockerHistory?: { sig: string; at: string }[];
+  /**
+   * 自动延长次数（2026-12-07）：成员轮次/预算用尽但已有进展时，内核自动加轮次续跑。
+   * 记在这里是为了"有进展就续、连续续不动才换人"，而不是一用尽就停下来问用户。
+   */
+  autoExtends?: number;
 }
 
 export class TaskConflictError extends Error {
@@ -710,6 +715,16 @@ export class TaskStore {
   }
 
   /** 这张单末尾连续同一卡点几次（0 = 没有卡点记录） */
+  /** 自动延长计数 +1，返回新值（写盘失败就当没延过，调用方据此不续跑） */
+  bumpAutoExtend(id: string): number {
+    const rec = this.get(id);
+    if (!rec) return 0;
+    rec.autoExtends = (rec.autoExtends ?? 0) + 1;
+    rec.updatedAt = new Date().toISOString();
+    this.write(rec);
+    return rec.autoExtends;
+  }
+
   blockerStreak(id: string): number {
     const rec = this.get(id);
     const list = rec?.blockerHistory ?? [];

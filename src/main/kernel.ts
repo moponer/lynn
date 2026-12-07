@@ -4518,6 +4518,7 @@ export class Kernel {
    */
   private reconcileOrphanTasks(): void {
     let n = 0;
+    const resumable: string[] = [];
     for (const t of this.taskStore.list()) {
       if (t.status !== "in_progress" || this.memberRuns.has(t.id)) continue;
       try {
@@ -4526,9 +4527,33 @@ export class Kernel {
           note: "上次进程中断，成员已不在跑",
         });
         n += 1;
+        /**
+         * 自动续跑（2026-12-07 用户口径）：进程中断不是"任务失败"，用户也不该为它收拾残局。
+         * 一天内还有过更新的单，直接用原班底接着跑（成员不会从头再来：简报里注明续跑）。
+         */
+        const ageMs = Date.now() - Date.parse(t.updatedAt ?? t.createdAt ?? "");
+        if (t.brief && t.member && t.teamId && Number.isFinite(ageMs) && ageMs < 24 * 3600_000) {
+          resumable.push(t.id);
+        }
       } catch {
         /* 迁移规则不允许就不强改 */
       }
+    }
+    for (const id of resumable) {
+      const rec = this.taskStore.get(id);
+      if (!rec || !rec.teamId || !rec.member) continue;
+      const kick = this.dispatchMember(
+        rec.teamId,
+        id,
+        rec.member,
+        `${rec.brief ?? ""}\n\n【续跑】上次进程中断（不是任务失败），接着做，**不要从头重来**：已写文件与已确认事实都在工作区。`,
+        "续跑（无硬截止）",
+        undefined,
+        undefined,
+        undefined,
+      );
+      if (kick.ok) this.log("reconcile_resumed", { taskId: id, member: rec.member });
+      else this.log("reconcile_resume_failed", { taskId: id, message: kick.message });
     }
     if (n > 0) {
       this.card({
@@ -5228,9 +5253,25 @@ export class Kernel {
   private consumeAutoTurnBudget(taskId: string): boolean {
     const rec = this.taskStore.get(taskId);
     const scale = rec?.scale ?? "medium";
-    const cap = scale === "small" ? 2 : scale === "large" ? 6 : 4;
+    /**
+     * 自主动作额度（2026-12-07 用户口径）：一切以任务完成为标准，不该用 2/4/6 轮去卡她。
+     * 额度只是**防跑飞的安全网**，而且**有进展就自动续**：
+     * 只要这张单在最近 20 分钟内还有更新（成员有动作/有产出），就把额度重置再来一轮；
+     * 只有"20 分钟毫无进展"才真正停手——那种情况下继续叫醒她也只是在原地烧 token。
+     */
+    const cap = scale === "small" ? 20 : scale === "large" ? 80 : 40;
     const used = this.autoTurnBudget.get(taskId) ?? 0;
-    if (used >= cap) return false;
+    if (used >= cap) {
+      const updatedAt = Date.parse(rec?.updatedAt ?? "");
+      const idleMs = Number.isFinite(updatedAt) ? Date.now() - updatedAt : Number.MAX_SAFE_INTEGER;
+      if (idleMs < 20 * 60_000) {
+        this.autoTurnBudget.set(taskId, 1);
+        this.log("auto_turn_budget_renewed", { taskId, cap, idleMin: Math.round(idleMs / 60_000) });
+        return true;
+      }
+      this.log("auto_turn_budget_exhausted", { taskId, cap, idleMin: Math.round(idleMs / 60_000) });
+      return false;
+    }
     this.autoTurnBudget.set(taskId, used + 1);
     return true;
   }
@@ -6257,6 +6298,77 @@ export class Kernel {
    * 工作区 = <dataRoot>/tasks/<taskId>/workspace/（成员文件活动的硬边界）。
    * 回报完成后走 registerReport 同一管线：登记 → 证据验证 → 进待审查 → 发「回报」卡。
    */
+  /**
+   * 自动延长（2026-12-07 用户口径）：成员轮次/预算用尽但**已有进展**时，
+   * 内核直接加轮次让同一成员接着做——不打断、不落"卡住"、更不问用户。
+   *
+   * 「有进展」的判定交给调用方（传进来的 status 只可能是 turn_limit/timeout）：
+   * 只要它跑到了 turns>0 且工单没被取消/完成，就认为值得续；
+   * 连续续 {@link AUTO_EXTEND_MAX} 次还走不完，才交回风铃换人/换策略。
+   */
+  private autoExtendRun(input: {
+    teamId: string;
+    taskId: string;
+    member: string;
+    brief: string;
+    deadline: string;
+    tools?: string[];
+    draftId?: string;
+    maxTurns?: number;
+    turns: number;
+    status: string;
+  }): boolean {
+    const rec = this.taskStore.get(input.taskId);
+    if (!rec) return false;
+    if (rec.status === "done" || rec.status === "canceled") return false;
+    const MAX = 3;
+    const used = rec.autoExtends ?? 0;
+    if (used >= MAX) return false;
+    const baseTurns = input.maxTurns ?? 30;
+    const nextTurns = Math.max(30, Math.round(baseTurns * 1.5));
+    const n = this.taskStore.bumpAutoExtend(input.taskId);
+    if (!n) return false;
+    const thread = rec.threadId ?? this.currentThreadId;
+    const why = input.status === "turn_limit" ? "轮次/预算用尽" : "到硬截止";
+    this.log("auto_extend", {
+      taskId: input.taskId,
+      member: input.member,
+      from: input.turns,
+      to: nextTurns,
+      round: n,
+    });
+    if (thread) {
+      this.cardTo(thread, {
+        kind: "system",
+        badge: "续跑",
+        jobId: input.taskId,
+        text:
+          `${input.member} ${why}（${input.turns} 轮），但已经在推进：` +
+          `自动延长到 ${nextTurns} 轮接着做（第 ${n}/${MAX} 次），不需要你决定。`,
+      });
+    }
+    const kick = this.dispatchMember(
+      input.teamId,
+      input.taskId,
+      input.member,
+      `${input.brief}\n\n【续跑】上一轮${why}（${input.turns} 轮），但已有进展。接着做，**不要从头重来**：` +
+        "已写文件和已确认的事实都在工作区，先读你自己上一轮写的东西再继续。",
+      input.deadline,
+      input.tools,
+      input.draftId,
+      nextTurns,
+    );
+    if (!kick.ok) {
+      this.escalateBlockedToLynn(
+        input.taskId,
+        `自动续跑没派出去：${kick.message}`,
+        thread ?? undefined,
+      );
+      return false;
+    }
+    return true;
+  }
+
   private dispatchMember(
     teamId: string,
     taskId: string,
@@ -7114,6 +7226,22 @@ export class Kernel {
           });
           return;
         }
+        // 轮次/预算用尽但有进展 → 自动延长续跑（2026-12-07）：不打断、不落"卡住"、不问用户
+        if (result.status === "turn_limit" && !this.isAcceptor(teamId, member)) {
+          const extended = this.autoExtendRun({
+            teamId,
+            taskId,
+            member,
+            brief,
+            deadline,
+            tools: allowed,
+            draftId,
+            maxTurns,
+            turns: result.turns,
+            status: result.status,
+          });
+          if (extended) return;
+        }
         if (result.status === "timeout") {
           this.cardTo(runThreadId, {
             kind: "tool", badge: "超时", jobId: taskId,
@@ -7161,7 +7289,7 @@ export class Kernel {
             : result.status === "error"
               ? "这是执行/模型端点故障（额度/版本/key），不是成员偷懒——别打回。等端点恢复或换稳定端点再重派；反复撞同一错就升级用户"
               : result.status === "turn_limit"
-                ? "可以给这名成员补一句指示让它接着做（nudge），或提高轮次上限重派剩余部分"
+                ? "先判原因：能力不够就**换人**（同一工单上重派给更能干的成员），方法不对就**换策略**（拆小/换做法）；单纯没做完就调高 maxTurns 在原单续跑。不要问用户要不要继续"
                 : "可以先 nudge 让它补交结论；实在交不出来就在原单上重派";
         this.cardTo(runThreadId, {
           kind: "tool", badge: isCrash ? "崩溃" : "未完成", jobId: taskId,
@@ -7694,10 +7822,14 @@ export class Kernel {
     else this.card(card);
     if (this.busy) return;
     this.submitTurn(
-      `【卡住处置】${taskId} 现在没有成员在跑（${reason}）。判断与处置由你做主，不要问用户要不要取消：` +
-        `目标仍成立 → assign_task 带 reworkTaskId=${taskId} 在原单上重做（状态与卷宗都留在这张单里，不要新建工单）；` +
-        `方向已错或做不了 → stop_task 带 dismiss=true 关单，再用 report_to_user 如实汇报；` +
-        `已有回报 → review_result / accept_or_reject 验收。`,
+      `【卡住处置】${taskId} 现在没有成员在跑（${reason}）。` +
+        `**处置由你做主，不许问用户"要不要继续/要不要取消"**：` +
+        `① 只是没做完（轮次/时间用尽）→ assign_task 带 reworkTaskId=${taskId} 在原单上接着做，必要时调高 maxTurns；` +
+        `② 成员能力不够（缺工具/缺权限/干不了这类活）→ **换人**：招/换一个能干的成员，在同一个工单上重派；` +
+        `③ 方向或方法错了 → **换策略**：拆小、换做法、换验收口径，再派；` +
+        `④ 目标本身不成立 → stop_task 带 dismiss=true 关单，并用 report_to_user 如实汇报（说清为什么做不了）；` +
+        `⑤ 已有回报 → review_result / accept_or_reject 验收。` +
+        `只有"必须由用户提供的业务口径/外部资源"才 ask_user，而且要一次问清缺口。`,
       undefined,
       { internal: true, ephemeral: true },
     );
@@ -8150,7 +8282,7 @@ export class Kernel {
       this.cardTo(owner, {
         kind: "system",
         jobId: hit.taskId,
-        text: `这张单我已自动跟进 ${INSPECTION_WINDOWS.supervisorMaxPerTask} 次仍没收敛（${hit.text}），先停手，等你拍板：继续、改需求、还是取消。`,
+        text: `这张单已自动跟进 ${INSPECTION_WINDOWS.supervisorMaxPerTask} 次仍没有新进展（${hit.text}）：先停手，等新事件（成员回报或你的新指令）。我不会拿"要不要继续"来问你。`,
       });
       return;
     }
@@ -8169,7 +8301,7 @@ export class Kernel {
      * drainQueue 自动接上，绝不打断用户任务。
      */
     this.submitTurnIfIdle(
-      `[自动巡检] ${hit.text}\n\n请作为指挥者处理这张单：①check_progress 看细节；②能用一句话纠正就 nudge_member（下一轮生效，不用重派、不丢已写文件）；③明显做不到（例如要访问工作区外的目录）就 stop_task 停掉，并告诉我原因和替代方案；④只是慢就回一句「继续等」。不要重复派单。`,
+      `[自动巡检] ${hit.text}\n\n请作为指挥者处理这张单：①check_progress 看细节；②能用一句话纠正就 nudge_member（下一轮生效，不用重派、不丢已写文件）；③明显做不到（例如要访问工作区外的目录）就 stop_task 停掉，并告诉我原因和替代方案；④只是慢就**继续跟进**（nudge 催进度），不要用"继续等/要不要继续"这类空话交差、更不要问用户。不要重复派单。`,
       { internal: true, ephemeral: true },
     );
   }
@@ -8388,7 +8520,7 @@ export class Kernel {
       ? budgetTaskIds.some((id) => {
           const rec = this.taskStore.get(id);
           const scale = rec?.scale ?? "medium";
-          const cap = scale === "small" ? 2 : scale === "large" ? 6 : 4;
+          const cap = scale === "small" ? 20 : scale === "large" ? 80 : 40;
           return (this.autoTurnBudget.get(id) ?? 0) < cap;
         })
       : true;

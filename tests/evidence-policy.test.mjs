@@ -52,11 +52,11 @@ const parseTaskId = (out) => {
   return m[1];
 };
 
-test("小任务：自动给 8 轮 / 120K，证据默认 optional", () => {
+test("小任务：自动给 30 轮 / 600K（首次给足），证据默认 optional", () => {
   const { kernel, tasks } = setup();
   kernel.handle("config.prefs", { autoStart: true });
   const reply = assign(kernel, { taskId: "task-a" });
-  assert.match(reply, /小任务配置：8 轮 \/ 120K/);
+  assert.match(reply, /小任务配置：30 轮 \/ 600K/);
   assert.match(reply, /按交付结果验收/);
   assert.equal(tasks.get(parseTaskId(reply)).evidencePolicy, "optional");
 });

@@ -84,9 +84,9 @@ test("显式给了 maxTurns 超过规模上限：夹回上限并提示", async (
       brief: briefWithCriteria,
       deadline: "30 分钟",
       scale: "small",
-      maxTurns: 30,
+      maxTurns: 100,
     }),
   );
-  assert.match(out, /轮次上限是 8 轮|已按上限执行/, "要说明被夹回：" + out);
+  assert.match(out, /轮次上限是 30 轮|已按上限执行/, "要说明被夹回：" + out);
   await kernel.dispose();
 });

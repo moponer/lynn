@@ -92,13 +92,24 @@ export interface ScaleLimits {
  * 小任务保持 8 轮 / 120K，不把固定成本抬上去。
  */
 export function scaleLimits(scale: TaskScale): ScaleLimits {
+  /**
+   * 2026-12-07 用户口径：「一切以任务目标完成为标准，轮次上限和 token 不该被限制，
+   * 第一次就应该最大程度保证充足的用量。」
+   *
+   * 所以首次配额直接给足（宁可给多：轮次给少不会省钱，只会多跑几遍）：
+   *   small  8→30 轮 / 120K→600K / 15→90 分钟
+   *   medium 16→60 轮 / 240K→1.5M / 25→180 分钟
+   *   large  24→120 轮 / 360K→4M / 40→360 分钟
+   * 这些数字只是**起点**，不是天花板：用尽后由内核自动延长（见 kernel 的 auto-extend），
+   * 连续延长仍走不完才转「换人/换策略」，不需要用户拍板。
+   */
   switch (scale) {
     case "small":
-      return { maxTurns: 8, budgetTokens: 120_000, wallClockMin: 15, suggestMembers: 1 };
+      return { maxTurns: 30, budgetTokens: 600_000, wallClockMin: 90, suggestMembers: 1 };
     case "large":
-      return { maxTurns: 24, budgetTokens: 360_000, wallClockMin: 40, suggestMembers: 3 };
+      return { maxTurns: 120, budgetTokens: 4_000_000, wallClockMin: 360, suggestMembers: 3 };
     default:
-      return { maxTurns: 16, budgetTokens: 240_000, wallClockMin: 25, suggestMembers: 2 };
+      return { maxTurns: 60, budgetTokens: 1_500_000, wallClockMin: 180, suggestMembers: 2 };
   }
 }
 
