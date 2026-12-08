@@ -188,3 +188,37 @@ test("countBriefDeliverables：按简报点名的文件数算，不靠动词", (
   assert.equal(countBriefDeliverables("同一份 a.docx 提到两次"), 1, "去重");
 });
 
+test("countBriefDeliverables：只读任务的输入文件不算产物（2026-12-08 实机误判）", () => {
+  // 实测：这条只读分析单原来被数成 4 个产物，差一个就撞阈值 4，好单被拆
+  assert.equal(
+    countBriefDeliverables(
+      "对比 package.json、tsconfig.json、tsconfig.main.json、.oxlintrc.json、vite.config.ts 这五个文件的配置差异，给我结论",
+    ),
+    0,
+    "『对比』后面的文件是输入，不是要交出去的产物",
+  );
+  assert.equal(
+    countBriefDeliverables(
+      "审计 src/main/kernel.ts、src/main/task-store.ts、src/main/run-state.ts、src/main/advisor.ts 的错误处理",
+    ),
+    0,
+    "ts 不在产物扩展名里，本来就是 0；这里确认不会被别的规则带出来",
+  );
+});
+
+test("countBriefDeliverables：输入与产物混在一单里，只数产物", () => {
+  assert.equal(
+    countBriefDeliverables(
+      "读 package.json、tsconfig.json、tsconfig.main.json、vite.config.ts，然后产出 报告.md",
+    ),
+    1,
+    "四个输入 + 一个产物 → 只算 1 个产物，不该触发拆单",
+  );
+  // 分句/分步骤（→、；、换行）之后动词重新生效
+  assert.equal(
+    countBriefDeliverables("对比 a.json、b.json；新建 结论.md、附录.md"),
+    2,
+    "前半句是输入，后半句是产物",
+  );
+});
+

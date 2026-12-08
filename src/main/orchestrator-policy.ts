@@ -228,7 +228,7 @@ export function verdictMessage(v: Verdict): string | null {
 }
 
 /**
- * 数一张简报里点名了几个目标产物（2026-11-27 真机）。
+ * 数一张简报里点名了几个**目标产物**（2026-11-27 真机）。
  *
  * 旧口径数的是「产出/交付/生成/写出」这几个词——实机那张单写的是
  * 「新建 Word → 周报-新版.docx / 编辑旧文档 → 周报-旧版.docx / …」共 5 个文件，
@@ -236,8 +236,72 @@ export function verdictMessage(v: Verdict): string | null {
  * 12 轮耗尽 turn_limit 没交回报（文件其实都写出来了）。
  *
  * 文件名是客观信号：把简报里出现的文档类扩展名去重计数。
+ *
+ * 2026-12-08 修「输入当产物」：原来只要出现文件名就算产物，于是
+ * 「对比 package.json、tsconfig.json、… 这五个文件的差异」这种**只读**任务
+ * 被数成 4 个产物（实测差一个就撞阈值），好端端一张分析单被自动拆成 2–3 张。
+ * 这与 Makefile / GitHub Actions 的做法一致：**输入与产物分开声明**，
+ * 只有"要交出去的东西"才算产物。判据是文件名**前面最近的动词**：
+ *  - 读/看/分析/对比/审计… → 这是输入，不计；
+ *  - 新建/产出/生成/写出/编辑… → 这是产物，计；
+ *  - 都没有（如纯列表、只有文件名）→ 按产物计（保守，维持旧行为）。
+ * 列表会继承列表头部的动词（"对比 a.json、b.json、c.json" 三个都算输入）。
  */
+const INPUT_VERB = /(读取|读一下|读|查看|看下|看一下|分析|对比|比较|审计|检查|核对|参考|依据|基于|梳理|评估|排查|定位|统计|汇总|read|inspect|analy[sz]e|compare|check|audit|review)/gi;
+const OUTPUT_VERB = /(产出|交付|生成|写出|写一份|写个|写入|新建|创建|编辑|修改|做一份|做一个|做成|输出|保存|导出|归档|produce|generate|write|create|edit|save|export|build)/gi;
+
+/**
+ * 把简报切成「一段一动作」的小段，并给每段标上极性：
+ *  - "对比 a.json、b.json、c.json" 里三个文件都跟着「对比」→ 输入；
+ *  - "读 x.json、y.json，然后产出 报告.md" 里逗号/然后切开，后者才是产物。
+ * 段内没有动词时**继承上一段的极性**（"新建 Word → 周报-新版.docx" 的箭头后面
+ * 只有文件名，它仍然属于前面那个"新建"）。
+ */
+function segmentPolarity(brief: string): { start: number; end: number; output: boolean }[] {
+  const parts: { start: number; end: number; output: boolean }[] = [];
+  const sep = /[。；;\n，,→]/g;
+  let cursor = 0;
+  const cuts: [number, number][] = [];
+  for (const m of brief.matchAll(sep)) {
+    cuts.push([cursor, m.index ?? 0]);
+    cursor = (m.index ?? 0) + m[0].length;
+  }
+  cuts.push([cursor, brief.length]);
+  let inherited: boolean | null = null;
+  for (const [s, e] of cuts) {
+    const seg = brief.slice(s, e);
+    let li = -1;
+    let lo = -1;
+    for (const m of seg.matchAll(INPUT_VERB)) li = m.index ?? -1;
+    for (const m of seg.matchAll(OUTPUT_VERB)) lo = m.index ?? -1;
+    let output: boolean;
+    if (li < 0 && lo < 0) {
+      if (inherited === null) {
+        parts.push({ start: s, end: e, output: true }); // 全文没有动词线索：按产物计（旧行为）
+        continue;
+      }
+      output = inherited;
+    } else {
+      output = lo >= li;
+    }
+    inherited = output;
+    parts.push({ start: s, end: e, output });
+  }
+  return parts;
+}
+
 export function countBriefDeliverables(brief: string): number {
+  const text = String(brief ?? "");
   const re = /[^\s，。；、"'（）()：:]+\.(?:docx|docm|xlsx|xlsm|pptx|md|pdf|csv|txt|html|json)/gi;
-  return new Set((String(brief ?? "").match(re) ?? []).map((s) => s.toLowerCase())).size;
+  const segments = segmentPolarity(text);
+  const out = new Set<string>();
+  for (const m of text.matchAll(re)) {
+    const name = m[0].toLowerCase();
+    if (out.has(name)) continue;
+    const at = m.index ?? 0;
+    const seg = segments.find((s) => at >= s.start && at <= s.end);
+    if (seg && !seg.output) continue; // 输入文件不计
+    out.add(name);
+  }
+  return out.size;
 }
