@@ -4,6 +4,7 @@ import {
   decideIntent,
   verdictMessage,
   countBriefDeliverables,
+  countBriefDeps,
   REWORK_COOLDOWN_MS,
   SPLIT_THRESHOLD,
 } from "../dist/main/orchestrator-policy.js";
@@ -220,5 +221,16 @@ test("countBriefDeliverables：输入与产物混在一单里，只数产物", (
     2,
     "前半句是输入，后半句是产物",
   );
+});
+
+test("countBriefDeps：多步串行要数得出来（旧正则最多只数 1）", () => {
+  // 旧实现 String.match(/先[^。]{0,14}再/g) 会把整段吃成一个匹配，4 步也返回 1，
+  // 而阈值是 deps > 2 —— 这个信号等于从来没触发过。
+  assert.ok(countBriefDeps("先 A 再 B 再 C 再 D") > 2, "四步串行应该 > 2");
+  assert.ok(countBriefDeps("先读 a.json，再读 b.json，再写 c.md，再跑 d") > 2, "四个动作 > 2");
+  assert.ok(countBriefDeps("先审计内核，再写报告，最后归档") > 1, "三步至少 2");
+  // 单步/无依赖不能虚高
+  assert.equal(countBriefDeps("建一个 hello.txt"), 0);
+  assert.equal(countBriefDeps("先读 config.json 再改 settings.json"), 1, "两步 = 1 段衔接");
 });
 

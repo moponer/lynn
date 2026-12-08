@@ -305,3 +305,23 @@ export function countBriefDeliverables(brief: string): number {
   }
   return out.size;
 }
+
+/**
+ * 数一张简报里有几段**串行依赖**（"先…再…" / "拿到…后" / "基于上一步"）。
+ *
+ * 2026-12-08 修：原来的正则 `先[^。]{0,14}再` 在 `String.match(g)` 下**最多只能命中 1 次**
+ * ——它会把"先 A 再 B 再 C 再 D"整段当成一个匹配吃掉（实测 4 步的简报也只数出 1），
+ * 而阈值是 `deps > 2`，等于这个信号**从来没触发过**。它不是"偏激进"，是**失灵**。
+ *
+ * 现在按"连接词出现次数"数：先/再/然后/接着/之后 这些词出现的次数减 1 就是步骤衔接数，
+ * 再与"先…再…"结构命中数取大。宁可保守（不虚高），因为拆单本身有成本。
+ */
+export function countBriefDeps(brief: string): number {
+  const text = String(brief ?? "");
+  // ① 显式串行结构：先…再… / 拿到…后 / 基于上一步
+  const structural = (text.match(/先[^。；\n]{0,20}?再|拿到[^。；\n]{0,16}?后|基于上一步/gu) ?? []).length;
+  // ② 连接词计数：把一句里的多步拆开数（先 A 再 B 再 C = 3 个连接词 → 2 段衔接）
+  const connectors = (text.match(/(先|再|然后|接着|之后|随后|最后)/gu) ?? []).length;
+  const chained = connectors > 1 ? connectors - 1 : 0;
+  return Math.max(structural, chained);
+}

@@ -73,7 +73,7 @@ import {
   type LessonFacts,
   type OrchestrationLessonKind,
 } from "./orchestration-lessons";
-import { decideIntent, verdictMessage, POLICY_VERSION, countBriefDeliverables, SPLIT_THRESHOLD, type Intent, type OrchestratorState } from "./orchestrator-policy";
+import { decideIntent, verdictMessage, POLICY_VERSION, countBriefDeliverables, countBriefDeps, SPLIT_THRESHOLD, type Intent, type OrchestratorState } from "./orchestrator-policy";
 import { LogGate } from "./log-policy";
 import { detectTrailingRepetition, stripTrailingRepetition } from "./repetition";
 import { estimateTaskScale, requiresEvidence, scaleLimits, type EvidencePolicy, type TaskScale } from "./task-scale";
@@ -5038,16 +5038,27 @@ export class Kernel {
     if (this.quotaCoolingDown()) return;
     // 顾问连续超时熔断（2026-11-26）：端点给不出答复时别再每单白等一次
     if (Date.now() < this.advisorSkipUntil) return;
-    if (this.advisorReviewed.has(taskId)) return;
     const rec = this.taskStore.get(taskId);
     if (!rec) return;
+    /**
+     * 去重键改成「单号 + 打回轮次」（2026-12-08）。
+     *
+     * 原来只按 taskId 去重，注释理由是"重派之后再审同一份交付没有新信息"。
+     * 这个理由只对**同一份交付**成立；而重派（打回后重做）产生的是**新交付**，
+     * 恰是顾问最该再看一眼的东西——尤其当返工是针对顾问自己的 blocker 做的。
+     * 实测路径：顾问判 blocker → 打回 → 成员重做 → 新交付却因为 taskId 已入集合
+     * 而**再也不被审查**，等于返工结果无人复核。
+     * 现在同轮内仍只审一次（避免重复计费），跨轮允许复审。
+     */
+    const reviewKey = `${taskId}#${rec.rejectRounds ?? 0}`;
+    if (this.advisorReviewed.has(reviewKey)) return;
     if (this.isThreadHalted(threadId)) return;
     const model = this.modelForRole("advisor");
     if (!model) {
       this.log("advisor_skipped", { taskId, why: "no_model" });
       return;
     }
-    this.advisorReviewed.add(taskId);
+    this.advisorReviewed.add(reviewKey);
     const taskText = [
       rec.title,
       rec.brief ? `【简报】\n${rec.brief}` : "",
@@ -5062,7 +5073,15 @@ export class Kernel {
         await consultAdvisor({ model, task: taskText, report, artifacts }, this.advisorChatFn ?? undefined),
         this.advisorSeen,
       );
-      if (!notes.length) return;
+      /**
+       * 顾问"看过了、没问题"也必须留痕（2026-12-08）。
+       * 此前只有出意见/出错才写日志，于是「审过且通过」和「根本没审」在日志里长得一模一样，
+       * 事后没法回答"这单到底被独立审过没有"。一行 done 事件，成本可忽略。
+       */
+      if (!notes.length) {
+        this.log("advisor_clean", { taskId, round: rec.rejectRounds ?? 0 });
+        return;
+      }
       // ⑦ 记下"顾问判过会返工"：超时兜底不得把这类单自动放行
       if (notes.some((n) => n.severity === "blocker")) this.advisorBlockedTasks.add(taskId);
       /**
@@ -6437,7 +6456,7 @@ export class Kernel {
      * 文件名是客观信号，比"产出/交付"这类动词稳得多。
      */
     const deliverables = Math.max(keyword, countBriefDeliverables(text));
-    const deps = (text.match(/先[^。]{0,14}再|拿到[^。]{0,10}后|基于上一步/gu) ?? []).length;
+    const deps = countBriefDeps(text);
     return { acceptance, deliverables, deps };
   }
 
