@@ -1568,6 +1568,13 @@ export class Kernel {
    * 顾问说会返工，说明有问题，不能因为核对表恰好全过就自动归档。跨轮保留。
    */
   private advisorBlockedTasks = new Set<string>();
+  /**
+   * ③ 顾问门（2026-12-08 实机修）：产物型成员回报时，先建一个"顾问审这份交付"的 Promise；
+   * registerReport 的验收叫醒会在产物型任务上 **await 它** 再叫确认者/风铃。
+   * 这样顾问判「会返工」能真正抢在验收轮之前打回（此前 fire-and-forget，确认者已先跑一轮，
+   * 实机白烧 8 轮 / 93K token）。
+   */
+  private advisorGates = new Map<string, Promise<void>>();
   /** 顾问连续超时计数与熔断截止时刻（2026-11-26：端点答不出就别每单白等一次） */
   private advisorTimeoutStreak = 0;
   private advisorSkipUntil = 0;
@@ -5381,43 +5388,64 @@ export class Kernel {
     // 不能因为执行成员先报过就把验收员的回报拦掉。
     if (notifyLynn) this.selfReported.add(`${taskId}::${member}`);
     const kickReview = () => {
-      /**
-       * 顺序即成本（2026-11-28 巡检复盘）。
-       *
-       * 原来第一句就是 requestHeartbeat("report")，然后才试轻验收——
-       * 于是**本来能被代码直接归档**的结论型任务，照样先点亮一次心跳评估，
-       * 达标就起一整轮模型（实测每轮 ~41k token，占 3 小时总用量的 17%）。
-       *
-       * 现在：先判轻验收，已自动归档的就**不再叫醒**；确实要她看的才评估心跳。
-       */
-      if (!notifyLynn) {
+      void (async () => {
+        /**
+         * 顺序即成本（2026-11-28 巡检复盘）。
+         *
+         * 原来第一句就是 requestHeartbeat("report")，然后才试轻验收——
+         * 于是**本来能被代码直接归档**的结论型任务，照样先点亮一次心跳评估，
+         * 达标就起一整轮模型（实测每轮 ~41k token，占 3 小时总用量的 17%）。
+         *
+         * 现在：先判轻验收，已自动归档的就**不再叫醒**；确实要她看的才评估心跳。
+         */
+        if (!notifyLynn) {
+          this.requestHeartbeat("report");
+          return;
+        }
+        const reporterIsAcceptor = this.isAcceptor(teamId, member);
+        // P0-B（2026-11-22）：结论型任务先走代码轻验收——结论 + ≥1 条可信证据就自动归档，
+        // 不再叫醒风铃起一整轮模型去读正文/逐条对标准（复盘 task-mwqheotm-5 的 token 大头之一）。
+        // 产物型任务（有 deliverables）仍走原验收（必须看正文）。
+        if (!reporterIsAcceptor && this.tryLightAccept(taskId, member, text, evidence, verified, deliverableCount)) {
+          this.advisorGates.delete(taskId);
+          return;
+        }
+        /**
+         * ③ 顾问门（2026-12-08 实机修）：产物型任务先等顾问把这份交付审完，再叫验收员/风铃。
+         * 顾问判「会返工」时 consultAdvisorFor 已把它 reject+回炉（工单变 in_progress），
+         * 这里读到状态不是 in_review 就直接返回——**省掉一整轮验收**（实机曾白烧 8 轮/93K token，
+         * 因为旧的 fire-and-forget 让确认者先跑起来了）。顾问失败/超时不影响正常验收。
+         */
+        const gate = this.advisorGates.get(taskId);
+        if (!reporterIsAcceptor && deliverableCount > 0 && gate) {
+          try {
+            await gate;
+          } catch {
+            /* 顾问看不见就是没看见，绝不因此阻塞验收 */
+          }
+          this.advisorGates.delete(taskId);
+          if (this.taskStore.get(taskId)?.status !== "in_review") return; // 已被顾问打回/归档/取消
+        } else {
+          this.advisorGates.delete(taskId);
+        }
+        // 需要她处理：评估一次心跳（这一轮就是"成员交回报了，去看看"）
         this.requestHeartbeat("report");
-        return;
-      }
-      const reporterIsAcceptor = this.isAcceptor(teamId, member);
-      // P0-B（2026-11-22）：结论型任务先走代码轻验收——结论 + ≥1 条可信证据就自动归档，
-      // 不再叫醒风铃起一整轮模型去读正文/逐条对标准（复盘 task-mwqheotm-5 的 token 大头之一）。
-      // 产物型任务（有 deliverables）仍走原验收（必须看正文）。
-      if (!reporterIsAcceptor && this.tryLightAccept(taskId, member, text, evidence, verified, deliverableCount)) {
-        return;
-      }
-      // 需要她处理：评估一次心跳（这一轮就是"成员交回报了，去看看"）
-      this.requestHeartbeat("report");
-      // 统一 run 状态：进入验收（受阻/缺上下文不是验收对象，保持 blocked）
-      if (!reporterIsAcceptor && !isMemberReportStateStuck(parseMemberReportState(text))) {
-        this.setTaskRun(taskId, { type: "verify" });
-      }
-      // 执行成员回报 → 交给本队验收员验收（不叫醒风铃读全文）；验收员回报 → 才叫醒风铃看结论。
-      // 2026-11-24：产物型非 small 单没有验收员时，自动补一名独立确认者（fresh-eyes），
-      // 不再让作者自证、也不再只靠风铃扫一眼"文件存在"。补不动才回落老行为。
-      if (!reporterIsAcceptor) {
-        this.ensureConfirmer(teamId, taskId);
-      }
-      if (!reporterIsAcceptor && this.teamHasAcceptor(teamId)) {
-        this.engageAcceptor(teamId, taskId, member, text, verified);
-      } else {
-        this.wakeLynnForReview(taskId, member, text);
-      }
+        // 统一 run 状态：进入验收（受阻/缺上下文不是验收对象，保持 blocked）
+        if (!reporterIsAcceptor && !isMemberReportStateStuck(parseMemberReportState(text))) {
+          this.setTaskRun(taskId, { type: "verify" });
+        }
+        // 执行成员回报 → 交给本队验收员验收（不叫醒风铃读全文）；验收员回报 → 才叫醒风铃看结论。
+        // 2026-11-24：产物型非 small 单没有验收员时，自动补一名独立确认者（fresh-eyes），
+        // 不再让作者自证、也不再只靠风铃扫一眼"文件存在"。补不动才回落老行为。
+        if (!reporterIsAcceptor) {
+          this.ensureConfirmer(teamId, taskId);
+        }
+        if (!reporterIsAcceptor && this.teamHasAcceptor(teamId)) {
+          this.engageAcceptor(teamId, taskId, member, text, verified);
+        } else {
+          this.wakeLynnForReview(taskId, member, text);
+        }
+      })();
     };
     queueMicrotask(kickReview);
     const stageTail = stageDone ? `\n阶段：${stageDone}` : "";
@@ -6831,8 +6859,12 @@ export class Kernel {
     /**
      * 记下派单时的 git 基线（2026-12-07）：验收只判「本轮改动」。
      * 非 git 仓库/取不到就跳过，不挡派单。
+     *
+     * 只给**执行成员**记（2026-12-08 实机修）：验收员/独立确认者也是走 dispatchMember，
+     * 若也记一次，会把"本轮基线"覆盖成确认者开工那一刻（此时执行成员的改动已算脏），
+     * 于是顾问/确认者再读基线就会把本轮改动当成历史积压，正好判反。
      */
-    this.recordGitBaseline(taskId);
+    if (!this.isAcceptor(teamId, member)) this.recordGitBaseline(taskId);
     let profile;
     try {
       profile = this.teamStore.readMember(teamId, member);
@@ -7611,9 +7643,16 @@ export class Kernel {
           // 让 registerReport 再落一张就是同一份回报画两遍（2026-11-13 实机截图）。
           // deliverableCount=result.deliverables.length：此刻 setDeliverables 还没跑，
           // 必须把"本次交了产物文件"显式传进去，否则产物型任务会被误判成结论型轻验收放行（2026-11-22 修）。
+          // ③ 顾问门（2026-12-08）：先把"顾问审这份交付"的 Promise 建好，交给 registerReport 的
+          // 验收叫醒 await；顾问判「会返工」会在叫醒确认者/风铃之前就把它打回，省掉一轮验收。
+          const advisorGate = this.settings.getPrefs().advisorEnabled
+            ? this.consultAdvisorFor(taskId, runThreadId, result.report, [...result.deliverables, ...result.evidence])
+            : Promise.resolve();
+          this.advisorGates.set(taskId, advisorGate);
+          // 顾问门等待期间工单是 in_review 且无成员在跑：给心跳打一次"刚叫醒过"的静默标记，
+          // 免得心跳在顾问还没判完时先把风铃叫去验收（那会把 ③ 省的这一轮又还回去）。
+          if (result.deliverables.length > 0) this.reviewWakeAt.set(taskId, Date.now());
           this.registerReport(teamId, taskId, member, result.report, evidence, undefined, runThreadId, result.evidence, workdir, true, false, result.deliverables.length);
-          // 顾问（2026-11-14）：独立模型审一遍"这份交付会不会返工"。旁路调用，不 await、不影响验收。
-          void this.consultAdvisorFor(taskId, runThreadId, result.report, [...result.deliverables, ...result.evidence]);
           // 交付物与证据分开：交付物永久固化，过程证据只登记
           if (result.deliverables.length) {
             this.solidifyDeliverables(

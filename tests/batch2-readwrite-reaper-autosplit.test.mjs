@@ -191,3 +191,86 @@ test("③ 自动拆单：小单不拆，仍按单张派", async () => {
     delete process.env.LYNN_TEST_AUTOSPLIT;
   }
 });
+
+// ---------- ③ 顾问门：会返工时不叫验收员（2026-12-08 实机修） ----------
+const tc = (id, name, args) => ({ id, name, arguments: JSON.stringify(args) });
+function scriptedChat(script) {
+  let i = 0;
+  return async (input) => {
+    const step = script[Math.min(i++, script.length - 1)];
+    input.messages.push({ role: "assistant", content: step.content ?? null, tool_calls: step.toolCalls ?? [] });
+    for (const call of step.toolCalls ?? []) {
+      input.messages.push({ role: "tool", tool_call_id: call.id, name: call.name, content: "（占位）" });
+    }
+    return { content: step.content ?? "", toolCalls: step.toolCalls ?? [], promptTokens: 10, completionTokens: 5 };
+  };
+}
+async function until(fn, ms = 8000, label = "条件") {
+  const started = Date.now();
+  while (Date.now() - started < ms) {
+    if (fn()) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.fail(`等待超时：${label}`);
+}
+function assignWorker(kernel, taskId) {
+  const out = String(kernel.runTool("assign_task", {
+    teamId: "t1", taskId, member: "执行员",
+    brief: "【目标】写一份报告\n【完成标准】输出 report.md 且结论清楚\n【材料与位置】工作区\n【限制】只读不改源",
+    deadline: "30 分钟", scale: "medium",
+    acceptance: ["report.md 存在", "结论清楚", "无占位符"],
+  }));
+  const m = out.match(/任务 ID：([A-Za-z0-9_-]+)/);
+  assert.ok(m, `派单要回报任务 ID：${out.slice(0, 160)}`);
+  return m[1];
+}
+function start(kernel, taskId) {
+  const plan = kernel.handle("session.snapshot").board.decisions.find((d) => d.kind === "plan" && d.jobId === taskId);
+  assert.ok(plan, `应有 ${taskId} 的契约`);
+  assert.equal(kernel.handle("decision.resolve", { id: plan.id, action: "start" }).ok, true);
+}
+
+test("③ 顾问门：产物型回报先等顾问，判会返工时不再叫验收员（省掉验收轮）", async () => {
+  const root = tmp();
+  seedModel(root);
+  seedTeam(root);
+  const teams = new TeamStore(root);
+  teams.writeMember("t1", {
+    name: "验收员", role: "验收", goal: "核对", boundaries: ["只读"], tools: ["read_file", "list_dir"],
+    model: "test-model", limits: { maxTurns: 6, budgetTokens: 100000, wallClockMin: 10 },
+    outputContract: { deliverable: "结论", evidence: ["x"], acceptance: ["通过"] }, escalateWhen: "卡", body: "", acceptor: true,
+  });
+  const kernel = new Kernel(root);
+  kernel.handle("config.prefs", { autoStart: false, advisorEnabled: true, heartbeat: false });
+  const tasks = new TaskStore(root);
+  try {
+    await kernel.init();
+    kernel.memberChatFn = scriptedChat([
+      { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 报告\n完成" })] },
+      { toolCalls: [tc("2", "submit_report", { text: "完成", evidence: ["report.md"], deliverables: ["report.md"], say: "做完了" })] },
+    ]);
+    let rework = null;
+    kernel.autoReworkTask = (taskId, member, focus) => {
+      rework = { taskId, focus };
+      return "stub"; // 不真的再派，避免测试里循环
+    };
+    // 顾问稍慢返回（模拟真实网络，让执行成员的进程先回收，打回才不会被"成员在跑"挡掉）
+    kernel.advisorChatFn = async () => {
+      await new Promise((r) => setTimeout(r, 80));
+      return { content: JSON.stringify([{ severity: "blocker", title: "结论没有产物支撑", evidence: "回报说完成但无产物", suggest: "补上产物" }]) };
+    };
+    const id = assignWorker(kernel, "task-gate");
+    start(kernel, id);
+    await until(() => rework && rework.taskId === id, 12000, "顾问判会返工触发回炉");
+    assert.equal(tasks.get(id)?.status, "in_progress");
+    assert.equal(tasks.get(id).rejectRounds, 1);
+    assert.equal(
+      kernel.handle("session.snapshot").feed.some((c) => c.badge === "验收"),
+      false,
+      "判会返工后不该再叫验收员（验收轮被省掉）",
+    );
+  } finally {
+    await kernel.dispose();
+  }
+});
+
