@@ -3986,6 +3986,61 @@ export class Kernel {
   }
 
   /**
+   * 派单时给产物目录拍快照（2026-12-08）：自动认领据此只补「派单之后新出现/变大」的文件，
+   * 避免把交付箱里早就存在的旧安装包（如上一单的 desktop-client.exe）算成本单产物。
+   * 每张单只拍一次（首次执行派单）；重做不覆盖，保证跨轮新增仍能被认领。
+   * 失败只记日志，不影响派单。
+   */
+  private snapshotOutputs(taskId: string, workdir: string): void {
+    try {
+      const rec = this.taskStore.get(taskId);
+      if (!rec || rec.outputSnapshot) return;
+      const dirs = [path.join(workdir, "deliverables"), path.join(workdir, "portable"), path.join(workdir, "dist")];
+      const SKIP = new Set(["node_modules", ".git", ".cache", "__pycache__", "locales", "resources", ".vscode", "scratch", "process"]);
+      const out: { path: string; size: number }[] = [];
+      const walk = (dir: string, depth: number) => {
+        let entries: fs.Dirent[];
+        try {
+          entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const ent of entries) {
+          if (out.length >= 3000) return;
+          if (ent.name.startsWith(".")) continue;
+          const full = path.join(dir, ent.name);
+          if (ent.isDirectory()) {
+            if (SKIP.has(ent.name.toLowerCase())) continue;
+            if (/^task-/i.test(ent.name)) continue;
+            if (depth >= 8) continue;
+            walk(full, depth + 1);
+            continue;
+          }
+          if (!ent.isFile()) continue;
+          let st: fs.Stats;
+          try {
+            st = fs.statSync(full);
+          } catch {
+            continue;
+          }
+          out.push({ path: path.relative(workdir, full).replace(/\\/g, "/").toLowerCase(), size: st.size });
+        }
+      };
+      for (const d of dirs) {
+        try {
+          if (fs.statSync(d).isDirectory()) walk(d, 0);
+        } catch {
+          /* 目录不存在：跳过 */
+        }
+      }
+      this.taskStore.writeOutputSnapshot(taskId, out);
+      this.log("output_snapshot", { taskId, count: out.length });
+    } catch (err) {
+      this.log("output_snapshot_failed", { taskId, error: String(err instanceof Error ? err.message : err).slice(0, 200) });
+    }
+  }
+
+  /**
    * ① 产物自动认领（2026-12-07）：成员把安装包/二进制打进了约定目录（portable/、dist/、deliverables/），
    * 却忘了在 submit_report 的 deliverables 里列——结果磁盘上有、交付箱里没有（实机：deliverables/portable/desktop-client.exe）。
    *
@@ -4011,6 +4066,8 @@ export class Kernel {
     };
     const keyOf = (name: string, size: number) => `${name.toLowerCase()}|${size}`;
     const seenKey = new Set<string>();
+    // 派单时的产物快照：这些「早就存在且大小没变」的文件不是本轮产物，不认领
+    const snapKey = new Set((rec.outputSnapshot ?? []).map((x) => `${x.path.toLowerCase()}|${x.size}`));
     for (const d of rec.deliverables ?? []) {
       addKnown(d.path);
       addKnown(d.ref);
@@ -4061,6 +4118,9 @@ export class Kernel {
           continue;
         }
         if (!st.isFile() || st.size === 0) continue;
+        // 派单前就存在且大小没变 → 上一单/历史遗留，不是本轮产物（实机：只读单被塞旧 exe）
+        const relKey = `${path.relative(workdir, full).replace(/\\/g, "/").toLowerCase()}|${st.size}`;
+        if (snapKey.has(relKey)) continue;
         // 文档类只认本轮新写的；二进制/安装包不限 mtime（打包常重置时间戳）
         if (isDoc && (!Number.isFinite(refMs) || st.mtimeMs < refMs)) continue;
         const abs = path.resolve(full);
@@ -6946,8 +7006,12 @@ export class Kernel {
      * 从简报反推这张单需要哪些能力（读/写/执行/代码/办公/网页/界面），缺什么补什么，
      * 不再等"漏了什么就出一次事故再补"。只读岗位（本来没有写工具）仍然只补读。
      * 规则与判据在 ./member-capabilities，有单测钉住。
+     *
+     * 2026-12-08 实机修：验收员/独立确认者是**只读评审**，绝不能按简报"能力"给它补
+     * write_file/edit_file/run_command——否则它会往项目 deliverables 里写验收结论、甚至改代码，
+     * 违反只读边界，也把交付箱搅乱。acceptor 一律跳过这段自动补工具。
      */
-    {
+    if (!this.isAcceptor(teamId, member)) {
       const derived = deriveMemberTools({
         brief,
         acceptance: this.taskStore.get(taskId)?.acceptance,
@@ -7027,6 +7091,9 @@ export class Kernel {
       ? path.join(draftsDir(this.dataRoot), draftId)
       : recForWork?.workspace?.root ?? recForWork?.workspaceRoot ?? path.join(this.dataRoot, "tasks", taskId, "workspace");
     fs.mkdirSync(workdir, { recursive: true });
+    // 派单时给产物目录拍快照（只给执行成员、每单一次）：自动认领只补本轮新出现/变大的文件，
+    // 别把交付箱里早就存在的旧安装包算成这一单的产物（2026-12-08 实机）。
+    if (!this.isAcceptor(teamId, member)) this.snapshotOutputs(taskId, workdir);
     // 过程文件目录：永远在数据根内（可被 TTL 清理），不污染用户项目
     const scratchDir = recForWork?.workspace?.scratchDir ?? path.join(this.dataRoot, "tasks", taskId, "scratch");
     try {
@@ -7654,7 +7721,10 @@ export class Kernel {
           if (result.deliverables.length > 0) this.reviewWakeAt.set(taskId, Date.now());
           this.registerReport(teamId, taskId, member, result.report, evidence, undefined, runThreadId, result.evidence, workdir, true, false, result.deliverables.length);
           // 交付物与证据分开：交付物永久固化，过程证据只登记
-          if (result.deliverables.length) {
+          // 2026-12-08 实机修：验收员/独立确认者也会 submit_report，但它们的「交付物」是验收结论/证据，
+          // 不是本单要交给用户的产物。此前这里不区分，确认者的 验收结论-*.md 会 setDeliverables 覆盖掉
+          // 执行成员真正的产物（线上多张单 task.deliverables=验收结论、run.deliverables=真产物）。
+          if (result.deliverables.length && !this.isAcceptor(teamId, member)) {
             this.solidifyDeliverables(
               taskId,
               result.deliverables.map((e) => this.resolveMemberPath(e, workdir, rootsForEvidence)),

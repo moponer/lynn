@@ -111,9 +111,11 @@ test("① 产物自动认领：portable 下没登记的成品补进交付箱与�
     await kernel.init();
     kernel.memberChatFn = scriptedChat([
       { toolCalls: [tc("1", "write_file", { path: "report.md", content: "# 报告\n完成" })] },
+      // 成品在「跑的过程中」产出（更贴近真实打包）：派单快照里没有它，才会被自动认领
+      { toolCalls: [tc("2", "write_file", { path: "portable/desktop-client.exe", content: "MZ-fake-exe" })] },
       {
         toolCalls: [
-          tc("2", "submit_report", {
+          tc("3", "submit_report", {
             text: "完成，已构建 portable 包",
             evidence: ["report.md"],
             deliverables: ["report.md"],
@@ -123,10 +125,9 @@ test("① 产物自动认领：portable 下没登记的成品补进交付箱与�
       },
     ]);
     const id = assign(kernel, "task-claim");
-    // 造一份「忘了登记」的成品在约定目录；再造一份旧说明稿（不应被认领）
+    // 派单前就存在的旧说明稿（不应被认领）；portable 目录先建好供成员写入
     const ws = path.join(root, "tasks", id, "workspace");
     fs.mkdirSync(path.join(ws, "portable"), { recursive: true });
-    fs.writeFileSync(path.join(ws, "portable", "desktop-client.exe"), Buffer.from("MZ-fake-exe"));
     const oldNotes = path.join(ws, "portable", "OLD-NOTES.md");
     fs.writeFileSync(oldNotes, "# 旧说明");
     const oldT = new Date(Date.now() - 3600_000);

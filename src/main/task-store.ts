@@ -219,6 +219,13 @@ export interface TaskRecord {
    * 拿工作区总状态当判据，等于让每一单都替历史背锅。
    */
   gitBaseline?: { head: string; dirty: string[]; at: string };
+  /**
+   * 派单时的产物目录快照（相对路径|大小，2026-12-08）：自动认领只补「派单之后新出现/变大」的文件。
+   * 实机教训：只读复核单被自动认领塞进上一单遗留的 deliverables/portable/desktop-client.exe，
+   * 顾问据此判「会返工」，白烧一整轮重做（174s / 308K token）。交付箱里早就有的旧安装包
+   * 不该算成这一单的产物——用快照把"派单前就存在且没变"的排除掉。
+   */
+  outputSnapshot?: { path: string; size: number }[];
 }
 
 export class TaskConflictError extends Error {
@@ -738,6 +745,15 @@ export class TaskStore {
     const rec = this.get(id);
     if (!rec) return;
     rec.gitBaseline = b;
+    rec.updatedAt = new Date().toISOString();
+    this.write(rec);
+  }
+
+  /** 写派单时的产物目录快照（自动认领「只补本轮新增」用；只记一次，重做不覆盖） */
+  writeOutputSnapshot(id: string, files: { path: string; size: number }[]): void {
+    const rec = this.get(id);
+    if (!rec || rec.outputSnapshot) return;
+    rec.outputSnapshot = files;
     rec.updatedAt = new Date().toISOString();
     this.write(rec);
   }
