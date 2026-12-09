@@ -63,7 +63,8 @@ export function Menu({
   const box = useRef<HTMLDivElement | null>(null);
   const style = useMenuPlacement(box, x, y, estW, estH);
 
-  // 点外面 / Esc / 滚动 / 缩放都收起来；fixed 菜单悬在错位的坐标上比关掉更糟
+  // 点外面 / Esc / **页面**滚动 / 缩放都收起来；fixed 菜单悬在错位的坐标上比关掉更糟。
+  // 注意是页面滚动——菜单自己内部的滚动不算（见下面 onScroll）。
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
       const node = e.target as Node;
@@ -76,15 +77,23 @@ export function Menu({
         onClose();
       }
     };
+    // 只关"页面滚了"这一种。菜单自己有 overflow-y（.modelmenu 的长模型列表
+    // 就靠它滚），在里面滚动时菜单坐标根本没变，关掉等于把列表锁死——
+    // 用户一滚就消失，永远够不到后面的模型（2026-12-09 修）。
+    const onScroll = (e: Event) => {
+      const node = e.target as Node | null;
+      if (node && box.current?.contains(node)) return;
+      onClose();
+    };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
     window.addEventListener("resize", onClose);
-    window.addEventListener("scroll", onClose, true);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey);
       window.removeEventListener("resize", onClose);
-      window.removeEventListener("scroll", onClose, true);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, [onClose, ignore]);
 

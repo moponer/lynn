@@ -3205,7 +3205,10 @@ button.ev:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
    一行要同时放「名称」和「provider / 模型 id」，236px 只能截成 "OFM·…"；
    这里放宽到 320，并把 id 单独排第二行 —— 原来它是 <small>（UA 0.833em ≈ 10.8px），
    正是用户说的"字太小"的主体。 */
-.modelmenu { width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 24px); overflow-y: auto; }
+/* overscroll-behavior: contain（2026-12-09）：列表滚到底时滚轮不再传导给页面。
+   否则"滚到底继续滚"会被当成页面滚动，菜单当场关闭——和菜单内滚动同一个症状。
+   Menu.tsx 的 onScroll 已经放过菜单内部的滚动，这里补上滚动链这一环。 */
+.modelmenu { width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 24px); overflow-y: auto; overscroll-behavior: contain; }
 .model-item { align-items: flex-start; }
 .model-item-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
 .model-item .jobmenu-title { flex: none; }
