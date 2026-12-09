@@ -138,3 +138,29 @@ test("Kernel：model.list/save/setDefault/setThread/remove 闭环，Key 永不�
     // Windows 上 kernel 目录句柄释放有延迟，不强删临时目录
   }
 });
+
+test("端点故障转移真的生效：清掉本对话覆盖，下一轮用备用模型（2026-12-09 用户反馈）", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lynn-failover-"));
+  const kernel = new Kernel(root);
+  try {
+    await kernel.init();
+    const dead = kernel.handle("model.save", { label: "主力", provider: "p1", baseUrl: "https://dead/v1", model: "dead-model", apiKey: "k-dead", plaintextOk: true });
+    const backup = kernel.handle("model.save", { label: "备用", provider: "p2", baseUrl: "https://backup/v1", model: "backup-model", apiKey: "k-backup", plaintextOk: true });
+    assert.equal(dead.ok, true);
+    assert.equal(backup.ok, true);
+
+    // 界面给本对话显式指定了「主力」（截图里的「本对话」芯片）
+    assert.equal(kernel.handle("model.setThread", { id: dead.id }).ok, true);
+    assert.equal(kernel.handle("model.list", {}).activeModelId, dead.id);
+
+    // 触发连接故障转移。private 在编译后的 JS 里就是普通方法，直接调以锁定行为。
+    assert.equal(kernel.tryQuotaFallback("connection"), true);
+
+    const after = kernel.handle("model.list", {});
+    assert.equal(after.threadModelId, null, "必须清掉本对话覆盖，否则 activeModelId 仍读死模型，切了等于没切");
+    assert.equal(after.activeModelId, backup.id, "下一轮必须真的用备用模型");
+    assert.equal(after.defaultModelId, backup.id, "全局默认也同步切到备用");
+  } finally {
+    await kernel.dispose();
+  }
+});

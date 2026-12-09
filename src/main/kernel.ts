@@ -13114,11 +13114,27 @@ export class Kernel {
       const preferred = prefs.fallbackModel ? usable.find((m) => m.model === prefs.fallbackModel) : undefined;
       const pick = preferred ?? usable[0];
       this.settings.setDefaultModel(pick.id);
+      /**
+       * 会话级覆盖（界面上的「本对话」）优先于全局默认：只改全局默认的话，
+       * activeModelId() 仍读旧 id，下一轮 activeModelConfig() 还是死端点——
+       * 卡片说「已自动切换」、用户却依然答不出话（2026-12-09 实机反馈）。
+       * 故障转移是恢复动作：清掉本对话覆盖，让它跟随刚切好的全局默认。
+       */
+      let threadOverrideCleared = false;
+      if (this.currentThreadId) {
+        const meta = this.threads.get(this.currentThreadId);
+        if (meta?.modelId) {
+          this.threads.setModel(this.currentThreadId, null);
+          threadOverrideCleared = true;
+        }
+      }
+      // Pi 的 --provider/--model 是启动参数：换模型必须重建运行时，否则暖进程仍用旧模型
+      void this.resetAgentHost();
       this.lastQuotaFallbackAt = Date.now();
       this.quotaStrikes = 0;
       this.quotaBlockedUntil = 0;
       this.quotaCardAt = 0;
-      this.log("quota_fallback", { from: cur?.model ?? "", to: pick.model, baseUrl: pick.baseUrl, reason });
+      this.log("quota_fallback", { from: cur?.model ?? "", to: pick.model, baseUrl: pick.baseUrl, reason, threadOverrideCleared });
       const why = reason === "quota" ? "额度用尽" : "连不上";
       this.card({
         kind: "system",
@@ -13126,7 +13142,7 @@ export class Kernel {
         title: reason === "quota" ? "主力模型额度用尽，已自动切换备用模型" : "主力端点连不上，已自动切换备用模型",
         text:
           `${cur?.model ?? "主力模型"} ${why}，已自动切到「${pick.label || pick.model}」继续工作（派单/验收不再停摆）。 ` +
-          "原端点恢复后可在设置里切回；不想自动切换可在设置关闭。",
+          "本对话已改为跟随全局默认；原端点恢复后可在模型菜单里切回。",
       });
       return true;
     } catch {
@@ -13262,8 +13278,8 @@ export class Kernel {
   /** 有没有配备用模型（决定 5xx 的文案该说"可以切"还是"没得切"） */
   private hasBackupModel(): boolean {
     try {
-      const prefs = this.settings.getPrefs() as { backupModel?: unknown };
-      return Boolean(prefs?.backupModel);
+      const prefs = this.settings.getPrefs() as { fallbackModel?: string };
+      return Boolean(prefs?.fallbackModel?.trim());
     } catch {
       return false;
     }
