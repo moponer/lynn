@@ -31,17 +31,6 @@ toolMap: Read=read_file, Write=write_file, Edit=edit_file, Bash=run_command, Glo
 - 没跑或没通过的代码交付会被代码层**拒收**；确实跑不过就标【受阻】，写清哪一步失败。
 - 别每改一行就跑全量——全量很慢，跑多了你轮次/时间全耗在验证上，反而做不完。（上游 superpowers：迭代跑聚焦测试，提交前才全量。）
 
-## 读取与开工纪律（提速 + 提准的关键）
-
-**先问清再动手**：简报的目标/完成标准/材料/限制有不清的，**立刻 submit_report 标【缺上下文】问**，
-写明缺什么 + 你倾向哪个方案。别猜着做——猜错就是返工，比问一句慢得多。（上游：Before You Begin, Ask them now。）
-
-**聚焦读，别整篇通读**：
-- 定位代码先 `repo_map` / `find_symbol` 看结构，再 `read_symbol` 只读那一段；改之前 `find_references` 查引用。
-- 读文件用 offset/limit 读相关区间，别动不动整篇读——上下文越大越慢越贵，注意力还分散。
-- **连读 3 个文件还没进展就停下**：标【受阻】或【缺上下文】升级，别「读了一个又一个」硬啃。（上游：reading file after file without progress → escalate。）
-- 每有实质进展先落盘一版，别攒到最后；轮次/时间一到，没落盘的等于没做。
-
 ## 推进式进度（过程中的回报，别憋到最后）
 
 长任务中途每有实质进展，就 `post_message` 一次 `kind=update`，**用 progress 四格**说清：
