@@ -84,6 +84,17 @@ test("匹配 + 20K 预算降级 + allowed-tools 判定", () => {
   assert.equal(isToolAllowed("ask_user", [e], meta), true, "元工具始终放行");
   assert.equal(isToolAllowed("read_file", [e], meta), false, "子集外拒绝");
   assert.equal(isToolAllowed("anything", [{ ...e, allowedTools: ["*"] }], meta), true, "通配放行");
+
+  // 社区 SKILL.md 没写 allowed-tools：不额外收窄工具面（否则 GitHub 技能一命中就锁死）
+  const noGate = parseSkillMd("---\nname: 社区技能\ndescription: 外部技能\n---\nbody", path.join(tmp(), "c"), "user").entry;
+  assert.equal(noGate.toolRestricted, false, "未声明 allowed-tools 要记录下来");
+  assert.ok(noGate.warnings.some((w) => w.includes("allowed-tools")), "未声明要告警");
+  assert.equal(isToolAllowed("read_file", [noGate], meta), true, "未声明不锁工具");
+  assert.equal(isToolAllowed("run_command", [noGate], meta), true, "未声明不锁工具");
+  // 显式声明空数组仍要锁死（区分"没写"与"写了空"）
+  const explicitEmpty = parseSkillMd("---\nname: 空门\ndescription: d\nallowed-tools: []\n---\nb", path.join(tmp(), "e"), "user").entry;
+  assert.equal(explicitEmpty.toolRestricted, true);
+  assert.equal(isToolAllowed("read_file", [explicitEmpty], meta), false, "显式空数组仍锁死");
 });
 
 test("Kernel：技能被发现；激活后 allowed-tools 真的拦工具（直连执行层同闸）", async () => {

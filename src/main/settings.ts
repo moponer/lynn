@@ -137,6 +137,17 @@ export interface Prefs {
    * 只影响"要不要弹卡"，不改变路径守卫——工作区外的删除仍然直接拒。
    */
   allowCommandFamilies?: CommandFamily[];
+  /**
+   * 进度账本（2026-12-13）：成员跑完后由账本判决"继续/交风铃/交用户"，
+   * 让风铃自主把目标做完（轮次用尽跟风铃要，牌尽才问用户）。
+   * true=接管分派（用户 2026-12-13 定调：直接 ON）；false=退回旧 if 分支。
+   */
+  ledgerOn?: boolean;
+  /**
+   * 作战计划（2026-12-13）：多步目标派单前由独立规划员产出结构化计划（事前规划 + 方向核对）。
+   * auto=多步走规划员、单步跳过（默认）；inline=风铃自己出（省一次调用）；off=关闭退回现状。
+   */
+  planMode?: "auto" | "inline" | "off";
 }
 
 const DEFAULT_PREFS: Prefs = {
@@ -167,6 +178,10 @@ const DEFAULT_PREFS: Prefs = {
   knownReadRoots: [],
   retention: { scratchDays: 14, checkpointDays: 7, logDays: 7 },
   advisorEnabled: true,
+  // 进度账本（2026-12-13）：默认 ON——风铃自主把目标做完，不停下来问用户。
+  ledgerOn: true,
+  // 作战计划（2026-12-13）：默认 auto——多步目标先规划再派，单步跳过。
+  planMode: "auto",
   ...VOICE_DEFAULT_PREFS,
 };
 

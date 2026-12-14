@@ -100,3 +100,10 @@ nsis:
   createStartMenuShortcut: true
   shortcutName: 风铃 Lynn
   deleteAppDataOnUninstall: false
+
+# 自动更新 feed（2026-12-14）：electron-builder 据此生成 latest.yml；
+# 客户端 electron-updater 读它判断版本。托管见 ops-mcp 服务器 down.cssso.com/lynn-update/。
+publish:
+  - provider: generic
+    url: https://down.cssso.com/lynn-update/
+    channel: latest

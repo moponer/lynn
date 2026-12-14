@@ -1871,6 +1871,10 @@ export interface RpcContracts {
       advisorEnabled?: boolean;
       /** 角色模型：值为模型库条目 id（advisor 已用；worker/smol/tiny 留位） */
       modelRoles?: Partial<Record<"worker" | "smol" | "advisor" | "tiny", string>>;
+      /** 进度账本开关（2026-12-13）：默认 ON */
+      ledgerOn?: boolean;
+      /** 作战计划模式（2026-12-13）：auto=多步走规划员/单步跳过；inline=风铃自己出；off=关 */
+      planMode?: "auto" | "inline" | "off";
       /** 风铃单轮工具轮次上限（4–80；触顶只总结不硬停） */
       maxAgentRounds?: number;
       /** 桌面壁纸路径（空 = 不用）；只存路径，图片内容走 app.readWallpaper */

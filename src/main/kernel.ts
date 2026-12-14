@@ -128,7 +128,22 @@ import {
   memberProfileRejection,
   writesProseDocs,
 } from "./member-profile";
-import { isAskingUserForOutputDetails, claimsDone, NO_DELIVERABLE_HINT, REPLY_GUARD_HINT } from "./reply-guard";
+import {
+  isAskingUserForOutputDetails,
+  claimsDone,
+  NO_DELIVERABLE_HINT,
+  REPLY_GUARD_HINT,
+  isAskingUserToContinue,
+  CONTINUE_GUARD_HINT,
+} from "./reply-guard";
+import { produceBattlePlan, type PlannerChatFn } from "./planner";
+import { suggestMembers, stepBrief, needsPlan } from "./battle-plan";
+import {
+  evaluate as evaluateLedger,
+  type LedgerInput,
+  type ExhaustionLedger,
+  type LynnMove,
+} from "./ledger";
 import {
   createDraft,
   listDrafts,
@@ -1044,7 +1059,7 @@ const TOOL_JSON: ToolSchema[] = [
         required: ["path"],
         properties: {
           path: { type: "string", description: "插件包路径：.zip 文件，或含 plugin.json 的目录（绝对路径）" },
-          override: { type: "boolean", description: "覆盖同名插件（默认 false；覆盖会丢掉回滚能力，谨慎）" },
+          override: { type: "boolean", description: "覆盖同名插件（默认 false；覆盖走更新流程，会先把旧版归档到 .versions/，可一键回滚）" },
         },
       },
     },
@@ -1561,6 +1576,8 @@ export class Kernel {
   private lastPromptSegments: { name: string; chars: number }[] = [];
   /** 顾问（2026-11-14）：可注入的假模型（测试用）；null = 直接用 streamChat */
   advisorChatFn: AdvisorChatFn | null = null;
+  /** 规划员（2026-12-13）：可注入的假模型（测试/冒烟用）；null = 用 modelForRole("worker") + streamChat */
+  plannerChatFnOverride: PlannerChatFn | null = null;
   /** 每单只审一次：重派之后再审同一份交付没有新信息，只会多烧一次 token */
   private advisorReviewed = new Set<string>();
   /**
@@ -3480,6 +3497,94 @@ export class Kernel {
   /** 壳层读偏好（托盘/通知/截图/语音）：壳不直接碰 SettingsStore */
   getPrefs(): Prefs {
     return this.settings.getPrefs();
+  }
+
+  /**
+   * 规划员适配器（2026-12-13）：用 modelForRole("worker")（便宜档，缺省回落默认）
+   * 起一次独立模型调用产出作战计划。复用 streamChat，和 advisor 同款纪律。
+   */
+  private plannerChatFn(): PlannerChatFn | null {
+    if (this.plannerChatFnOverride) return this.plannerChatFnOverride;
+    const model = this.modelForRole("worker");
+    if (!model) return null;
+    return async ({ system, user }) => {
+      const res = await streamChat({
+        baseUrl: model.baseUrl,
+        apiKey: model.apiKey,
+        model: model.model,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+        temperature: 0.2,
+        onDelta: () => undefined,
+        idleTimeoutMs: 60_000,
+        totalTimeoutMs: 120_000,
+      });
+      return res.content;
+    };
+  }
+
+  /**
+   * 多步目标派单前预规划（2026-12-13）：fire-and-forget 起规划员，落盘 battlePlan。
+   * 不阻塞开工（规划通常几秒，成员先动）；规划落盘后供方向核对/后续派单读。
+   * 失败/无模型 → produceBattlePlan 内部降级单步，不阻断。
+   */
+  private maybePlanBeforeDispatch(
+    taskId: string,
+    brief: string,
+    scale: "small" | "medium" | "large",
+    _rework: unknown,
+    member: string,
+  ): void {
+    const chat = this.plannerChatFn();
+    if (!chat) return; // 无可用模型：跳过规划，不阻断
+    const rec = this.taskStore.get(taskId);
+    const objective = String(rec?.title ?? brief ?? "").split("\n")[0].slice(0, 200);
+    const roster = `本单执行成员：${member}`;
+    void produceBattlePlan(
+      { objective, materialSummary: String(brief ?? "").slice(0, 2000), roster, scale },
+      chat,
+      { id: `bp-${taskId}` },
+    )
+      .then((r) => {
+        this.taskStore.setBattlePlan(taskId, r.plan);
+        this.log("battle_plan", {
+          taskId,
+          degraded: r.degraded,
+          attempts: r.attempts,
+          steps: r.plan.steps.length,
+          errors: r.errors.slice(0, 3),
+        });
+        const members = suggestMembers(r.plan);
+        if (scale !== "small") {
+          const conflictNote = members.ownerConflicts.length
+            ? `；注意 ${members.ownerConflicts[0].stepIds.join("/")} 同属「${members.ownerConflicts[0].owner}」，要并行需额外人手，否则会串行`
+            : "";
+          this.cardTo(rec?.threadId ?? this.currentThreadId, {
+            kind: "system",
+            badge: "进度",
+            jobId: taskId,
+            text: r.degraded
+              ? `作战计划没规划出来（${r.errors[0] ?? "规划员不可用"}）：按单步兜底先干，干不顺我再拆。`
+              : `作战计划：${r.plan.steps.length} 步，起手 ${members.kickoff} 人（可并行峰值 ${members.cap}）${conflictNote}。`,
+          });
+        }
+      })
+      .catch((err) => {
+        this.log("battle_plan_failed", { taskId, error: String(err instanceof Error ? err.message : err).slice(0, 160) });
+      });
+  }
+
+  /**
+   * 作战计划方向上下文（2026-12-13）：从 rec.battlePlan 取总目标 + 当前步骤，
+   * 供进度账本做方向核对（objectiveDrift）。无计划返回 undefined（不做方向核对）。
+   */
+  private objectiveContextOf(taskId: string): LedgerInput["objective"] | undefined {
+    const plan = this.taskStore.get(taskId)?.battlePlan;
+    if (!plan || !plan.steps.length) return undefined;
+    const current = plan.steps[0];
+    return { objective: plan.objective, currentStepId: current.id, stepOutput: current.output };
   }
 
   private assertMemoryKind(kind: string): asserts kind is MemoryKind {
@@ -6844,6 +6949,249 @@ export class Kernel {
     return true;
   }
 
+  /**
+   * 进度账本：成员非正常收尾（turn_limit/timeout/error/crash）时，先交风铃出牌，
+   * 而不是直接落 blocked + 升级用户（2026-12-13，用户口径：轮次用尽跟风铃要，牌尽才问用户）。
+   *
+   * 返回 true = 账本已处置（续跑/换人/换策略/查资料），调用方应 return，不再走 blocked 分支；
+   * 返回 false = 账本判 to_user（牌尽或外部条件），让原有 blocked+escalate 分支接管（不重复升级）。
+   */
+  private applyLedgerForFailure(input: {
+    teamId: string;
+    taskId: string;
+    member: string;
+    brief: string;
+    deadline: string;
+    tools?: string[];
+    draftId?: string;
+    maxTurns?: number;
+    result: MemberRunResult;
+    runThreadId?: string;
+  }): boolean {
+    const rec = this.taskStore.get(input.taskId);
+    if (!rec) return false;
+    // 从现有计数归并 exhaustion（不新增平行记账）：
+    //   autoExtends→continue，strategySwitches→swap_member/replan，
+    //   ledgerMoves→research/raise_budget/replan/change_tools。
+    const lm = rec.ledgerMoves ?? {};
+    const exhaustion: ExhaustionLedger = {
+      used: {
+        ...(rec.autoExtends ? { continue: rec.autoExtends } : {}),
+        ...(rec.strategySwitches ? { swap_member: rec.strategySwitches } : {}),
+        ...(lm.research ? { research: lm.research } : {}),
+        ...(lm.replan ? { replan: lm.replan } : {}),
+        ...(lm.change_tools ? { change_tools: lm.change_tools } : {}),
+      },
+      totalAttempts: (rec.autoExtends ?? 0) + (rec.strategySwitches ?? 0),
+      hasUntriedMove: true,
+    };
+    const ledgerInput: LedgerInput = {
+      result: {
+        status: input.result.status,
+        producedFiles: input.result.producedFiles,
+        deliverables: input.result.deliverables,
+        checks: input.result.checks,
+        crashed: input.result.crashed,
+        error: input.result.error,
+        structured: input.result.structured,
+      },
+      rec: {
+        mode: rec.mode,
+        exhaustion,
+        poolHasAlternative: this.teamStore.listMembers(input.teamId).some(
+          (m) => m.name !== input.member && !m.acceptor && (m.tools ?? []).includes("write_file"),
+        ),
+      },
+      isAcceptor: false,
+      ...(this.objectiveContextOf(input.taskId)
+        ? { objective: this.objectiveContextOf(input.taskId) }
+        : {}),
+    };
+    const verdict = evaluateLedger(ledgerInput);
+    this.log("ledger_verdict", {
+      taskId: input.taskId,
+      action: verdict.action,
+      move: verdict.move,
+      cause: verdict.escalationCause,
+      status: input.result.status,
+    });
+    if (verdict.action !== "to_lynn" || !verdict.move) {
+      // to_user（或 satisfied/aborted）：交给原分支。to_user 时下面的 blocked+escalate 会问用户。
+      return false;
+    }
+    const move = verdict.move as LynnMove;
+    const reason = verdict.reason;
+    // 出牌记账：research/replan/change_tools 记 ledgerMoves；
+    // raise_budget 与 continue 共用 autoExtendRun 的 autoExtends 计数（不另记，避免双计）；
+    // swap_member 由 trySwitchStrategy 记 strategySwitches。
+    if (move === "research" || move === "replan" || move === "change_tools") {
+      this.taskStore.bumpLedgerMove(input.taskId, move);
+    }
+    // 群里播一句：风铃自己在按账本继续，不是把球踢回用户
+    this.cardTo(input.runThreadId ?? rec.threadId ?? this.currentThreadId, {
+      kind: "system",
+      badge: move === "research" ? "进度" : move === "swap_member" || move === "replan" ? "换策略" : "续跑",
+      jobId: input.taskId,
+      text: `${input.member} ${reason}：风铃按账本继续（${this.labelMove(move)}），不需你决定。`,
+    });
+    switch (move) {
+      case "continue":
+      case "raise_budget": {
+        const ok = this.autoExtendRun({
+          teamId: input.teamId,
+          taskId: input.taskId,
+          member: input.member,
+          brief: input.brief,
+          deadline: input.deadline,
+          tools: input.tools,
+          draftId: input.draftId,
+          maxTurns: input.maxTurns,
+          turns: input.result.turns,
+          status: input.result.status,
+        });
+        return ok;
+      }
+      case "swap_member":
+      case "replan":
+      case "change_tools": {
+        const ok = this.trySwitchStrategy(input.taskId, reason);
+        return ok;
+      }
+      case "research": {
+        // P2 保守落地：尝试派外部调研；团队里没有能上网的成员则降级为续跑，不阻断。
+        const ok = this.tryResearchMove(input.taskId, input.member, reason);
+        if (ok) return true;
+        // 降级：research 不可用 → 加轮次续跑（仍不问用户）
+        return this.autoExtendRun({
+          teamId: input.teamId,
+          taskId: input.taskId,
+          member: input.member,
+          brief: input.brief,
+          deadline: input.deadline,
+          tools: input.tools,
+          draftId: input.draftId,
+          maxTurns: input.maxTurns,
+          turns: input.result.turns,
+          status: input.result.status,
+        });
+      }
+      default:
+        return false;
+    }
+  }
+
+  private labelMove(m: LynnMove): string {
+    switch (m) {
+      case "research": return "先查最优解";
+      case "continue": return "续跑";
+      case "raise_budget": return "加轮次";
+      case "replan": return "换做法";
+      case "swap_member": return "换人";
+      case "change_tools": return "换工具";
+      default: return String(m);
+    }
+  }
+
+  /**
+   * research 牌：派一个带 browser/fetch 的成员做一次"外部调研"——查清这个卡点
+   * 在开源/业界的最优做法与根因，结论回写到 rec 供后续续跑/换做法参考。
+   * 返回 false = 团队里没有能上网的成员，调用方降级为续跑。
+   */
+  private tryResearchMove(taskId: string, fromMember: string, reason: string): boolean {
+    const rec = this.taskStore.get(taskId);
+    if (!rec || !rec.teamId) return false;
+    let members: MemberProfile[] = [];
+    try {
+      members = this.teamStore.listMembers(rec.teamId);
+    } catch {
+      return false;
+    }
+    // 三段降级：① 带 browser/fetch 的成员 → ② 任意非验收成员（派单时补 web 工具）→ ③ 招募一个调研员
+    const networkTools = ["web_search", "browser_navigate", "browser_snapshot", "browser_extract", "mcp__fetch__fetch"];
+    let researcher =
+      members.find(
+        (m) => !m.acceptor && (m.tools ?? []).some((t) => t === "browser_navigate" || t === "mcp__fetch__fetch"),
+      )?.name ?? members.find((m) => !m.acceptor && (m.tools ?? []).includes("write_file"))?.name;
+    // 都没有可执行成员 → 招募一个最小调研员（复用 create_member 的合法骨架，走 validate 闸）
+    if (!researcher) {
+      researcher = this.recruitResearchMember(rec.teamId);
+      if (!researcher) return false;
+    }
+    const failPoint = String(rec.run?.lastReport ?? rec.statusNote ?? "").slice(0, 600);
+    const kick = this.dispatchMember(
+      rec.teamId,
+      taskId,
+      researcher,
+      `${rec.brief ?? ""}\n\n【续跑·外部调研】上一轮（${fromMember}）卡住：${reason}。\n` +
+        `请先查清这个卡点在开源项目/业界的最优做法与根因（不要重复上一轮的做法）：\n` +
+        `- 先用 web_search 搜（报错原文/技术关键词），拿到链接再 browser 深入；\n` +
+        `- 失败现场：${failPoint || "（见工作区已写文件与上一轮回报）"}\n` +
+        `【完成标准】给出 ①根因或最可能原因 ②2-3 种可行解及优劣 ③具体可照做的步骤（带出处）。\n` +
+        `查完直接用可照做的方案在原单继续做，别只交调研就停。`,
+      "续跑（外部调研）",
+      // 显式带上 web 工具：即使成员档案没浏览器，这张调研单也能上网查
+      networkTools,
+      undefined,
+      undefined,
+    );
+    if (!kick.ok) return false;
+    this.log("ledger_research", { taskId, researcher });
+    return true;
+  }
+
+  /**
+   * 招募一名最小"调研员"到团队（research 牌在团队无可执行成员时的兜底）。
+   * 复用 create_member 的合法成员骨架 + validate 闸，不自己造字段。
+   * 返回成员名；招募失败返回 undefined。
+   */
+  private recruitResearchMember(teamId: string): string | undefined {
+    try {
+      const roleGate = resolveRole({ roleId: "researcher", role: "调研员" });
+      const baseName = "调研员";
+      // 重名避让：已有同名就换序号
+      const existing = new Set(this.teamStore.listMembers(teamId).map((m) => m.name));
+      let name = baseName;
+      let i = 2;
+      while (existing.has(name)) name = `${baseName}${i++}`;
+      const profile: MemberProfile = {
+        name,
+        role: "调研员",
+        roleId: roleGate.roleId,
+        goal: "查清卡点的根因与业界最优做法，给出可照做的方案",
+        boundaries: ["只做调研与方案建议，不改被查项目", "结论带出处"],
+        tools: composeMemberTools({
+          roleDefaults: defaultToolsFor(roleGate.roleId),
+          extra: ["browser_navigate", "browser_snapshot", "browser_extract", "mcp__fetch__fetch"],
+          drop: [],
+        }),
+        model: "deepseek-chat",
+        limits: { maxTurns: 15, budgetTokens: 300000, wallClockMin: 30 },
+        outputContract: {
+          deliverable: "根因/最优做法/可照做步骤（带出处）",
+          evidence: ["来源链接与抓取时间", "交叉验证"],
+          acceptance: ["给出根因或最可能原因", "2-3 种可行解及优劣", "可照做步骤"],
+        },
+        escalateWhen: "需要新依赖/越权/卡住",
+        body: MEMBER_WORK_STYLE_BODY,
+        ...(() => {
+          const v = normalizeVoice("") || defaultVoiceFor("调研员");
+          return v ? { voice: v } : {};
+        })(),
+      };
+      const issues = validateMemberProfile(profile);
+      if (issues.length) {
+        this.log("ledger_research_recruit_reject", { teamId, issues: issues.slice(0, 3) });
+        return undefined;
+      }
+      this.tools.createMember(teamId, profile, "账本 research 牌：团队无可执行成员，自动招募调研员查最优解");
+      this.log("ledger_research_recruit", { teamId, name });
+      return name;
+    } catch (err) {
+      this.log("ledger_research_recruit_failed", { teamId, error: String(err instanceof Error ? err.message : err).slice(0, 160) });
+      return undefined;
+    }
+  }
+
   private autoExtendRun(input: {
     teamId: string;
     taskId: string;
@@ -6917,6 +7265,24 @@ export class Kernel {
     draftId?: string,
     maxTurns?: number,
   ): { ok: boolean; message: string } {
+    // 作战计划（2026-12-13）：有 battlePlan 且非验收员时，把"你在第几步 + 前后步"附进简报，
+    // 让成员知道自己在整个计划里的位置（防重复劳动/防漏交接——Anthropic 说的"任务自足"）。
+    if (!this.isAcceptor(teamId, member)) {
+      const plan = this.taskStore.get(taskId)?.battlePlan;
+      if (plan && plan.steps.length) {
+        const step = plan.steps.find((s) => s.owner === member) ?? plan.steps[0];
+        const sb = stepBrief(plan, step.id);
+        if (sb) {
+          const prev = sb.prev.length ? sb.prev.join("、") : "（无，你是起点）";
+          const next = sb.next.length ? sb.next.join("、") : "（无，你是最后一步）";
+          brief +=
+            `\n\n【作战计划·你在第 ${sb.step.id} 步】总目标：${plan.objective}\n` +
+            `本步目标：${sb.step.goal}\n本步产出：${sb.step.output}\n本步判据：${sb.step.acceptance.join("；")}\n` +
+            `前后：${prev} → 你(${sb.step.id}) → ${next}\n` +
+            `只做本步的活，别做其它步骤；交付后写清下一步依赖你交出什么。`;
+        }
+      }
+    }
     const cfg = this.activeModelConfig();
     const apiKey = this.activeApiKey();
     if (!cfg || !apiKey) {
@@ -7367,6 +7733,7 @@ export class Kernel {
         click: (target) => this.browserCtl.click(target),
         fill: (target, value) => this.browserCtl.fill(target, value),
         extract: (kind, selector) => this.browserCtl.extract(kind, selector),
+        search: (query, limit) => this.browserCtl.search(query, limit),
         close: () => this.browserCtl.close(),
       },
       kb: {
@@ -7510,6 +7877,7 @@ export class Kernel {
             "browser.click": () => memberInput.browser?.click(String(args[0])),
             "browser.fill": () => memberInput.browser?.fill(String(args[0]), String(args[1])),
             "browser.extract": () => memberInput.browser?.extract(args[0] as "text" | "table", args[1] as string | undefined),
+            "browser.search": () => memberInput.browser?.search(String(args[0]), args[1] === undefined ? undefined : Number(args[1])),
             "browser.close": () => memberInput.browser?.close(),
             "kb.add": () => memberInput.kb?.add(String(args[0]), String(args[1])),
             "apps.request": () => memberInput.apps?.request(args[0] as { app: string; method: string; path: string; body?: string }),
@@ -7827,6 +8195,23 @@ export class Kernel {
               (produced.length ? `，已写出的 ${produced.length} 个文件都在工作区。` : "，还没写出文件。"),
           });
           return;
+        }
+        // 进度账本（2026-12-13，默认 ON）：轮次用尽/超时/出错/崩溃 → 先交风铃出牌，
+        // 而不是直接落 blocked + 升级用户。只有账本判 to_user（牌尽或外部条件）才走下面的 blocked 分支。
+        if (this.settings.getPrefs().ledgerOn && !this.isAcceptor(teamId, member)) {
+          const handled = this.applyLedgerForFailure({
+            teamId,
+            taskId,
+            member,
+            brief,
+            deadline,
+            tools: allowed,
+            draftId,
+            maxTurns,
+            result,
+            runThreadId,
+          });
+          if (handled) return;
         }
         // 轮次/预算用尽但有进展 → 自动延长续跑（2026-12-07）：不打断、不落"卡住"、不问用户
         if (result.status === "turn_limit" && !this.isAcceptor(teamId, member)) {
@@ -10116,6 +10501,16 @@ export class Kernel {
           }
         }
         const stageTitles = (this.taskStore.get(taskId)?.stagePlan?.stages ?? []).map((s) => s.title);
+        // 作战计划（2026-12-13）：工单已建好、多步目标、首次派单、未重做时，规划员产出计划落盘。
+        // 单步/小单/重做不触发（重做沿用原计划）。fire-and-forget，失败降级单步不阻断开工。
+        if (
+          this.settings.getPrefs().planMode !== "off" &&
+          needsPlan(brief, this.taskStore.get(taskId)?.acceptance ?? (args.acceptance as string[] | undefined)) &&
+          !reworkRec &&
+          !this.taskStore.get(taskId)?.battlePlan
+        ) {
+          this.maybePlanBeforeDispatch(taskId, brief, scale, reworkRec, member);
+        }
         const stageNote = stageTitles.length ? `\n\n阶段：${stageTitles.join(" → ")}（进度由系统记，别自己数）` : "";
         const reworkNote = reworkRec
           ? `\n这是 ${taskId} 的第 ${reworkRound} 轮重做：状态与卷宗都记在同一张单里，没有新建工单。`
@@ -10977,6 +11372,8 @@ export class Kernel {
         // 汇报里也不许反问产出细节（放哪/叫什么/什么格式/让用户自己存）——那会把活推回用户
         const reportText = `${String(args.conclusion ?? "")} ${String(args.unfinished ?? "")} ${String(args.decisionsNeeded ?? "")}`;
         if (isAskingUserForOutputDetails(reportText)) return REPLY_GUARD_HINT;
+        // 汇报里不许问用户"要不要继续/是否接着做"——这是风铃按账本要做的决定（2026-12-13）
+        if (this.settings.getPrefs().ledgerOn && isAskingUserToContinue(reportText)) return CONTINUE_GUARD_HINT;
         // 没有交付物却宣称「已完成 / 已处理完毕」= 把失败包装成完成（2026-11-11 实机）
         const doneTaskId = String(args.taskId ?? "");
         const doneRec = doneTaskId ? this.taskStore.get(doneTaskId) : null;
@@ -11047,6 +11444,10 @@ export class Kernel {
       case "ask_user": {
         // 问「文件放哪/叫什么/什么格式/发我」= 把产出细节推回用户，直接拒发并纠正。
         if (isAskingUserForOutputDetails(String(args.question ?? ""))) return REPLY_GUARD_HINT;
+        // 问"要不要继续/是否接着做"= 把风铃自己的决策踢回用户（2026-12-13，账本机制）
+        if (this.settings.getPrefs().ledgerOn && isAskingUserToContinue(String(args.question ?? ""))) {
+          return CONTINUE_GUARD_HINT;
+        }
         // 刚呈上任务契约又问"是否确认开工"= 重复确认：契约卡自己带「开始/修改/驳回」，
         // 再来一问只会把用户的回答变成一轮新对话（真实事故：一次派单问了两遍）
         // 只挡"本群"刚呈上的契约：别群在等拍板，不该堵住这个群问别的问题

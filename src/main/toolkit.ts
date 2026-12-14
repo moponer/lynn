@@ -127,6 +127,7 @@ export interface ToolkitOptions {
     click: (target: string) => Promise<string>;
     fill: (target: string, value: string) => Promise<string>;
     extract: (kind: "text" | "table", selector?: string) => Promise<string>;
+    search: (query: string, limit?: number) => Promise<string>;
     close: () => Promise<string>;
   };
   /** 知识库写入（M2-08）：抓取结果入 ~/.lynn/knowledge/ */
@@ -648,6 +649,7 @@ export class Toolkit {
     reg("browser_fill", (a) => this.browserTool("browser_fill", a));
     reg("browser_extract", (a) => this.browserTool("browser_extract", a));
     reg("browser_close", (a) => this.browserTool("browser_close", a));
+    reg("web_search", (a) => this.browserTool("web_search", a));
     reg("kb_add", (a) => this.kbAdd(a));
     reg("app_api", (a) => this.appApi(a));
     reg("ssh_run", (a) => this.sshRun(a));
@@ -2147,6 +2149,8 @@ export class Toolkit {
         return this.browser.fill(String(args.target ?? ""), String(args.value ?? ""));
       case "browser_extract":
         return this.browser.extract(args.kind === "table" ? "table" : "text", args.selector ? String(args.selector) : undefined);
+      case "web_search":
+        return this.browser.search(String(args.query ?? ""), args.limit === undefined ? 8 : Number(args.limit));
       default:
         return this.browser.close();
     }
@@ -2375,6 +2379,23 @@ export const TOOLKIT_SCHEMAS = [
       name: "browser_close",
       description: "关闭浏览器（释放资源）。",
       parameters: { type: "object", properties: {} },
+    },
+  },
+  {
+    type: "function" as const,
+    function: {
+      name: "web_search",
+      description:
+        "免费网络搜索（无需 API key，走 DuckDuckGo）：给一个查询词，直接返回标题+链接+摘要的结果列表。" +
+        "查开源项目怎么做、报错根因、业界最优方案时优先用它（比 browser 手动翻页快）；拿到链接后再用 browser_navigate / 抓取深入。",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "搜索词（可带报错原文/技术关键词）" },
+          limit: { type: "number", description: "返回条数（1–20，默认 8）" },
+        },
+        required: ["query"],
+      },
     },
   },
   {

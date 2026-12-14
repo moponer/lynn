@@ -64,6 +64,31 @@ test("主题里出现非白名单 Token 或非颜色值都拒收", () => {
   assert.ok(errors.some((e) => e.includes("必须是颜色值")));
 });
 
+test("纯技能 L0 插件被列出（skills 算声明式产物，与工坊/AGENTS.md 同口径）", () => {
+  const root = newRoot();
+  const d = path.join(root, "plugins", "skill-only");
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(
+    path.join(d, "plugin.json"),
+    JSON.stringify({
+      id: "lynn.skill.only",
+      name: "技能插件",
+      version: "1.0.0",
+      apiVersion: 1,
+      tier: "L0",
+      engines: { kernel: ">=0.0.1" },
+      contributes: { skills: ["./rea"] },
+    }, null, 2),
+  );
+  fs.mkdirSync(path.join(d, "rea"), { recursive: true });
+  fs.writeFileSync(path.join(d, "rea", "SKILL.md"), "---\nname: rea\ndescription: 逆向\n---\nbody", "utf-8");
+  const { plugins, errors } = new PluginHost(root).scan();
+  assert.equal(errors.length, 0, errors.join("；"));
+  assert.equal(plugins.length, 1, "纯技能 L0 不该被 L0 产物判定误杀");
+  assert.equal(plugins[0].tier, "L0");
+  assert.equal(plugins[0].loadable, true);
+});
+
 test("缺 theme.json / 坏 JSON 只影响自己", () => {
   const root = newRoot();
   writeTheme(root, "ok", { dark: { "--seal": "#c8443a" } });

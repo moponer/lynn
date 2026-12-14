@@ -115,7 +115,7 @@ export const ROLE_REGISTRY: readonly RoleSpec[] = [
     strong: ["调研", "选型", "研究", "技术选型", "可行性", "竞品"],
     weak: ["分析", "对比", "阅读", "梳理", "探索", "结论"],
     template: "vendor/superpowers/skills/brainstorming/SKILL.md",
-    defaultTools: ["read_file","list_dir","glob","grep","browser_navigate","browser_snapshot","browser_extract","browser_close"],
+    defaultTools: ["read_file","list_dir","glob","grep","web_search","browser_navigate","browser_snapshot","browser_extract","browser_close"],
   },
   {
     roleId: "writer",

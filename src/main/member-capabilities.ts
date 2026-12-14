@@ -88,7 +88,7 @@ const TOOLS_BY_CAPABILITY: Record<Capability, readonly string[]> = {
   office: ["office_read_doc", "office_read_table"],
   // 办公写：产出三件套
   officeWrite: ["office_write_docx", "office_write_table", "office_write_pptx"],
-  web: ["browser_navigate", "browser_snapshot", "browser_click", "browser_fill", "browser_extract", "browser_close"],
+  web: ["web_search", "browser_navigate", "browser_snapshot", "browser_click", "browser_fill", "browser_extract", "browser_close"],
   gui: ["gui_windows", "gui_screenshot", "gui_click", "gui_type", "gui_keys", "gui_wait", "gui_uia", "gui_ocr"],
 };
 
@@ -125,8 +125,8 @@ export function requiredCapabilities(input: {
   }
   // 跑命令
   if (has(/运行|执行命令|跑一遍|测试|命令|shell|powershell/)) caps.add("exec");
-  // 网页
-  if (has(/网页|网站|浏览器|抓取|爬|url|http|截图网页|登录/)) caps.add("web");
+  // 网页（含搜索/调研/查资料：给 web_search + 浏览器）
+  if (has(/网页|网站|浏览器|抓取|爬|url|http|截图网页|登录|搜索|联网|调研|查.{0,4}(资料|最优|方案|开源|怎么|为什么)|开源项目/)) caps.add("web");
   // 界面/桌面
   if (has(/界面|ui|窗口|点击|按钮|桌面|截图对比|功能验收/)) caps.add("gui");
   // 探索型：只看结论，不要写

@@ -214,6 +214,17 @@ export interface TaskRecord {
   /** 换策略次数（2026-12-07）：成员受阻时自动换人/换做法，连续换不动才升级 */
   strategySwitches?: number;
   /**
+   * 进度账本出牌计数（2026-12-13）：记 research/raise_budget/replan/change_tools 这类
+   * 没有独立计数字段的牌，避免它们因"永远未用过"而反复触发。autoExtends/strategySwitches
+   * 仍分别记 continue/swap_member，与本字段合并成完整牌面账本（见 kernel.applyLedgerForFailure）。
+   */
+  ledgerMoves?: Partial<Record<"research" | "raise_budget" | "replan" | "change_tools", number>>;
+  /**
+   * 作战计划（2026-12-13）：多步目标派单前由独立规划员产出，落盘外置（进度账本判"偏不偏"读它）。
+   * 类型见 battle-plan.ts；空 = 本单没有作战计划（单步任务/规划关闭）。
+   */
+  battlePlan?: import("./battle-plan").BattlePlan;
+  /**
    * 派单时的 git 基线（2026-12-07）：验收只判「本轮改了什么」。
    * 实机教训：成员被判「只允许两项改动，但 git 有 89 行改动」——那 89 行是前几轮积压的，
    * 拿工作区总状态当判据，等于让每一单都替历史背锅。
@@ -684,6 +695,13 @@ export class TaskStore {
     return this.commit(rec);
   }
 
+  /** 记下/更新作战计划（2026-12-13）：多步目标派单前规划员产出，落盘外置供方向核对读 */
+  setBattlePlan(id: string, plan: import("./battle-plan").BattlePlan): TaskRecord {
+    const rec = this.mustGet(id);
+    rec.battlePlan = plan;
+    return this.commit(rec);
+  }
+
   /** 记下本轮打回只重做哪几条判据（重派时带进简报，别让成员把已过的部分推翻重做） */
   setReworkFocus(id: string, items: string[], round?: number): TaskRecord {
     const rec = this.mustGet(id);
@@ -766,6 +784,20 @@ export class TaskStore {
     rec.updatedAt = new Date().toISOString();
     this.write(rec);
     return rec.strategySwitches;
+  }
+
+  /** 进度账本出牌计数 +1（research/raise_budget/replan/change_tools），返回新值 */
+  bumpLedgerMove(
+    id: string,
+    move: "research" | "raise_budget" | "replan" | "change_tools",
+  ): number {
+    const rec = this.get(id);
+    if (!rec) return 0;
+    rec.ledgerMoves = { ...(rec.ledgerMoves ?? {}) };
+    rec.ledgerMoves[move] = (rec.ledgerMoves[move] ?? 0) + 1;
+    rec.updatedAt = new Date().toISOString();
+    this.write(rec);
+    return rec.ledgerMoves[move] ?? 0;
   }
 
   blockerStreak(id: string): number {

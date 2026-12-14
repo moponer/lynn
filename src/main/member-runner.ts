@@ -69,6 +69,7 @@ export const MEMBER_EXEC_TOOLS = [
   "browser_fill",
   "browser_extract",
   "browser_close",
+  "web_search",
   "kb_add",
   // 外部应用（能力中心 · 连接器）：凭据在核心里，成员只给 app id + 路径/命令
   "app_api",

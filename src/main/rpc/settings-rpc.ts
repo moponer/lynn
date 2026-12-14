@@ -79,6 +79,8 @@ export function createSettingsRpc(deps: SettingsRpcDeps): SettingsRpc {
         ...(proxy !== undefined ? { voiceProxy: proxy } : {}),
         ...(p.advisorEnabled !== undefined ? { advisorEnabled: Boolean(p.advisorEnabled) } : {}),
         ...(p.modelRoles !== undefined ? { modelRoles: p.modelRoles } : {}),
+        ...(p.ledgerOn !== undefined ? { ledgerOn: Boolean(p.ledgerOn) } : {}),
+        ...(p.planMode !== undefined && ["auto", "inline", "off"].includes(p.planMode) ? { planMode: p.planMode } : {}),
         // 壁纸（2026-11-19）：路径白名单只收图片扩展名，透出强度锁在 30–100
         ...(p.wallpaper !== undefined
           ? { wallpaper: String(p.wallpaper ?? "").trim().slice(0, 400) }

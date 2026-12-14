@@ -275,10 +275,13 @@ export class PluginHost {
         const themeRel = m.contributes?.theme;
         const langRels = m.contributes?.langs ?? [];
         const slotList = m.contributes?.slots ?? [];
-        // L0 是声明式档：主题 / 形态层 / 语言包 / 内置视图卡槽，任一种都算有产物。
+        const skillRels = m.contributes?.skills ?? [];
+        // L0 是声明式档：主题 / 形态层 / 语言包 / 内置视图卡槽 / 技能 / 图标，任一种都算有产物。
         // 占内置视图卡槽的插件零代码（组件在宿主注册表里），所以 slots 单独也算数。
-        if (!themeRel && !langRels.length && !slotList.length && !m.contributes?.style && !m.contributes?.icons) {
-          errors.push(`${entry.name}: L0 插件至少要有 contributes.theme / icons / style / langs / slots 之一`);
+        // 技能（skills）同样是纯声明式产物——缺了它，纯技能 L0 插件会被这里误杀，
+        // 与工坊口径（workshop.ts）和 AGENTS.md「技能列进 L0」不一致。
+        if (!themeRel && !langRels.length && !slotList.length && !skillRels.length && !m.contributes?.style && !m.contributes?.icons) {
+          errors.push(`${entry.name}: L0 插件至少要有 contributes.skills / theme / icons / style / langs / slots 之一`);
           continue;
         }
         if (themeRel) {

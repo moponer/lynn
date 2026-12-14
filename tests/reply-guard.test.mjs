@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { isAskingUserForOutputDetails, claimsDone, NO_DELIVERABLE_HINT, REPLY_GUARD_HINT } from "../dist/main/reply-guard.js";
+import { isAskingUserForOutputDetails, claimsDone, NO_DELIVERABLE_HINT, REPLY_GUARD_HINT, isAskingUserToContinue, CONTINUE_GUARD_HINT } from "../dist/main/reply-guard.js";
 import { Kernel } from "../dist/main/kernel.js";
 import { TeamStore } from "../dist/main/team-store.js";
 import { TaskStore } from "../dist/main/task-store.js";
@@ -35,6 +35,28 @@ test("不误伤：材料位置、正常交付说明、正常提问", () => {
   }
   assert.match(REPLY_GUARD_HINT, /assign_task/);
   assert.match(REPLY_GUARD_HINT, /office_write_docx/);
+});
+
+// 续跑确认（2026-12-13）：问"要不要继续"= 把决策踢回用户，必须拦。
+test("续跑确认：命中「要不要继续 / 是否接着做」，不误伤正常陈述", () => {
+  for (const s of [
+    "要不要继续？",
+    "需要我继续吗？",
+    "是否接着做？",
+    "那要不要我再试一次？",
+    "还要继续吗？",
+    "要我接着干吗？",
+  ]) {
+    assert.equal(isAskingUserToContinue(s), true, `应命中：${s}`);
+  }
+  for (const s of [
+    "成员的执行能继续跑下去，我先让它做完。",
+    "这张单继续在办，等我验收。",
+    "材料在哪个目录？",
+  ]) {
+    assert.equal(isAskingUserToContinue(s), false, `不该命中：${s}`);
+  }
+  assert.match(CONTINUE_GUARD_HINT, /账本/);
 });
 
 test("内核：ask_user 问产出细节被拒发，不落决策卡", () => {

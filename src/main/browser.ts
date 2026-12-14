@@ -38,6 +38,69 @@ export function sensitivePage(url: string): boolean {
   return sensitiveUrl(url).sensitive;
 }
 
+// ---------- 免费搜索解析（DuckDuckGo HTML 版，无需 API key） ----------
+
+export interface SearchHit {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+/**
+ * 从 DuckDuckGo HTML 版（html.duckduckgo.com/html/?q=）的结果页文本中解析出搜索条目。
+ *
+ * 为什么用它：服务端渲染、无需 API key、结构多年稳定（照 dsh-free-search 的免 key 思路）。
+ * Playwright 已把页面 innerText 取回来，这里只做结构化解析——纯函数，可单测。
+ *
+ * DDG HTML 版的结果块形如（innerText）：
+ *   1.
+ *   <标题>
+ *   <摘要…>
+ *   https://example.com/path
+ * 也有带 "›" 面包屑与站点的变体。解析要容忍空行、编号、面包屑。
+ */
+export function parseDuckDuckGoHtml(text: string, limit = 8): SearchHit[] {
+  const lines = String(text ?? "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  const hits: SearchHit[] = [];
+  let i = 0;
+  while (i < lines.length && hits.length < limit) {
+    // 结果序号行：纯数字（"1." / "2" / "3."）
+    if (/^\d{1,3}\.?$/.test(lines[i])) {
+      const title = lines[i + 1] ?? "";
+      // 往下找第一条 URL 行（http/https 或 www.）
+      let j = i + 2;
+      const snippetParts: string[] = [];
+      let url = "";
+      while (j < lines.length) {
+        const l = lines[j];
+        if (/^\d{1,3}\.?$/.test(l) && j > i + 2) break; // 下一条开始了
+        if (/^https?:\/\//i.test(l) || /^www\./i.test(l)) {
+          url = l;
+          j += 1;
+          break;
+        }
+        // 面包屑 / 站点名（含 › 或以 http 结尾的展示域名）不进摘要
+        if (!/›/.test(l) && l.length > 12) snippetParts.push(l);
+        j += 1;
+      }
+      if (title && url) {
+        hits.push({
+          title: title.slice(0, 200),
+          url: /^www\./i.test(url) ? `https://${url}` : url,
+          snippet: snippetParts.join(" ").replace(/\s+/g, " ").slice(0, 300),
+        });
+      }
+      i = j > i ? j : i + 1;
+    } else {
+      i += 1;
+    }
+  }
+  return hits;
+}
+
 // ---------- 控制器 ----------
 
 export interface BrowserStatus {
@@ -152,6 +215,34 @@ export class BrowserController {
       return this.outcome(page, { ok: true, kind: "text", text });
     } catch (err) {
       return JSON.stringify({ ok: false, error: `抓取失败：${err instanceof Error ? err.message : String(err)}` });
+    }
+  }
+
+  /**
+   * 免费网络搜索（无需 API key）：走 DuckDuckGo HTML 版结果页，Playwright 取回后结构化解析。
+   * 这是 research 牌的"输入 query → 出结果条目"能力，比 browser 自己翻页更直接。
+   */
+  async search(query: string, limit = 8): Promise<string> {
+    const q = String(query ?? "").trim();
+    if (!q) return JSON.stringify({ ok: false, error: "搜索词为空" });
+    try {
+      const page = await this.ensurePage();
+      const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`;
+      await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+      await page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => undefined);
+      const text = await page.locator("body").innerText({ timeout: 10_000 }).catch(() => "");
+      const hits = parseDuckDuckGoHtml(text, Math.max(1, Math.min(limit, 20)));
+      if (!hits.length) {
+        return this.outcome(page, {
+          ok: false,
+          error: "未解析到搜索结果（可能被验证码拦截或页面改版）——可改用 browser_navigate 直接访问目标页",
+          query: q,
+        });
+      }
+      return this.outcome(page, { ok: true, query: q, engine: "duckduckgo-html", hits });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return JSON.stringify({ ok: false, error: `搜索失败：${msg.includes("Executable") || msg.includes("channel") ? "本机 Edge 不可用" : msg}` });
     }
   }
 

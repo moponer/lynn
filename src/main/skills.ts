@@ -1,6 +1,8 @@
 // M2-10：技能体系（§4.5 L610–621）。
 //  - 沿用 Pi 标准 SKILL.md（frontmatter：name / description / allowed-tools）。
-//  - **allowed-tools 必须强制**：命中技能后只允许声明子集（元工具始终放行）。
+//  - **allowed-tools 一旦声明就强制**：命中技能后只允许声明子集（元工具始终放行）。
+//  - 未声明 allowed-tools（社区 SKILL.md 普遍如此）= 不额外收窄工具面，保持与"未激活技能"一致；
+//    否则一个 GitHub 拿来的标准技能命中后会锁死全部业务工具，与"兼容社区 SKILL.md"相悖。
 //  - 注入有总预算（默认 20K 字符），超预算降级"仅名称"，避免撑爆系统提示。
 //  - 兼容社区 SKILL.md：不认识的字段告警不拒绝。
 import * as fs from "node:fs";
@@ -10,6 +12,13 @@ export interface SkillEntry {
   name: string;
   description: string;
   allowedTools: string[];
+  /**
+   * frontmatter 是否显式声明了 allowed-tools。
+   * - true（声明过，哪怕空）= 强制子集，空数组意味着只放元工具。
+   * - false/undefined（没声明，社区 SKILL.md 常态）= 不额外收窄工具面。
+   * 不改名 allowedTools 的形状，是为了兼容契约/member-runner 的既有消费者。
+   */
+  toolRestricted?: boolean;
   body: string;
   /** user | project | plugin */
   level: "user" | "project" | "plugin";
@@ -32,6 +41,7 @@ export function parseSkillMd(text: string, dir: string, level: SkillEntry["level
   let name = "";
   let description = "";
   let allowedTools: string[] = [];
+  let sawAllowedTools = false;
   let currentList: "allowed-tools" | null = null;
   for (const raw of fm.split(/\r?\n/)) {
     const line = raw.trimEnd();
@@ -39,6 +49,7 @@ export function parseSkillMd(text: string, dir: string, level: SkillEntry["level
     const listItem = /^\s+-\s*(.*)$/.exec(line);
     if (listItem && currentList === "allowed-tools") {
       allowedTools.push(listItem[1].trim());
+      sawAllowedTools = true;
       continue;
     }
     const kv = /^([\w-]+)\s*:\s*(.*)$/.exec(line);
@@ -52,6 +63,7 @@ export function parseSkillMd(text: string, dir: string, level: SkillEntry["level
     if (key === "name") name = val;
     else if (key === "description") description = val;
     else if (key === "allowed-tools") {
+      sawAllowedTools = true;
       const inline = /^\[(.*)\]$/.exec(val);
       if (inline) {
         allowedTools = inline[1].split(",").map((x) => x.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
@@ -68,11 +80,15 @@ export function parseSkillMd(text: string, dir: string, level: SkillEntry["level
     name = path.basename(dir); // 缺 name 用目录名兜底
     warnings.push(`frontmatter 缺 name，使用目录名 "${name}"`);
   }
+  if (!sawAllowedTools) {
+    warnings.push("frontmatter 未声明 allowed-tools：命中后不额外收窄工具面（与未激活技能一致）");
+  }
   return {
     entry: {
       name,
       description,
       allowedTools,
+      toolRestricted: sawAllowedTools,
       body: body.trim(),
       level,
       dir,
@@ -219,9 +235,11 @@ export function buildInjection(active: SkillEntry[], budget = SKILL_BUDGET): Ski
   };
 }
 
-/** allowed-tools 强制：激活集非空时，工具必须在子集内（metaTools 始终放行） */
+/** allowed-tools 强制：仅对"显式声明过"的技能生效；未声明的不额外收窄（元工具始终放行） */
 export function isToolAllowed(tool: string, active: SkillEntry[], metaTools: readonly string[]): boolean {
   if (!active.length) return true;
   if (metaTools.includes(tool)) return true;
-  return active.some((e) => e.allowedTools.includes(tool) || e.allowedTools.includes("*"));
+  return active.some(
+    (e) => !e.toolRestricted || e.allowedTools.includes(tool) || e.allowedTools.includes("*"),
+  );
 }

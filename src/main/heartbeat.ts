@@ -302,6 +302,7 @@ export function heartbeatPrompt(facts: HeartbeatFacts): string {
   lines.push(
     "",
     "处置参考（不强制，你来判断）：",
+    "- 【进度账本·最重要】轮次用尽/超时/卡住，先跟你自己要：按牌序出牌——先查最优解（派能上网的成员 survey）→ 加轮次（raise_budget / assign_task 带 reworkTaskId 并调高 maxTurns）→ 换做法（replan，拆分/换路径）→ 换人（swap_member）→ 换工具。**只有所有牌打光、确实做不了，才 ask_user**，并说清试过哪些、卡在哪、需要用户给什么。绝不问「要不要继续」；",
     "- 群里的 @ 还没回应：在跑就 nudge_member 补话（带上用户原话），已交就 assign_task 带 reworkTaskId 返工，没单就 assign_task；并在群里 @他 回一句——别只在别处办；",
     "- 待审查：check_progress 看细节 → review_result 验收或 accept_or_reject 打回；同一张单连续查 3 次没变化就别再查了；",
     "- 同一件事只在一张单上：重做用 assign_task 带 reworkTaskId，关单用 stop_task 带 dismiss=true，都由你决定，不要问用户要不要取消；",

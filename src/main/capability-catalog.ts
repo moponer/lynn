@@ -734,7 +734,7 @@ export const SKILL_PRESETS: CapPreset[] = [
       name: "web-research",
       description:
         "需要查外部资料（竞品、政策、技术方案、价格）时使用：来源分级、交叉验证、区分事实与推断、结论带可复核链接。",
-      allowedTools: ["browser_navigate", "browser_snapshot", "browser_click", "browser_extract", "mcp__fetch__fetch", "read_file", "write_file", "submit_report"],
+      allowedTools: ["web_search", "browser_navigate", "browser_snapshot", "browser_click", "browser_extract", "mcp__fetch__fetch", "read_file", "write_file", "submit_report"],
       body: [
         "# 外部调研工作流",
         "",
