@@ -21,7 +21,7 @@ export const MANIFEST_API_VERSION = 1;
  * 用常量而不是运行时读 package.json：闸门判定要纯函数可单测，且打包后读盘路径不可靠。
  * tests/plugin-manifest.test.mjs 有同步守卫测试，漂移会红。
  */
-export const KERNEL_VERSION = "0.1.1";
+export const KERNEL_VERSION = "0.1.2";
 
 export const PLUGIN_TIERS = ["L0", "L1", "L2", "U"] as const;
 export type PluginTier = (typeof PLUGIN_TIERS)[number];
@@ -511,5 +511,6 @@ export function satisfiesKernelRange(kernelVersion: string, range: string): bool
   }
   return count > 0 && trimmed.slice(consumed).trim() === "";
 }
+
 
 

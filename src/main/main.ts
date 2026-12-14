@@ -263,6 +263,13 @@ function initializeUpdaterOnce(): void {
   updaterInitialized = true;
   autoUpdater.autoDownload = false; // 有新版本先告知，用户确认再下载
   autoUpdater.autoInstallOnAppQuit = false;
+  /**
+   * 关掉差分下载（2026-12-14）：generic provider 下 electron-updater 会先拉 blockmap 试
+   * 差分（几 KB，瞬间完成，进度条看着像"下完了"），一旦差分基础对不上（安装版文件布局与
+   * 安装包不同，几乎必然对不上）就回退成全量下载 180MB——体验就是"先秒完又慢慢重下"。
+   * 干脆关掉差分，一步到位全量下载，只有一个真实进度，不再骗人。
+   */
+  autoUpdater.disableDifferentialDownload = true;
   autoUpdater.on("checking-for-update", () => void 0);
   autoUpdater.on("update-available", (it) => {
     Object.assign(updateState, transition(updateState, { type: "available", version: it?.version }));

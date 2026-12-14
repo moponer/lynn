@@ -85,12 +85,10 @@ files:
 win:
   # 真正的 Windows 图标：build/icon.ico 内含 16/24/32/48/64/128/256 七种尺寸（带 alpha）。
   # 源图 assets/icon-1024.png，重做用 python scripts/make-icon.py；不引入 SVG。
+  # 图标靠 rcedit 内嵌进主 exe（无签名证书时只编辑资源、不签名，rcedit 实测 6s 完成、不卡）。
+  # 2026-12-14 修正：之前误加 signAndEditExecutable:false 想绕"卡死"，其实卡的是复制十万
+  # 小文件不是 rcedit；那个开关把图标也一起关了（任务栏显示 Electron 默认图标）。已删。
   icon: build/icon.ico
-  # 关掉 exe 签名+资源编辑：本机无代码签名证书，rcedit 改 exe 图标/版本这步
-  # 会卡死（CPU 空转、日志不增长，实测两次）。关掉后 exe 正常生成、可安装运行；
-  # 代价：主 exe 不内嵌自定义图标/版本资源（安装器图标仍用 icon.ico）。
-  # 将来配了签名证书再开回来。
-  signAndEditExecutable: false
   target:
     - target: nsis
       arch:

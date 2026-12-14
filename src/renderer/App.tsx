@@ -1335,6 +1335,20 @@ export default function App() {
     );
   }
 
+  /**
+   * 是否有该显示的「有新版本」横幅（2026-12-14 修）：
+   * 之前横幅写在了 `(staleBackend || notice)` 的 toast-stack 里，没这两条时整个容器不渲染，
+   * 横幅永远不出现（用户实测：装了 0.1.0 看不到升级提示）。抽成变量、并进容器渲染条件。
+   */
+  const showUpdateBanner = Boolean(
+    updateInfo &&
+      updateInfo.supported &&
+      updateInfo.latest &&
+      updateInfo.latest !== updateInfo.version &&
+      updateInfo.phase !== "none" &&
+      updateBannerDismissed !== updateInfo.latest,
+  );
+
   return (
     <I18nProvider strings={i18nStrings}>
       {/* 桌面壁纸（2026-11-19）：**两层**——壁纸 + 磨砂遮罩，组件本身保持不透明。
@@ -1347,7 +1361,7 @@ export default function App() {
       {/* 右下角提示堆叠（2026-11-16）：版本提示与错误条同时出现时按列排、按内容各自长高，
           不再靠两条各自写死 bottom 错开（错误文案换行变高就会压到上一条）。
           两条都复用 stale-bar 骨相；err-bar 把图标换成红线色——浅绿色读作"提示"，出事要一眼看出来。 */}
-      {(staleBackend || notice) && (
+      {(staleBackend || notice || showUpdateBanner) && (
         <div className="toast-stack">
           {staleBackend && (
             <div className="stale-bar" role="status">
@@ -1390,12 +1404,7 @@ export default function App() {
           )}
           {/* 有新版本（2026-12-14）：主界面显眼提示，不再只藏在设置页。
               点击跳到设置「数据」页的更新卡片下载安装。 */}
-          {updateInfo &&
-            updateInfo.supported &&
-            updateInfo.latest &&
-            updateInfo.latest !== updateInfo.version &&
-            updateInfo.phase !== "none" &&
-            updateBannerDismissed !== updateInfo.latest && (
+          {showUpdateBanner && updateInfo && (
               <div className="stale-bar" role="status">
                 <Icon name="download" size="sm" />
                 <span>
