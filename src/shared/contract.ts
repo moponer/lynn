@@ -336,6 +336,14 @@ export interface UsageView {
    * undefined = 老数据/未知，按"能算就算"的老行为处理。
    */
   cacheFieldsReported?: boolean;
+  /**
+   * 后台用量（2026-12-14）：巡检/心跳/成员回报处理等 **internal 轮**消耗的 token（本会话累计）。
+   * 与"对话用量"（sessionIn/Out 等）分开——否则用户真实对话很少、后台轮很多时，
+   * 明细面板看不到数、顶栏却有大数，自相矛盾（实机「用量没有显示」）。含缓存读。
+   */
+  backgroundIn?: number;
+  backgroundOut?: number;
+  backgroundCacheRead?: number;
 }
 
 /**

@@ -4209,6 +4209,9 @@ html[data-mode="light"] { color-scheme: light; }
 .feed .feed-item.msg {
   display: flex; align-items: flex-start; gap: var(--sp-5);
   padding: 0;
+  /* 操作条（复制/引用）绝对定位的锚点（2026-12-14）：原来这里没有 relative，
+     .msg-acts 会相对更外层定位，浮到用户名/时间戳上乱压。加上后它相对本条消息定位。 */
+  position: relative;
 }
 .feed .feed-item.msg.me { flex-direction: row-reverse; }
 .msg-av {
@@ -4449,13 +4452,17 @@ html[data-mode="light"] { color-scheme: light; }
   .typing-dots i { animation: none; opacity: .6; }
 }
 
-/* hover 操作条（飞书式）：鼠标移上去才浮出，不占布局 */
+/* hover 操作条（飞书式）：鼠标移上去才浮出，不占布局。
+   2026-12-14 修位置：原 top:-sp-4/right:sp-4 因父级无定位锚点而浮到用户名/时间戳上。
+   现在锚在 .feed-item.msg 上，浮在消息块**上方外侧右缘**（-100% 自身高度再上移一点），
+   鼠标悬停才出现、不压本条的 Who 行，左侧消息右外、右侧消息左外。 */
 .msg-acts {
-  position: absolute; top: calc(-1 * var(--sp-4)); right: var(--sp-4);
+  position: absolute; top: 0; right: 0; transform: translateY(calc(-100% - 2px));
   display: flex; gap: var(--sp-2); opacity: 0;
   transition: opacity var(--dur-fast) ease;
+  z-index: var(--z-sticky);
 }
-.feed-item.msg.me .msg-acts { right: auto; left: var(--sp-4); }
+.feed-item.msg.me .msg-acts { right: auto; left: 0; }
 .feed-item.msg:hover .msg-acts,
 .feed-item.msg:focus-within .msg-acts { opacity: 1; }
 /* 没有 hover 的设备（触屏/笔）：操作条常驻，否则用户永远看不到「复制 / 引用」 */

@@ -136,6 +136,7 @@ import {
   isAskingUserToContinue,
   CONTINUE_GUARD_HINT,
 } from "./reply-guard";
+import { isEvalGoal, GOAL_DECOMPOSE_HINT } from "./goal-clarify";
 import { produceBattlePlan, type PlannerChatFn } from "./planner";
 import { suggestMembers, stepBrief, needsPlan } from "./battle-plan";
 import {
@@ -13287,7 +13288,11 @@ export class Kernel {
      * 现在：落盘前一次拼好，runChat 不再二次装饰。
      */
     // 技能正文与记忆变更提示走同一通道（当轮尾部、进 history，不改 system 前缀）
-    const tailNotes = [this.pendingSkillText, this.pendingMemoryNote].filter(Boolean).join("\n\n");
+    // 目标拆解（2026-12-14）：用户这句是"评估/判断型"模糊目标（到哪一步了/能不能出包/还差什么）时，
+    // 注入"先拆成 现状核对→判定→缺什么 再干"的引导，避免她既不分析目标、又把"要不要做"反问回用户。
+    const goalHint =
+      !opts?.internal && opts?.ephemeral !== true && text.length <= 80 && isEvalGoal(text) ? GOAL_DECOMPOSE_HINT : "";
+    const tailNotes = [this.pendingSkillText, this.pendingMemoryNote, goalHint].filter(Boolean).join("\n\n");
     const finalText = composeTurnText({
       fullText,
       directive: mentions.length ? this.groupDirective(mentions) : undefined,
@@ -14947,7 +14952,11 @@ export class Kernel {
           // 视图这一群的回合状态：别群在跑时本群是空闲，谁在跑由 busyElsewhere 说明
           turn: this.viewTurn(),
           ...(this.busyElsewhere() ? { busyElsewhere: this.busyElsewhere()! } : {}),
-          usage: { ...this.usage },
+          // 后台用量（2026-12-14）：本会话巡检/心跳等 internal 轮的量，单列给明细面板区分"对话 vs 后台"。
+          usage: (() => {
+            const bg = this.patrolUsageOf(this.currentThreadId);
+            return { ...this.usage, backgroundIn: bg.in, backgroundOut: bg.out, backgroundCacheRead: bg.read };
+          })(),
           capacity: this.contextCapacity(),
           queue: this.viewQueue().map((q) => ({ id: q.id, text: q.text, at: q.at, threadId: q.threadId })),
           prefs: this.settings.getPrefs(),

@@ -639,27 +639,48 @@ function buildRows(cards: readonly FeedCard[], jobTitles?: Record<string, string
  */
 function MsgActions({ text }: { text?: string }) {
   const t = useT();
+  const [copied, setCopied] = useState<"" | "copy" | "quote" | "fail">("");
   const body = String(text ?? "").trim();
   if (!body) return null;
-  const copy = (value: string) => {
+  const copy = async (value: string, kind: "copy" | "quote") => {
     try {
-      void navigator.clipboard?.writeText(value);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+      } else {
+        // 剪贴板 API 不可用（老环境/无权限）：退回 execCommand，别静默失败
+        const ta = document.createElement("textarea");
+        ta.value = value;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        if (!ok) throw new Error("execCommand failed");
+      }
+      setCopied(kind);
     } catch {
-      /* 剪贴板不可用就算了 */
+      setCopied("fail");
     }
+    window.setTimeout(() => setCopied(""), 1200);
   };
   return (
     <div className="msg-acts">
-      <button type="button" className="msg-act" title={t("feed.copy")} onClick={() => copy(body)}>
-        {t("feed.copy")}
+      <button
+        type="button"
+        className="msg-act"
+        title={t("feed.copy")}
+        onClick={() => void copy(body, "copy")}
+      >
+        {copied === "copy" ? t("feed.copied") : copied === "fail" ? t("feed.copyFail") : t("feed.copy")}
       </button>
       <button
         type="button"
         className="msg-act"
         title={t("feed.quoteCopy")}
-        onClick={() => copy(body.split(/\r?\n/).map((l) => `> ${l}`).join("\n"))}
+        onClick={() => void copy(body.split(/\r?\n/).map((l) => `> ${l}`).join("\n"), "quote")}
       >
-        {t("feed.quoteCopy")}
+        {copied === "quote" ? t("feed.copied") : copied === "fail" ? t("feed.copyFail") : t("feed.quoteCopy")}
       </button>
     </div>
   );

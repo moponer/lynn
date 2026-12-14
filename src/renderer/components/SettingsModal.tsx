@@ -396,6 +396,9 @@ export function SettingsModal({
     percent?: number;
     error?: string;
   } | null>(null);
+  /** 正在检查更新（2026-12-14）：给了检查按钮到出结果之间一个可见反馈，
+      此前已是最新版时点击毫无反应，用户以为按钮坏了。 */
+  const [checkingUpd, setCheckingUpd] = useState(false);
 
   useEffect(() => {
     // 关于页也读一次：版本号只在壳层 update.status 里，不另造一份
@@ -2610,7 +2613,12 @@ export function SettingsModal({
 
     if (tab === "data") {
       const upd = updateInfo;
-      const updMsg = upd?.error ? t("data.updateErr", { msg: upd.error }) : upd?.reason ?? "";
+      // 检查更新的可见反馈（2026-12-14）：检查中/已是最新/出错都要有字，不能点了没反应。
+      const updMsg = checkingUpd
+        ? t("data.checking")
+        : upd?.error
+          ? t("data.updateErr", { msg: upd.error })
+          : upd?.reason ?? (upd?.phase === "none" ? t("data.upToDate") : "");
       return (
         <div className="sf-pane">
           <h3>{t("data.title")}</h3>
@@ -2794,11 +2802,16 @@ export function SettingsModal({
               <button
                 type="button"
                 className="sf-btn"
+                disabled={checkingUpd}
                 onClick={() => {
-                  void window.lynn.rpc("update.check").then((r) => setUpdateInfo(r));
+                  setCheckingUpd(true);
+                  void window.lynn.rpc("update.check")
+                    .then((r) => setUpdateInfo(r))
+                    .catch(() => undefined)
+                    .finally(() => setCheckingUpd(false));
                 }}
               >
-                {t("data.check")}
+                {checkingUpd ? t("data.checking") : t("data.check")}
               </button>
               {/* 分步确认（2026-12-14）：检查到新版 → 出现「下载更新」按钮 → 点了才下载 → 下载完出「重启安装」。
                   以前检查到就自动下载、没有确认，也没在未完成时给二次入口，用户不知道下一步。 */}

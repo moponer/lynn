@@ -37,10 +37,23 @@ export function UsageDetail({
   const writeUnknown = cacheWriteUnknown(usage);
   const ctx = contextUsage(usage);
   const hasData =
-    usage.sessionIn + usage.sessionOut + usage.cacheRead + usage.cacheWrite + (usage.contextTokens ?? 0) > 0;
+    usage.sessionIn +
+      usage.sessionOut +
+      usage.cacheRead +
+      usage.cacheWrite +
+      (usage.contextTokens ?? 0) +
+      (usage.backgroundIn ?? 0) +
+      (usage.backgroundOut ?? 0) +
+      (usage.backgroundCacheRead ?? 0) >
+    0;
   if (!hasData) {
     return <div className="usage-detail-empty">{t("usage.none")}</div>;
   }
+  // 后台用量（2026-12-14）：巡检/心跳等 internal 轮的量，单独一段，不与"对话用量"混淆。
+  const bgTotal = (usage.backgroundIn ?? 0) + (usage.backgroundCacheRead ?? 0) + (usage.backgroundOut ?? 0);
+  const hasBg = bgTotal > 0;
+  // 对话用量是否为空（只有后台在跑时，明说"本轮没有对话，下面是后台用量"）
+  const chatTotal = usage.sessionIn + usage.cacheRead + usage.cacheWrite + usage.sessionOut;
   // 命中率条：三段按"输入合计"里的占比排（命中 / 写入 / 未命中），和为 100%
   const prompt = totalIn > 0 ? totalIn : 1;
   const pct = (n: number) => `${Math.max(0, Math.min(100, (n / prompt) * 100))}%`;
@@ -51,6 +64,40 @@ export function UsageDetail({
         <span className="ud-total-v mono">{fmtTokens(total)}</span>
       </div>
       <div className="ud-scope">{t("usage.scopeNote")}</div>
+
+      {hasBg && (
+        <>
+          <div className="usage-detail-rule" />
+          <div className="usage-detail-row">
+            <span className="uk">
+              {t("usage.background")}
+              {chatTotal === 0 && <span className="ud-scope"> · {t("usage.noChat")}</span>}
+            </span>
+            <span className="uv mono">{fmtTokens(bgTotal)}</span>
+          </div>
+          {usage.backgroundIn ? (
+            <div className="usage-detail-row usage-detail-sub">
+              <span className="uk">{t("usage.ofWhichNew")}</span>
+              <span className="uv mono">{fmtTokens(usage.backgroundIn)}</span>
+            </div>
+          ) : null}
+          {usage.backgroundCacheRead ? (
+            <div className="usage-detail-row usage-detail-sub">
+              <span className="uk">
+                <i className="ud-dot hit" aria-hidden="true" />
+                {t("usage.ofWhichCache")}
+              </span>
+              <span className="uv mono">{fmtTokens(usage.backgroundCacheRead)}</span>
+            </div>
+          ) : null}
+          {usage.backgroundOut ? (
+            <div className="usage-detail-row usage-detail-sub">
+              <span className="uk">{t("usage.output")}</span>
+              <span className="uv mono">{fmtTokens(usage.backgroundOut)}</span>
+            </div>
+          ) : null}
+        </>
+      )}
 
       <div className="usage-detail-rule" />
 
