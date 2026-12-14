@@ -7,6 +7,7 @@ import type {
   RpcContracts,
   RpcMethod,
   SessionSnapshot,
+  UpdateStatusView,
 } from "../shared/contract";
 import { DELTA_FRAME_MIN_GAP_MS } from "../shared/stream";
 import { Icon } from "./components/Icon";
@@ -193,9 +194,13 @@ export default function App() {
   /** 桌宠小窗：同一个渲染层，只挂形象 */
   const isPet = typeof location !== "undefined" && new URLSearchParams(location.search).get("pet") === "1";
   const [snap, setSnap] = useState<SessionSnapshot | null>(null);
+  /** 更新状态（2026-12-14）：主界面横幅据此显示「有新版本」。 */
+  const [updateInfo, setUpdateInfo] = useState<UpdateStatusView | null>(null);
+  /** 用户关掉横幅后本会话不再弹（同版本）。 */
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** 从编制表「管理」直达团队页；undefined = 按默认（概览）打开 */
-  const [settingsTab, setSettingsTab] = useState<"team" | "auto" | "plugins" | undefined>(undefined);
+  const [settingsTab, setSettingsTab] = useState<"team" | "auto" | "plugins" | "data" | undefined>(undefined);
   const [theme, setTheme] = useState(() => loadTheme());
   const [wizardOpen, setWizardOpen] = useState(() => !localStorage.getItem("lynn.onboarded"));
   const [standby, setStandby] = useState(false);
@@ -646,6 +651,11 @@ export default function App() {
       }
       // 窗口事件只关系到自绘标题栏的按钮态，不触发快照重拉
       if (ev.type === "window") return;
+      // 更新状态（2026-12-14）：驱动主界面「有新版本」横幅
+      if (ev.type === "update") {
+        setUpdateInfo(ev.state as UpdateStatusView);
+        return;
+      }
       // 工具事件：卡已经随 card 事件增量落地（emit 先落卡再广播），
       // 这里只为对齐台账/编排状态，走合并刷新——一事件一拉全量快照会把主进程拖死。
       if (ev.type === "tool") {
@@ -721,6 +731,11 @@ export default function App() {
   useEffect(() => {
     threadIdRef.current = desk?.thread.id ?? "";
   }, [desk?.thread.id]);
+
+  // 更新状态（2026-12-14）：启动拉一次（事件推送之外的兜底），主界面横幅据此显示
+  useEffect(() => {
+    void window.lynn.rpc("update.status").then((s) => setUpdateInfo(s as UpdateStatusView)).catch(() => undefined);
+  }, []);
 
   /** 启动页 → 任务台的交接：快照就绪后让进度补满并淡出，再切主界面（不是直接闪过去） */
   const [bootDone, setBootDone] = useState(false);
@@ -1373,6 +1388,43 @@ export default function App() {
               </button>
             </div>
           )}
+          {/* 有新版本（2026-12-14）：主界面显眼提示，不再只藏在设置页。
+              点击跳到设置「数据」页的更新卡片下载安装。 */}
+          {updateInfo &&
+            updateInfo.supported &&
+            updateInfo.latest &&
+            updateInfo.latest !== updateInfo.version &&
+            updateInfo.phase !== "none" &&
+            updateBannerDismissed !== updateInfo.latest && (
+              <div className="stale-bar" role="status">
+                <Icon name="download" size="sm" />
+                <span>
+                  {updateInfo.phase === "downloaded"
+                    ? `新版本 ${updateInfo.latest} 已下载就绪，重启即安装。`
+                    : updateInfo.phase === "downloading"
+                      ? `正在下载新版本 ${updateInfo.latest}${typeof updateInfo.percent === "number" ? `（${Math.round(updateInfo.percent)}%）` : ""}…`
+                      : `发现新版本 ${updateInfo.latest}（当前 ${updateInfo.version}）。`}
+                </span>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={() => {
+                    setSettingsTab("data");
+                    setSettingsOpen(true);
+                  }}
+                >
+                  {updateInfo.phase === "downloaded" ? "去安装" : "去更新"}
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setUpdateBannerDismissed(updateInfo.latest ?? "")}
+                  aria-label={i18nStrings["common.close"] ?? "关闭"}
+                >
+                  <Icon name="x" size="sm" />
+                </button>
+              </div>
+            )}
         </div>
       )}
       {StagePluginHost ? (

@@ -938,6 +938,8 @@ export type KernelEvent =
   /** 另一个会话有新动静（后台成员回报写回了它的出发会话）：前端只刷新，不 upsert */
   | { type: "thread"; threadId: string }
   | { type: "done"; tokens: number; threadId?: string }
+  /** 更新状态变化（2026-12-14）：主界面据此显示「有新版本」横幅。 */
+  | { type: "update"; state: UpdateStatusView }
   | { type: "error"; code?: string; message: string; action?: FeedCard["action"]; threadId?: string };
 
 /**
