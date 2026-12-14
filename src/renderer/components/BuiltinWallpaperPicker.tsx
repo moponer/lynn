@@ -5,7 +5,7 @@ import { Icon } from "./Icon";
 /**
  * 内置壁纸选择（2026-11-20）。
  *
- * 4 张图 + 4 段视频随应用发布在 `builtin-wallpapers/`，由主进程列清单
+ * 4 张图 + 3 段视频随应用发布在 `builtin-wallpapers/`，由主进程列清单
  * （app.builtinWallpapers）。选中的值写进 prefs.wallpaper 的是 `builtin:<文件名>`，
  * 由 app.readWallpaper 解析成真实路径 —— 这样打包后路径变化也不影响老配置。
  *

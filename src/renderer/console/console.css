@@ -959,7 +959,7 @@
   position: absolute;
   top: 44px;
   bottom: 52px;
-  width: 176px;
+  width: 156px;
   z-index: var(--z-sticky);
   pointer-events: none;
   font-family: var(--f-mono);
@@ -978,7 +978,7 @@
   top: 44px;
   bottom: 52px;
   /* 宽度必须显式重设：上面的 inset:auto 清掉了左右定位，只留 width 会被收缩为 0 */
-  width: 176px;
+  width: 156px;
   box-sizing: border-box;
   transform: none;
   /**
@@ -1004,14 +1004,14 @@
    把态势球右侧整块盖掉。前缀化之后，全景台的内部件不再被别处的 .left/.right 连坐。 */
 .cs-col.center > .cs-flow-left,
 .cs-map-wrap > .cs-flow-left {
-  left: 12px;
+  left: 8px;
   right: auto;
 }
 .cs-col.center > .cs-flow-right,
 .cs-map-wrap > .cs-flow-right {
-  right: 12px;
+  right: 8px;
   left: auto;
-  width: 188px;
+  width: 168px;
 }
 .cs-flow-body {
   position: relative;
@@ -1144,7 +1144,9 @@
   line-height: 1.5;
   color: var(--ink-2);
   display: -webkit-box;
-  -webkit-line-clamp: 1;
+  /* 默认显示 2 行摘要（比单行多一眼信息，又不铺满盖球）；悬停展开全文 */
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -1157,6 +1159,36 @@
   vertical-align: -1px;
   background: var(--blue);
   animation: cs-blink .7s steps(1, end) infinite;
+}
+
+/**
+ * 悬停展开（2026-12-14）：默认行正文单行截断（不盖球）；悬停该行→正文原地展开成
+ * 多行（最多 ~6 行可滚动）+ 显示工单号，移开即收回单行。
+ * 原地展开而非浮层：不越出 .cs-flow-body 的裁剪、不铺满、只临时占这一行的高度。
+ */
+.cs-fl-item.open {
+  z-index: var(--z-pop); /* 展开时压在其他行之上 */
+}
+.cs-fl-item.open .cs-fl-text {
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+  display: block;
+  max-height: 9em;
+  overflow-y: auto;
+  /* 展开的实心底：多行文字压在球上也要读得清（仅悬停时临时出现，移开即消失） */
+  background: color-mix(in srgb, var(--sheet) 92%, transparent);
+  border-radius: var(--r-s);
+  padding: var(--sp-2) var(--sp-3);
+  margin-left: calc(-1 * var(--sp-3));
+  margin-right: calc(-1 * var(--sp-3));
+}
+.cs-fl-job {
+  margin-top: var(--sp-2);
+  color: var(--ink-4);
+  font-size: var(--fs-label);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ---------------- 球心 ALERT（需介入） ---------------- */

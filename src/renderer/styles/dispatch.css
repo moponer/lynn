@@ -3265,20 +3265,24 @@ button.ev:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
   padding: var(--sp-10) var(--sp-10) var(--sp-9);
   display: flex; flex-direction: column; gap: var(--sp-7);
 }
-.ask-hd { display: flex; align-items: center; gap: var(--sp-5); color: var(--ink); }
-.ask-hd .ic { flex: none; color: var(--ink-3); }
-.ask-card[data-tone="danger"] .ask-hd { color: var(--seal-text); }
-.ask-card[data-tone="danger"] .ask-hd .ic { color: var(--seal-text); }
+.ask-hd { display: flex; align-items: flex-start; gap: var(--sp-5); color: var(--ink); }
+.ask-hd .ic { flex: none; color: var(--ink-3); margin-top: 1px; }
+/* 危险动作：**标题回归中性色、只有图标与警示块是红**——
+   否则标题/说明/警示三层全是红，读起来没有重点（用户反馈"没有层次"）。
+   红色只留给真正的重点：左侧警示图标 + 下方"不可恢复"块 + 删除按钮。 */
+.ask-card[data-tone="danger"] .ask-hd { color: var(--ink); }
+.ask-card[data-tone="danger"] .ask-hd .ic { color: var(--red-text); }
 .ask-ht { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; }
 .ask-title { margin: 0; font-size: var(--fs-title); font-weight: 600; line-height: 1.35; }
 .ask-body { margin: 0; font-size: var(--fs-body); line-height: 1.7; color: var(--ink-2); white-space: pre-line; }
+/* 不可恢复警示：整卡唯一的"红色重点块"——加粗、更醒目，从标题与说明里跳出来 */
 .ask-note {
-  display: flex; align-items: flex-start; gap: var(--sp-4);
-  padding: var(--sp-4) var(--sp-6); border-radius: var(--r-s);
+  display: flex; align-items: center; gap: var(--sp-4);
+  padding: var(--sp-5) var(--sp-6); border-radius: var(--r-s);
   background: var(--red-wash); color: var(--red-text);
-  font-size: var(--fs-meta); line-height: 1.5;
+  font-size: var(--fs-body); font-weight: 600; line-height: 1.5;
 }
-.ask-note .ic { flex: none; margin-top: 2px; }
+.ask-note .ic { flex: none; color: var(--red-text); }
 /* 按钮永远右对齐、取消永远在最左；放不下时整颗换行，不把标签劈成两行 */
 .ask-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-5); margin-top: 2px; }
 /* .ask-btn 及其 ghost / primary / danger 三变体由 components.css 定义

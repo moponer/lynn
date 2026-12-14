@@ -1,11 +1,16 @@
-import { memo } from "react";
+import { memo, useState } from "react";
 import type { ConsoleLine, ConsoleLineKind } from "./useConsoleFeed";
 
 /**
  * 球面两侧的数据流（终端语汇：等宽 + `>` 提示符 + 单色 + 行尾光标）。
  *
- * 降噪纪律：单行正文、无容器、无渐变、行级 opacity 阶梯从下往上淡出，
- * 主焦点留给球心。左侧读「参谋」（阿黎自己的思考与工具），右侧读「席位」（成员在干活）。
+ * 降噪纪律：默认单行摘要、无容器、无渐变，主焦点留给球心。
+ * 左侧读「参谋」（阿黎自己的思考与工具），右侧读「席位」（成员在干活）。
+ *
+ * 2026-12-14 可读性重做（用户：全景台两侧看不出输出了什么，太长又盖地球）：
+ *  - 默认行**只显示单行摘要**（时间·类别·谁 + 正文第一行），紧凑、不铺满、不盖球；
+ *  - **悬停该行→原地展开**完整正文（最多 ~6 行可滚动）+ 工单号；移开即收回单行。
+ *    原地展开不浮出、不裁剪、只临时占这一点高度，正合「悬停看详情、移开关闭」。
  */
 
 const KIND_LABEL: Record<ConsoleLineKind, string> = {
@@ -24,14 +29,20 @@ function hhmmss(at: number): string {
 }
 
 const Line = memo(function Line({ line, alert }: { line: ConsoleLine; alert: boolean }) {
+  const [hover, setHover] = useState(false);
   return (
-    <div className={`cs-fl-item${alert ? " hot" : ""}`}>
+    <div
+      className={`cs-fl-item${alert ? " hot" : ""}${hover ? " open" : ""}`}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+    >
       <div className="cs-fl-meta">
         <span className="cs-fl-ts">{hhmmss(line.at)}</span>
         <span className="cs-fl-kind">{KIND_LABEL[line.kind]}</span>
         <span className="cs-fl-who">{line.who}</span>
       </div>
       <div className={`cs-fl-text${line.live ? " typing" : ""}`}>{line.text || "…"}</div>
+      {hover && line.jobId && <div className="cs-fl-job mono">{line.jobId}</div>}
     </div>
   );
 });

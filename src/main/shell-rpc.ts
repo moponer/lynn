@@ -446,7 +446,7 @@ const WALL_VIDEO_MAX = 40 * 1024 * 1024;
  *   · 壁纸是"用户私有文件"，协议一旦注册就是全应用可读，范围比这张图大得多。
  * 代价是一次性把视频读进内存（上限 40MB），换来的是零权限扩张。
  */
-/** 内置壁纸（2026-11-20）：随应用发布的 4 张图 + 4 个视频，用户可直接选 */
+/** 内置壁纸（2026-11-20）：随应用发布的 4 张图 + 3 个视频，用户可直接选 */
 const BUILTIN_DIR = "builtin-wallpapers";
 const BUILTIN_PREFIX = "builtin:";
 /** 展示顺序与中文名：顺序即设置页里的排列 */
@@ -458,7 +458,6 @@ const BUILTIN_WALLPAPERS: readonly { file: string; label: string }[] = [
   { file: "aurora-drift.mp4", label: "铜色流光" },
   { file: "blue-earth-live-wallpaper.mp4", label: "蓝色地球" },
   { file: "cafe-cozy.mp4", label: "咖啡馆" },
-  { file: "galaxy-home.mp4", label: "星河" },
 ];
 
 /** builtin:<文件名> → 应用目录里的真实路径；不是内置或名字不合法就返回 null */

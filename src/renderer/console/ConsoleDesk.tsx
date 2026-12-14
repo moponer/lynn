@@ -768,8 +768,8 @@ export function ConsoleDesk(props: ConsoleViewProps) {
                 用户读不出它是什么，只会觉得满屏都是数字（2026-11-20 移除）。 */}
             <FieldSig />
 
-            <Stream side="left" lines={lines.filter((l) => l.kind !== "cmd")} max={7} />
-            <Stream side="right" lines={lines.filter((l) => l.kind === "cmd" || l.kind === "tool")} max={5} />
+            <Stream side="left" lines={lines.filter((l) => l.kind !== "cmd")} max={5} />
+            <Stream side="right" lines={lines.filter((l) => l.kind === "cmd" || l.kind === "tool")} max={4} />
 
             {/* 球心告警：待判 / 待验收 / 卡住三类都压在球心；一旦锁定某张单，让位给详情卡。
                 凡是需要用户动手（或必须知情）的，都必须在这里一步直达——不能只藏在角落里让人到处找。 */}
