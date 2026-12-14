@@ -3,6 +3,12 @@ appId: ai.lynn.desktop
 productName: Lynn
 copyright: Copyright © 2026 Lynn
 
+# 只保留中英 Locale（2026-12-14）：electron 自带 55 个语言包共 48.8MB（马拉地/泰米尔/印地…），
+# 中文应用只用到 zh-CN / en-US。裁到这两个，安装目录直接小 ~46MB。
+electronLanguages:
+  - zh-CN
+  - en-US
+
 directories:
   output: release
   buildResources: build
@@ -72,6 +78,9 @@ files:
   - "!node_modules/pdfjs-dist/wasm/**"
   - "!node_modules/pdfjs-dist/image_decoders/**"
   - "!node_modules/pdfjs-dist/webpack.mjs"
+  # @napi-rs/canvas 是 pdfjs-dist 的 optionalDependency（node 端 canvas 渲染用，37MB）。
+  # 我们只用 legacy/build/pdf.mjs 做纯文本提取、不渲染，运行时不 import 它 → 排掉省 37MB。
+  - "!node_modules/@napi-rs/**/*"
   - package.json
   - "!**/*.map"
   - "!**/*.ts"
