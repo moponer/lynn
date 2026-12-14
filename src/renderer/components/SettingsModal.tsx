@@ -402,6 +402,15 @@ export function SettingsModal({
     if (tab === "data" || tab === "overview" || tab === "about") void window.lynn.rpc("update.status").then(setUpdateInfo);
   }, [tab]);
 
+  // 订阅更新事件（2026-12-14）：下载进度 / 下载完成 / 出错要实时反映到本卡片，
+  // 否则下载完了 UI 还停在「可更新到」（此前正是这个 bug）。
+  useEffect(() => {
+    const off = window.lynn.onEvent((ev) => {
+      if (ev.type === "update") setUpdateInfo(ev.state as typeof updateInfo);
+    });
+    return off;
+  }, []);
+
   // 工作区（2026-11-10）：默认主根 + 常用只读根（L0），保存后对新会话与成员生效
   const [wsDefault, setWsDefault] = useState("");
   const [wsRoots, setWsRoots] = useState<string[]>([]);
@@ -2785,15 +2794,23 @@ export function SettingsModal({
               <button
                 type="button"
                 className="sf-btn"
-                onClick={() =>
-                  void window.lynn.rpc("update.check").then((r) => {
-                    setUpdateInfo(r);
-                    if (r.phase === "available") void window.lynn.rpc("update.download").then(setUpdateInfo);
-                  })
-                }
+                onClick={() => {
+                  void window.lynn.rpc("update.check").then((r) => setUpdateInfo(r));
+                }}
               >
                 {t("data.check")}
               </button>
+              {/* 分步确认（2026-12-14）：检查到新版 → 出现「下载更新」按钮 → 点了才下载 → 下载完出「重启安装」。
+                  以前检查到就自动下载、没有确认，也没在未完成时给二次入口，用户不知道下一步。 */}
+              {upd?.phase === "available" && upd.latest && upd.latest !== upd.version && (
+                <button
+                  type="button"
+                  className="sf-btn primary"
+                  onClick={() => void window.lynn.rpc("update.download").then(setUpdateInfo)}
+                >
+                  {t("data.download")}
+                </button>
+              )}
               {upd?.phase === "downloaded" && (
                 <button
                   type="button"
